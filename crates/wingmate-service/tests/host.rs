@@ -335,6 +335,38 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     let cookie = paired.headers()["set-cookie"].to_str()?;
     assert!(cookie.ends_with("; Secure"));
     let cookie = cookie.split(';').next().unwrap();
+    let update_request = |origin: Option<&str>, paired: bool| {
+        let mut request = client
+            .post(format!("{loopback}/_wingmate/update"))
+            .header("Host", authority)
+            .json(&json!({"action": "check"}));
+        if let Some(origin) = origin {
+            request = request.header("Origin", origin);
+        }
+        if paired {
+            request = request.header("Cookie", cookie);
+        }
+        request.send()
+    };
+    assert_eq!(update_request(Some(&public), false)?.status(), 401);
+    assert_eq!(update_request(None, true)?.status(), 403);
+    assert_eq!(
+        update_request(Some("https://wrong.example"), true)?.status(),
+        403
+    );
+    let update_view: Value = client
+        .get(format!("{loopback}/_wingmate/update"))
+        .header("Host", authority)
+        .header("Cookie", cookie)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(update_view["version"], env!("CARGO_PKG_VERSION"));
+    // The fixture launches the service directly. The paired public request
+    // reaches the updater and is rejected because there is no release launcher.
+    let reply = update_request(Some(&public), true)?;
+    assert_eq!(reply.status(), 409);
+    assert!(reply.text()?.contains("发行入口"));
     let public_share = |command: Value| {
         client
             .post(format!("{loopback}/_wingmate/share"))

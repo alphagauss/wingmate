@@ -1,4 +1,7 @@
 //! 不依赖 GUI 的发行引导、资源准备及管理客户端。
+mod host_update;
+pub mod release_assets;
+pub use host_update::{activate_host_update, apply_host_update, run_host_update};
 pub mod components;
 #[cfg(feature = "desktop")]
 mod desktop;

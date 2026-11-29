@@ -121,6 +121,13 @@ fn start_prepared_host(
     }
     wingmate_service::runtime::isolate_standard_pipes()?;
     command.arg("--home").arg(home);
+    command.env_remove(wingmate_service::update::LAUNCHER_ENV);
+    if cfg!(feature = "bundled-runtime") {
+        command.env(
+            wingmate_service::update::LAUNCHER_ENV,
+            std::env::current_exe()?,
+        );
+    }
     if crate::IS_DEV {
         command.arg("--dev");
     }
@@ -211,6 +218,7 @@ fn start_local(
     approval: ToolchainApproval<'_>,
     report: impl Fn(StartupStage),
     ready: impl FnOnce(&Snapshot),
+    cleanup: bool,
 ) -> Result<Snapshot> {
     let _bootstrap = bootstrap_lock(home)?;
     report(StartupStage::Checking);
@@ -285,7 +293,7 @@ fn start_local(
         "启动的后台与目标组件不一致，请重新连接"
     );
     ready(&state);
-    if endpoint.revision == desired {
+    if cleanup && endpoint.revision == desired {
         let cleanup = (|| -> Result<()> {
             let _operation = operation_lock(home)?;
             if let Some(current) = engine::status(home)?.filter(|current| {
@@ -374,8 +382,42 @@ fn start_client(
         );
         state.context("发行入口未返回业务状态")
     } else {
-        start_local(home, expected, restart, approval, report, ready)
+        start_local(home, expected, restart, approval, report, ready, true)
     }
+}
+
+// Keep the prior components available until the updater has confirmed the gateway.
+pub(crate) fn activate_host_update(home: &Path, expected: &RestartTarget) -> Result<()> {
+    if expected.business.is_some() {
+        start_local(
+            home,
+            Some(expected),
+            true,
+            ToolchainApproval::None,
+            |_| {},
+            |_| {},
+            false,
+        )?;
+    } else {
+        let _bootstrap = bootstrap_lock(home)?;
+        let endpoint = host::endpoint(home)?.context("原管理服务已退出，请重新检查")?;
+        anyhow::ensure!(
+            expected.matches(&host::call(&endpoint, "status", None)?),
+            "后台实例已更换，请重新检查"
+        );
+        let tools = crate::toolchains::prepare(home, || {})?;
+        let binary = components::prepare(home, false)?;
+        prepare(home, tools, ToolchainApproval::None, |_| {})?;
+        if endpoint.revision != binary.revision {
+            shutdown_endpoint(home, &endpoint)?;
+            start_prepared_host(home, binary)?;
+        }
+    }
+    anyhow::ensure!(
+        host_status(home)?.is_some_and(|status| status.web_address.is_some()),
+        "更新后的 Web 网关未就绪"
+    );
+    Ok(())
 }
 
 pub fn start(home: &Path) -> Result<Snapshot> {

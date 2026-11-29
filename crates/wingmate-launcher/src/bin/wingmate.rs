@@ -162,6 +162,11 @@ fn run() -> Result<()> {
         return Ok(());
     }
     let value = match command.as_deref() {
+        Some("internal-host-update") => return wingmate_launcher::run_host_update(&home),
+        Some("internal-apply-host-update") => return wingmate_launcher::apply_host_update(&home),
+        Some("internal-activate-host-update") => {
+            return wingmate_launcher::activate_host_update(&home)
+        }
         #[cfg(feature = "desktop")]
         Some("internal-reopen-desktop") => return wingmate_launcher::reopen_desktop(&home),
         Some("install") => {

@@ -1461,6 +1461,15 @@ impl Gateway {
                     Bytes::from_static(include_bytes!("../../../src-tauri/icons/logo.svg")),
                 ),
                 (&Method::POST, "/_wingmate/manage") => self.manage(request, session).await,
+                (&Method::GET, "/_wingmate/update") => {
+                    match crate::update::view(&self.manager.home) {
+                        Ok(view) => json(serde_json::json!(view)),
+                        Err(_) => {
+                            response(StatusCode::INTERNAL_SERVER_ERROR, "无法读取主机更新状态")
+                        }
+                    }
+                }
+                (&Method::POST, "/_wingmate/update") => self.update_host(request, session).await,
                 (&Method::POST, "/_wingmate/share") => self.share(request, session).await,
                 _ => response(StatusCode::NOT_FOUND, ""),
             };
@@ -1678,6 +1687,48 @@ impl Gateway {
                 StatusCode::CONFLICT,
                 "后台操作未完成，请确认主机当前状态后重试",
             ),
+        }
+    }
+
+    async fn update_host(&self, request: Request<Incoming>, session: Session) -> Response<Body> {
+        if request.headers().get(header::ORIGIN).is_none() {
+            return response(StatusCode::FORBIDDEN, "");
+        }
+        let Some(bytes) = bounded(request.into_body(), 4096).await else {
+            return response(StatusCode::BAD_REQUEST, "更新请求无效");
+        };
+        let Ok(action) = serde_json::from_slice::<crate::update::Action>(&bytes) else {
+            return response(StatusCode::BAD_REQUEST, "更新请求无效");
+        };
+        let manager = self.manager.clone();
+        let closed = self.closed.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            anyhow::ensure!(
+                !closed.is_cancelled() && session.active(),
+                "连接已撤销或过期"
+            );
+            let status = manager.execute(host::Request {
+                action: "status".into(),
+                expected_instance: None,
+            })?;
+            crate::update::submit(
+                &manager.home,
+                crate::update::Request {
+                    action,
+                    service: status.instance,
+                    business: status.business.map(|state| state.instance),
+                },
+            )
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => response(StatusCode::ACCEPTED, ""),
+            Ok(Err(error)) => content(
+                StatusCode::CONFLICT,
+                "text/plain; charset=utf-8",
+                Bytes::from(error.to_string()),
+            ),
+            Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "主机更新未启动"),
         }
     }
 
@@ -1970,9 +2021,19 @@ impl Gateway {
             .and_then(|state| state.url.as_deref())
             .and_then(|url| reqwest::Url::parse(url).ok())
             .map(|url| url.origin().ascii_serialization());
+        let phase = snapshot.map_or_else(
+            || {
+                if crate::update::switching(&self.manager.home) {
+                    "starting"
+                } else {
+                    "stopped"
+                }
+            },
+            |state| state.phase.as_str(),
+        );
         json(serde_json::json!({
             "product": "wingmate",
-            "phase": snapshot.map_or("stopped", |state| state.phase.as_str()),
+            "phase": phase,
             "instance": snapshot.map(|state| &state.instance),
             "dsh_origin": dsh_origin,
             "transport": self.access,

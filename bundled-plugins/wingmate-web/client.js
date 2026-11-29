@@ -413,6 +413,187 @@ window.__ModuleLoader__.load({
       );
     }
 
+    function HostUpdateRow() {
+      const [status, setStatus] = useState(null);
+      const [sending, setSending] = useState(false);
+      const [disconnected, setDisconnected] = useState(false);
+      const [error, setError] = useState('');
+      const active = [
+        'checking',
+        'downloading',
+        'verifying',
+        'installing',
+        'restarting',
+      ].includes(status?.phase);
+      const mib = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+
+      useEffect(() => {
+        let disposed = false;
+        let timer;
+        async function refresh() {
+          let delay = 2400;
+          try {
+            const response = await fetch('/_wingmate/update', {
+              cache: 'no-store',
+              signal: AbortSignal.timeout(4000),
+            });
+            if (disposed) return;
+            if (response.status === 404) {
+              setStatus({ phase: 'unsupported' });
+            } else if (response.ok) {
+              const next = await response.json();
+              if (disposed) return;
+              setStatus(next);
+              setDisconnected(false);
+              if (next.phase === 'downloading') delay = 400;
+              else if (next.phase === 'checking') delay = 750;
+            } else {
+              setDisconnected(true);
+            }
+          } catch {
+            if (!disposed) setDisconnected(true);
+          }
+          if (!disposed) timer = setTimeout(refresh, delay);
+        }
+        refresh();
+        return () => {
+          disposed = true;
+          clearTimeout(timer);
+        };
+      }, []);
+
+      async function run(action, tag) {
+        setSending(true);
+        setError('');
+        try {
+          const response = await fetch('/_wingmate/update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, tag }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!response.ok) throw new Error(await response.text());
+          setStatus(
+            (current) =>
+              current && {
+                ...current,
+                ...(action === 'check'
+                  ? { phase: 'checking' }
+                  : {
+                      phase: 'downloading',
+                      completed: 0,
+                      total: current.offer?.size ?? 0,
+                      bytes_per_second: 0,
+                    }),
+              },
+          );
+        } catch (failure) {
+          setError(failure.message || '主机更新未启动，请重试。');
+        } finally {
+          setSending(false);
+        }
+      }
+
+      const phase = status?.phase;
+      const offer = phase === 'available' ? status.offer : null;
+      const download = phase === 'downloading' && status.total > 0;
+      const percent = download
+        ? Math.floor((100 * status.completed) / status.total)
+        : 0;
+      const message = {
+        checking: '正在检查更新…',
+        current: '当前已是最新正式版。',
+        verifying: '正在校验更新包…',
+        installing: '正在替换主机发行文件…',
+        restarting: '正在重启后台，连接恢复后可继续使用。',
+        updated: '主机已更新。',
+        failed: status?.message,
+        unsupported: '此主机的版本尚不支持远程更新。',
+      }[phase];
+      const disabled = active || sending || disconnected || !status?.enabled;
+
+      return h(
+        SettingRow,
+        {
+          label: 'Wingmate 版本',
+          wrap: true,
+          control: h(
+            'div',
+            { style: actionsStyle },
+            status?.enabled &&
+              h(
+                Button,
+                {
+                  size: 'sm',
+                  variant: 'outline',
+                  disabled,
+                  onClick: () => run('check'),
+                },
+                '检查更新',
+              ),
+            offer &&
+              !offer.unavailable &&
+              h(
+                Button,
+                {
+                  size: 'sm',
+                  variant: 'primary',
+                  disabled,
+                  onClick: () => run('install', offer.tag),
+                },
+                '更新并重启后台',
+              ),
+          ),
+        },
+        h(
+          'span',
+          { style: detailStyle },
+          status?.version ? `v${status.version}` : '—',
+        ),
+        offer &&
+          h(
+            'span',
+            { style: detailStyle },
+            `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
+            h(
+              'a',
+              { href: offer.notes_url, target: '_blank', rel: 'noreferrer' },
+              '发行说明',
+            ),
+            offer.unavailable
+              ? `。 ${offer.unavailable}。`
+              : '。安装时会中断正在运行的 DSH 任务。',
+          ),
+        download &&
+          h(
+            'div',
+            { style: detailStyle },
+            h('progress', {
+              max: 100,
+              value: percent,
+              'aria-label': '更新下载进度',
+              style: { width: '100%' },
+            }),
+            `${mib(status.completed)} / ${mib(status.total)} MiB · ${percent}% · ${mib(status.bytes_per_second)} MiB/s`,
+          ),
+        !status?.enabled &&
+          status?.version &&
+          h(
+            'span',
+            { style: detailStyle },
+            '请通过发行入口启动管理服务后检查更新。',
+          ),
+        message && h('span', { role: 'status', style: detailStyle }, message),
+        disconnected &&
+          h(
+            'span',
+            { role: 'status', style: detailStyle },
+            '暂时无法连接主机，正在重连。',
+          ),
+        error && h('span', { role: 'alert', style: alertStyle }, error),
+      );
+    }
+
     function BackendSettings() {
       const bridge = useSyncExternalStore(subscribe, getBridge);
       const remote = useSyncExternalStore(subscribe, getRemoteHost);
@@ -537,6 +718,7 @@ window.__ModuleLoader__.load({
               h('span', null, updates),
             ),
         ),
+        h(HostUpdateRow),
         dshOrigin &&
           h(
             SettingRow,

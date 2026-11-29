@@ -16,6 +16,8 @@ Wingmate 自行维护的 DSH Web 插件。它在官方设置页的 `settings.sec
 
 「停止 DSH」和「重启 DSH」由当前主机的管理服务执行。主机本机桌面发现待切换组件时，提供「重启并更新」。「DSH 数据目录」显示当前后台实际使用的目录，可用系统文件管理器打开。
 
+「Wingmate 版本」在同一设置页显示当前主机版本、发行说明和下载进度。本机桌面与远程工作台共用[主机更新](../../crates/wingmate-service/README.md#主机更新)。
+
 登录启动和启用终端命令的平台约定见[桌面程序](../../src-tauri/README.md)。此前设置完善的验证见[2026-11-10 记录](../../docs/records/2026-11-10-backend-settings.md)。
 
 客户端采用 DSH 的 lazy factory 格式，复用其 React 和控件，不需要额外的运行依赖。DSH 兼容范围以本包的 `engines.dsh` 为准，升级时重点检查客户端清单、设置扩展点、控件和启动补丁。插件属于 Wingmate 源码，复用 DSH 官方扩展点，无上游补丁。

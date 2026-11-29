@@ -27,8 +27,11 @@ tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wingmate-service = { path = "../wingmate-service" }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls-native-roots", "system-proxy"] }
+tokio = { version = "1", features = ["fs", "io-util", "rt"] }
 sha2 = "0.10"
+semver = "1"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

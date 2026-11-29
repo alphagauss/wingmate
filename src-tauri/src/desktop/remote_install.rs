@@ -1,10 +1,11 @@
 //! 官方 Linux 发行包的选择、校验和本机缓存。
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
-    io::{ErrorKind, SeekFrom},
+    io::SeekFrom,
     path::Path,
     time::{Duration, Instant},
 };
@@ -13,8 +14,8 @@ use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
 };
+use wingmate_launcher::release_assets::{self, Asset, Release};
 
-const REPOSITORY: &str = "alphagauss/wingmate";
 pub(super) const NAME: &str = "wingmate-linux-x64";
 pub(super) const DESTINATION: &str = "~/.wingmate/downloads/wingmate-linux-x64";
 
@@ -84,19 +85,6 @@ impl<'a> Progress<'a> {
     }
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    size: u64,
-    digest: Option<String>,
-}
-
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Offer {
     pub(super) tag: String,
@@ -120,38 +108,13 @@ impl Offer {
             .into_iter()
             .find(|asset| asset.name == NAME)
             .context("最新的官方发行尚未提供 Linux x64 安装包")?;
-        let sha256 = asset
-            .digest
-            .as_deref()
-            .and_then(|value| value.strip_prefix("sha256:"))
-            .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .context("官方资产没有有效的 SHA-256")?
-            .to_ascii_lowercase();
-        ensure!(
-            (1..=512 * 1024 * 1024).contains(&asset.size),
-            "发行包大小超出支持范围"
-        );
+        let asset = asset.verified_metadata()?;
         Ok(Self {
             tag,
             size: asset.size,
-            sha256,
+            sha256: asset.sha256,
         })
     }
-
-    fn download_url(&self) -> String {
-        format!(
-            "https://github.com/{REPOSITORY}/releases/download/{}/{NAME}",
-            self.tag
-        )
-    }
-}
-
-fn client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .user_agent("wingmate-desktop")
-        .connect_timeout(Duration::from_secs(12))
-        .read_timeout(Duration::from_secs(45))
-        .build()?)
 }
 
 pub(super) async fn latest(platform: &str) -> Result<Offer> {
@@ -159,42 +122,7 @@ pub(super) async fn latest(platform: &str) -> Result<Offer> {
         platform.trim() == "Linux x86_64",
         "当前自动安装支持 Linux x64"
     );
-    let release = client()?
-        .get(format!(
-            "https://api.github.com/repos/{REPOSITORY}/releases/latest"
-        ))
-        .header("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<Release>()
-        .await?;
-    Offer::from_release(release)
-}
-
-async fn cached(path: &Path, offer: &Offer) -> Result<Option<File>> {
-    let mut file = match File::open(path).await {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
-    };
-    if file.metadata().await?.len() != offer.size {
-        return Ok(None);
-    }
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 128 * 1024];
-    loop {
-        let count = file.read(&mut buffer).await?;
-        if count == 0 {
-            if format!("{:x}", hash.finalize()) != offer.sha256 {
-                return Ok(None);
-            }
-            file.seek(SeekFrom::Start(0)).await?;
-            return Ok(Some(file));
-        }
-        hash.update(&buffer[..count]);
-    }
+    Offer::from_release(release_assets::latest().await?)
 }
 
 fn clean_old_downloads(cache: &Path) {
@@ -249,32 +177,19 @@ pub(super) async fn download(
     let offer = latest(platform).await?;
     ensure!(&offer == approved, "官方发行已更新，请重新检查版本后确认");
     let path = cache.join(NAME);
-    if let Some(file) = cached(&path, &offer).await? {
+    let asset = Asset {
+        name: NAME.to_owned(),
+        size: offer.size,
+        sha256: offer.sha256.clone(),
+    };
+    if let Some(file) = release_assets::open_verified(&path, &asset).await? {
         clean_old_downloads(&cache);
         return Ok(Download { file, _lock: lock });
     }
     let temp = tempfile::NamedTempFile::new_in(&cache)?;
     let mut file = File::from_std(temp.reopen()?);
     let mut report = progress.meter(Stage::Download, offer.size);
-    let mut response = client()?
-        .get(offer.download_url())
-        .timeout(Duration::from_secs(900))
-        .send()
-        .await?
-        .error_for_status()?;
-    let mut size = 0u64;
-    let mut hash = Sha256::new();
-    while let Some(bytes) = response.chunk().await? {
-        size += bytes.len() as u64;
-        ensure!(size <= offer.size, "收到的发行包超过预期大小");
-        hash.update(&bytes);
-        file.write_all(&bytes).await?;
-        report(size);
-    }
-    ensure!(
-        size == offer.size && format!("{:x}", hash.finalize()) == offer.sha256,
-        "发行包的大小或 SHA-256 校验失败"
-    );
+    release_assets::download(&offer.tag, &asset, &mut file, &mut report).await?;
     file.sync_all().await?;
     drop(file);
     let mut file = File::from_std(temp.persist(&path)?);
@@ -351,7 +266,16 @@ mod tests {
             size: contents.len() as u64,
             sha256: format!("{:x}", Sha256::digest(contents)),
         };
-        let mut previous = cached(&path, &offer).await?.unwrap();
+        let mut previous = release_assets::open_verified(
+            &path,
+            &Asset {
+                name: NAME.into(),
+                size: offer.size,
+                sha256: offer.sha256.clone(),
+            },
+        )
+        .await?
+        .unwrap();
         let mut read = Vec::new();
         previous.read_to_end(&mut read).await?;
         assert_eq!(read, contents);
@@ -359,7 +283,16 @@ mod tests {
         let replacement = tempfile::NamedTempFile::new_in(directory.path())?;
         fs::write(replacement.path(), b"new package")?;
         drop(replacement.persist(&path)?);
-        assert!(cached(&path, &offer).await?.is_none());
+        assert!(release_assets::open_verified(
+            &path,
+            &Asset {
+                name: NAME.into(),
+                size: offer.size,
+                sha256: offer.sha256.clone()
+            }
+        )
+        .await?
+        .is_none());
         Ok(())
     }
 
@@ -382,7 +315,7 @@ mod tests {
     fn accepts_the_existing_official_linux_asset() {
         let release = |tag: &str, digest: Option<String>| Release {
             tag_name: tag.into(),
-            assets: vec![Asset {
+            assets: vec![release_assets::ReleaseAsset {
                 name: NAME.into(),
                 size: 100,
                 digest,
@@ -391,7 +324,9 @@ mod tests {
         let digest = || Some(format!("sha256:{}", "B".repeat(64)));
         let offer = Offer::from_release(release("v0.4.2", digest())).unwrap();
         assert_eq!(offer.sha256, "b".repeat(64));
-        assert!(offer.download_url().ends_with("/v0.4.2/wingmate-linux-x64"));
+        assert!(
+            release_assets::download_url(&offer.tag, NAME).ends_with("/v0.4.2/wingmate-linux-x64")
+        );
         assert!(Offer::from_release(release("v0.4.2", None)).is_err());
     }
 }
