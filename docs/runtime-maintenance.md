@@ -54,7 +54,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 [Build and release Wingmate](../.github/workflows/release.yml) 在 Windows x64 上构建并冒烟测试桌面单文件，在 Ubuntu 24.04 的 x64 和 ARM64 runner 上各构建一个单文件并执行冒烟测试。Linux 单文件兼顾桌面启动和服务器 CLI。工作流在 macOS ARM64 上构建 DMG 并冒烟测试映像内的发行入口，在 Ubuntu 上构建、签名并检查 Android 远程版和 ARM64 本地版 APK。macOS 的 `wingmate-macos-arm64.dmg` 供 Apple Silicon 使用，挂载后可将 `Wingmate.app` 拖入「应用程序」。应用使用临时签名，未经 Apple 公证，首次打开可能需要在系统设置中手动允许。[Tauri 签名说明](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing)
 
-手动运行可在 Actions 的 Artifacts 分别下载两个 Android APK 和运行时源码归档，以及各桌面试用包。每次手动运行都会为 APK 生成新的测试证书，覆盖安装需要与设备上已有 APK 的签名相同。
+手动运行可在 Actions 的 Artifacts 分别下载两个 Android APK 以及各桌面试用包。每次手动运行都会为 APK 生成新的测试证书，覆盖安装需要与设备上已有 APK 的签名相同。
 
 在仓库的 **Settings → Secrets and variables → Actions** 配置以下签名密钥，两个 APK 的后续版本都沿用同一密钥。正式发布时递增 Android `versionCode`，以便[应用内更新](../apps/mobile/README.md#应用更新)能够覆盖安装。
 
@@ -65,7 +65,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 将根 `package.json`、Rust 工作区、Tauri 配置和 Android 的 `versionName` 更新为同一版本。发布新版 APK 时递增 Android 的 `versionCode`。如需在 Release 顶部补充版本说明，将其写入 `.github/release-notes/<tag>.md`。在包含这些更新的提交上创建并推送对应 tag。
 
-构建和检查通过后，发布任务把 Windows EXE、Linux 可执行文件、macOS DMG、两个 APK、`wingmate-android-runtime-sources.tar` 和 `SHA256SUMS.txt` 上传到同一个 Release 草稿，上传成功后发布。说明链接到该提交的应用源码和[随包组件源码说明](../runtime/android/SOURCES.md)。带预发布后缀的版本标为预发布。上传失败可重跑，草稿继续使用，已发布的 Release 保留原有资产。发布任务使用工作流自带的 `GITHUB_TOKEN`。
+构建和检查通过后，发布任务把 Windows EXE、Linux 可执行文件、macOS DMG、两个 APK 和 `SHA256SUMS.txt` 上传到同一个 Release 草稿，上传成功后发布。Android 本地版的第三方运行时源码按底层输入指纹命名为 `wingmate-android-runtime-sources-<指纹>.tar`，仅在同仓库的 `android-runtime-sources` 预发布归档中尚不存在对应文件时生成并追加上传（不标为 latest，避免影响自动更新）。各版本说明链接到该提交的应用源码、[随包组件源码说明](../runtime/android/SOURCES.md)及对应的第三方运行时源码归档与校验值。带预发布后缀的版本标为预发布。上传失败可重跑，草稿继续使用，已发布的 Release 保留原有资产。发布任务使用工作流自带的 `GITHUB_TOKEN`。
 
 启用[主机更新](../crates/wingmate-service/README.md#主机更新)时，配置仓库 Actions 变量 `WINGMATE_UPDATE_PUBLIC_KEY` 和密钥 `WINGMATE_UPDATE_PRIVATE_KEY`。公钥使用 Ed25519 的 32 字节原始公钥十六进制小写编码，构建时内嵌到发行入口。私钥使用 PEM，只由发布签名步骤读取。正式发布额外上传签名的 `wingmate-update.json`，其中绑定 tag 与各电脑端资产的名称、大小和 SHA-256。两项均未配置时，可继续发布供手动下载的资产。发行入口只接受其内置公钥签名的更新，更换密钥时需要重新手动安装受信任的版本。
 

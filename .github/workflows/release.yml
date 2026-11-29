@@ -132,6 +132,10 @@ jobs:
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      sources_name: ${{ steps.sources.outputs.name }}
+      sources_needed: ${{ steps.sources.outputs.needed }}
+      sources_sha256: ${{ steps.sources.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -146,20 +150,95 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Check Android runtime sources archive
+        id: sources
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sources_id="$(python3 - <<'PYEOF'
+          import hashlib
+          import pathlib
+          import re
+
+          script = pathlib.Path("runtime/android/build-runtime.sh").read_text(encoding="utf-8").replace("\r\n", "\n")
+          pins = re.search(r"declare -A PIN=\(\n(.*?)\n\)", script, re.S)
+          assert pins, "PIN table not found in runtime/android/build-runtime.sh"
+          entries = sorted(re.findall(r"\[([^\]]+)\]=([0-9a-f]{64})", pins.group(1)))
+          assert len(entries) >= 10, f"Unexpected PIN count: {len(entries)}"
+          sources_block = re.search(r'if \[\[ -n "\$RELEASE_SOURCES" \]\]; then\n(.*?)\n  fi', script, re.S)
+          assert sources_block, "RELEASE_SOURCES block not found in runtime/android/build-runtime.sh"
+
+          digest = hashlib.sha256()
+          for name, sha in entries:
+              digest.update(f"{name}={sha}\n".encode())
+          digest.update(b"\0")
+          digest.update(sources_block.group(1).encode())
+          for rel in ("runtime/android/locks/ubuntu-noble-arm64.json", "runtime/android/release-sources.py"):
+              digest.update(b"\0")
+              digest.update(pathlib.Path(rel).read_text(encoding="utf-8").replace("\r\n", "\n").encode())
+          print(digest.hexdigest()[:12])
+          PYEOF
+          )"
+          asset_name="wingmate-android-runtime-sources-$sources_id.tar"
+          needed=false
+          sha256=
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            needed=true
+            if release_json="$(gh api "repos/$GH_REPO/releases/tags/android-runtime-sources" 2>/dev/null)"; then
+              if asset_sha="$(printf '%s' "$release_json" | python3 -c '
+          import json
+          import sys
+
+          name = sys.argv[1]
+          release = json.load(sys.stdin)
+          for asset in release.get("assets", []):
+              if asset.get("name") == name and asset.get("state") == "uploaded":
+                  digest = asset.get("digest") or ""
+                  sha = digest.removeprefix("sha256:") if digest.startswith("sha256:") else ""
+                  print(sha)
+                  sys.exit(0)
+          sys.exit(1)
+          ' "$asset_name")"; then
+                needed=false
+                sha256="$asset_sha"
+              fi
+            fi
+          fi
+          {
+            echo "name=$asset_name"
+            echo "needed=$needed"
+            echo "sha256=$sha256"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v5
         with:
           path: work/cache/android
-          key: android-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/android/build-runtime.sh', 'runtime/android/release-sources.py', 'runtime/android/locks/**', 'runtime/locks/**', 'runtime/package-lock.json', 'pnpm-lock.yaml') }}
+          key: android-runtime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('runtime/android/build-runtime.sh', 'runtime/android/locks/**', 'runtime/locks/**', 'runtime/package-lock.json', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            android-runtime-${{ runner.os }}-${{ runner.arch }}-
       - run: node --test apps/mobile/test/*.test.mjs
-      - name: Prepare local runtime and corresponding sources
+      - name: Prepare local runtime
+        env:
+          SOURCES_NEEDED: ${{ steps.sources.outputs.needed }}
+          SOURCES_NAME: ${{ steps.sources.outputs.name }}
         run: |
           if ! command -v zstd >/dev/null; then
             sudo apt-get update
             sudo apt-get install -y zstd
           fi
           mkdir release
-          bash runtime/android/build-runtime.sh "$RUNNER_TEMP/android-runtime-sources"
-          tar -cf release/wingmate-android-runtime-sources.tar -C "$RUNNER_TEMP" android-runtime-sources
+          if [[ "$SOURCES_NEEDED" == true ]]; then
+            bash runtime/android/build-runtime.sh "$RUNNER_TEMP/android-runtime-sources"
+            tar -cf "release/$SOURCES_NAME" -C "$RUNNER_TEMP" android-runtime-sources
+            rm -rf "$RUNNER_TEMP/android-runtime-sources" \
+              work/cache/android/sources \
+              work/cache/android/sharp \
+              work/cache/android/termux/termux-packages-*.tar.gz \
+              work/cache/android/python/Python-*.tar.xz \
+              work/cache/android/python/python-build-standalone-*.tar.gz
+          else
+            bash runtime/android/build-runtime.sh
+          fi
       - name: Build both APKs
         working-directory: apps/mobile/android
         run: |
@@ -242,9 +321,10 @@ jobs:
           if-no-files-found: error
           overwrite: true
       - uses: actions/upload-artifact@v7
+        if: steps.sources.outputs.needed == 'true'
         with:
-          name: wingmate-android-runtime-sources.tar
-          path: release/wingmate-android-runtime-sources.tar
+          name: ${{ steps.sources.outputs.name }}
+          path: release/${{ steps.sources.outputs.name }}
           archive: false
           if-no-files-found: error
           overwrite: true
@@ -280,11 +360,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          ANDROID_SOURCES_NAME: ${{ needs.android.outputs.sources_name }}
+          ANDROID_SOURCES_NEEDED: ${{ needs.android.outputs.sources_needed }}
+          ANDROID_SOURCES_SHA256: ${{ needs.android.outputs.sources_sha256 }}
         run: |
           tag="$GITHUB_REF_NAME"
           [[ "$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+
+          sources_tag="android-runtime-sources"
+          [[ -n "$ANDROID_SOURCES_NAME" ]]
+          sources_url="https://github.com/$GH_REPO/releases/download/$sources_tag/$ANDROID_SOURCES_NAME"
+          sources_sha256="$ANDROID_SOURCES_SHA256"
+          if [[ "$ANDROID_SOURCES_NEEDED" == true ]]; then
+            [[ -f "$ANDROID_SOURCES_NAME" ]]
+            sources_sha256="$(sha256sum "$ANDROID_SOURCES_NAME" | awk '{print $1}')"
+            if gh release view "$sources_tag" >/dev/null 2>&1; then
+              gh release upload "$sources_tag" "$ANDROID_SOURCES_NAME" --clobber
+            else
+              gh release create "$sources_tag" "$ANDROID_SOURCES_NAME" \
+                --target "$GITHUB_SHA" \
+                --prerelease \
+                --latest=false \
+                --title "Android Runtime Corresponding Sources" \
+                --notes "Wingmate Android 本地版随包第三方原生/二进制运行时的对应源码归档库。各正式版本说明均链接至此处的精确指纹归档。"
+            fi
+          fi
+
           files=(wingmate-windows-x64.exe wingmate-linux-x64 wingmate-linux-arm64 wingmate-macos-arm64.dmg
-                 wingmate-android-remote.apk wingmate-android-local.apk wingmate-android-runtime-sources.tar)
+                 wingmate-android-remote.apk wingmate-android-local.apk)
           if [[ -f wingmate-update.json ]]; then files+=(wingmate-update.json); fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
@@ -303,6 +406,10 @@ jobs:
               cat "$version_notes" > "$notes"
               printf '\n' >> "$notes"
             fi
+            sources_note="[对应版本的第三方运行时源码归档（\`$ANDROID_SOURCES_NAME\`）]($sources_url)"
+            if [[ -n "$sources_sha256" ]]; then
+              sources_note+="（SHA-256: \`$sources_sha256\`）"
+            fi
             cat >> "$notes" <<EOF
           - \`wingmate-windows-x64.exe\` · Windows x64，自带 Node.js、npm 和 pnpm。
           - \`wingmate-linux-x64\` · Linux x64，在 Ubuntu 24.04 上构建，自带 Node.js、npm 和 pnpm。下载后执行 \`chmod +x wingmate-linux-x64\`，再运行 \`./wingmate-linux-x64\` 打开桌面，或用 \`./wingmate-linux-x64 start\` 启动后台。桌面需要 WebKitGTK 4.1。
@@ -313,7 +420,7 @@ jobs:
 
           两种 Android 版本打开工作台均需 WebView 130 或更新版本。
 
-          本地 APK 按 AGPLv3 分发。[对应 Wingmate 源码和构建说明](https://github.com/$GH_REPO/tree/$GITHUB_SHA/apps/mobile)、[随包组件源码说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/runtime/android/SOURCES.md)及下方的 \`wingmate-android-runtime-sources.tar\` 随此版本提供。
+          本地 APK 按 AGPLv3 分发。[对应 Wingmate 源码和构建说明](https://github.com/$GH_REPO/tree/$GITHUB_SHA/apps/mobile)、[随包组件源码说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/runtime/android/SOURCES.md)及$sources_note均在此仓库提供。
           EOF
             gh release create "$tag" --verify-tag --draft --generate-notes --notes-file "$notes" "${flags[@]}"
           fi
