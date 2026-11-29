@@ -152,5 +152,18 @@
   "ssh.passphrase": "Private key passphrase (optional)",
   "ssh.rememberPassword": "Save password",
   "ssh.rememberPassphrase": "Save key passphrase",
-  "ssh.invalidSettings": "Check the SSH connection settings"
+  "ssh.invalidSettings": "Check the SSH connection settings",
+  "ssh.webView": "The SSH workbench needs a WebView with separate profile support. Update Android WebView.",
+  "ssh.checking": "Checking SSH settings",
+  "ssh.login": "Connecting via SSH",
+  "ssh.gateway": "Preparing the Wingmate gateway",
+  "ssh.verify": "Verify the server fingerprint.\n\n%s",
+  "ssh.trust": "Trust and connect",
+  "ssh.changed": "The SSH server fingerprint changed. Connection stopped.\n\nPrevious %1$s\nNew %2$s",
+  "ssh.hostChanged": "The Wingmate host for this SSH profile changed. Verify the host before adding it again.",
+  "ssh.pairAgain": "The saved Wingmate session is no longer available. Pair again?",
+  "ssh.pair": "Pair again",
+  "ssh.credentialsRequired": "SSH login failed or saved credentials are unavailable. Enter them again.",
+  "ssh.missing": "Wingmate was not found on the target. Install it or specify its executable path.",
+  "ssh.webRoute": "Connect via web address"
 }

@@ -81,13 +81,15 @@ internal data class SavedConnection(
     val name: String = "",
     val hostId: String? = null,
     val hostName: String = "",
-    val origins: List<String> = listOf(origin),
+    val origins: List<String> = listOf(origin).filter(String::isNotBlank),
+    val sshProfiles: List<String> = emptyList(),
+    val lastSsh: String? = null,
 ) {
     val key: String
         get() = hostId ?: origin
 
     val label: String
-        get() = name.ifBlank { hostName.ifBlank { URI(origin).rawAuthority } }
+        get() = name.ifBlank { hostName.ifBlank { URI(origin).rawAuthority.orEmpty() } }
 }
 
 internal class ConnectionStore(context: Context) {
@@ -112,13 +114,20 @@ internal class ConnectionStore(context: Context) {
                                     List(values.length()) { values.getString(it) }
                                 }
                                 .orEmpty())
+                        .filter(String::isNotBlank)
                         .distinct(),
+                    entry.optJSONArray("ssh_profiles").strings(),
+                    entry.optString("last_ssh").ifBlank { null },
                 )
             }
         }
 
     fun remember(origin: String, identity: HostIdentity) = update { entries ->
         rememberConnection(entries, origin, identity)
+    }
+
+    fun rememberSsh(hostId: String, name: String, profileId: String) = update { entries ->
+        rememberSshConnection(entries, hostId, name, profileId)
     }
 
     fun rename(key: String, name: String) = update { entries ->
@@ -160,7 +169,9 @@ internal class ConnectionStore(context: Context) {
                         .put("name", it.name)
                         .put("host_id", it.hostId)
                         .put("host_name", it.hostName)
-                        .put("origins", JSONArray(it.origins)),
+                        .put("origins", JSONArray(it.origins))
+                        .put("ssh_profiles", JSONArray(it.sshProfiles))
+                        .put("last_ssh", it.lastSsh),
                 )
             }
             preferences.edit().putString("history", updated.toString()).apply()
@@ -168,6 +179,36 @@ internal class ConnectionStore(context: Context) {
 }
 
 internal data class HostIdentity(val name: String, val password: Boolean, val id: String?)
+
+private fun JSONArray?.strings(): List<String> =
+    if (this == null) emptyList() else List(length(), ::getString)
+
+internal fun rememberSshConnection(
+    entries: List<SavedConnection>,
+    hostId: String,
+    name: String,
+    profileId: String,
+): List<SavedConnection> {
+    val before = entries.firstOrNull { it.hostId == hostId } ?: SavedConnection("", hostId = hostId)
+    val updated =
+        before.copy(
+            hostName = name,
+            sshProfiles = (listOf(profileId) + before.sshProfiles).distinct(),
+            lastSsh = profileId,
+        )
+    return listOf(updated) +
+        entries
+            .filterNot { it.hostId == hostId }
+            .mapNotNull { entry ->
+                val routes = entry.sshProfiles - profileId
+                if (routes.isEmpty() && entry.origins.isEmpty()) null
+                else
+                    entry.copy(
+                        sshProfiles = routes,
+                        lastSsh = entry.lastSsh.takeIf { it in routes },
+                    )
+            }
+}
 
 internal fun rememberConnection(
     entries: List<SavedConnection>,
@@ -186,11 +227,13 @@ internal fun rememberConnection(
             identity.id,
             identity.name,
             (listOf(origin) + matched.flatMap { it.origins }).distinct(),
+            matched.flatMap { it.sshProfiles }.distinct(),
         ),
     ) +
         remaining.mapNotNull { host ->
             val addresses = host.origins - origin
-            addresses.firstOrNull()?.let { host.copy(origin = it, origins = addresses) }
+            if (addresses.isEmpty() && host.sshProfiles.isEmpty()) null
+            else host.copy(origin = addresses.firstOrNull().orEmpty(), origins = addresses)
         }
 }
 

@@ -17,6 +17,7 @@ import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.SettingsUi
+import dev.wingmate.mobile.ssh.GatewayConnection
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.dp
 import java.util.concurrent.Executors
@@ -27,9 +28,10 @@ internal class RemoteHostSettings(
     currentOrigin: String?,
     private val localCurrent: Boolean,
     private val hasLocalEngine: Boolean,
+    private val ssh: GatewayConnection?,
     private val returnToWorkbench: () -> Unit,
 ) {
-    private val current = currentOrigin.takeUnless { localCurrent }
+    private val current = currentOrigin.takeUnless { localCurrent || ssh != null }
     private val labels = ConnectionStrings(activity)
     private val preferences = AppPreferences(activity)
     private var content: LinearLayout? = null
@@ -40,6 +42,7 @@ internal class RemoteHostSettings(
     private var checking = false
     private var selected: String? = null
     private var openPassword: LinearLayout? = null
+    private var sshProfiles = emptyMap<String, SshProfile>()
     private val refreshTimer =
         object : Runnable {
             override fun run() {
@@ -52,12 +55,21 @@ internal class RemoteHostSettings(
     val currentName: String?
         get() =
             if (localCurrent) labels["localAgent.workbench"]
+            else if (ssh != null)
+                flow.store.entries().firstOrNull(::isCurrent)?.label
+                    ?: ssh.identity.name.ifBlank { ssh.target.address }
             else
                 current?.let { origin ->
                     (flow.store.entries().firstOrNull { origin in it.origins }
                             ?: SavedConnection(origin))
                         .label
                 }
+
+    private fun isCurrent(entry: SavedConnection): Boolean =
+        if (ssh != null) ssh.identity.id == entry.hostId else current in entry.origins
+
+    private fun sshRoutes(entry: SavedConnection): List<SshProfile> =
+        entry.sshProfiles.mapNotNull(sshProfiles::get).filter { it.hostId == entry.hostId }
 
     fun attach(ui: SettingsUi, parent: LinearLayout, openLocal: (() -> Unit)?) {
         stop()
@@ -83,7 +95,10 @@ internal class RemoteHostSettings(
     private fun render() {
         val body = content ?: return
         val entries = flow.store.entries()
-        val recent = entries.filterNot { current in it.origins }
+        sshProfiles = flow.ssh.profiles.entries().associateBy(SshProfile::id)
+        val recent = entries.filter {
+            !isCurrent(it) && (it.origins.isNotEmpty() || sshRoutes(it).isNotEmpty())
+        }
         if (selected != null) flow.cancelConnection()
         selected = null
         openPassword = null
@@ -91,11 +106,15 @@ internal class RemoteHostSettings(
         with(ui) {
             notice?.let { body.addView(text(it, 14f, danger)) }
             body.section(labels["connection.currentConnection"]) {
-                if (current != null) {
+                if (current != null || ssh != null) {
                     addView(
                         hostRow(
-                            entries.firstOrNull { current in it.origins }
-                                ?: SavedConnection(current),
+                            entries.firstOrNull(::isCurrent)
+                                ?: SavedConnection(
+                                    current.orEmpty(),
+                                    hostId = ssh?.identity?.id,
+                                    hostName = currentName.orEmpty(),
+                                ),
                         ),
                     )
                 } else {
@@ -154,6 +173,13 @@ internal class RemoteHostSettings(
                         action = { flow.scan(::showNotice, manual = true) },
                     ),
                 )
+                addView(
+                    row(
+                        labels["ssh.title"],
+                        icon = R.drawable.ic_settings_host,
+                        action = flow.ssh::open,
+                    ),
+                )
             }
             body.section {
                 val title =
@@ -166,7 +192,7 @@ internal class RemoteHostSettings(
     }
 
     private fun hostRow(entry: SavedConnection): View {
-        val active = current in entry.origins
+        val active = isCurrent(entry)
         val status = health[(if (active) current else entry.key)]
         val connected = active && status != false
         val state =
@@ -175,6 +201,7 @@ internal class RemoteHostSettings(
                     connected -> "connection.connected"
                     status == true -> "connection.available"
                     status == false -> "connection.unavailable"
+                    entry.origins.isEmpty() -> "ssh.title"
                     else -> "connection.checking"
                 }]
         val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -192,7 +219,7 @@ internal class RemoteHostSettings(
                 )
                 .apply {
                     setOnLongClickListener {
-                        edit(entry)
+                        edit(entry, details)
                         true
                     }
                     androidx.core.view.ViewCompat.setTooltipText(
@@ -205,7 +232,17 @@ internal class RemoteHostSettings(
         return wrapper
     }
 
-    private fun select(entry: SavedConnection, details: LinearLayout) {
+    private fun select(entry: SavedConnection, details: LinearLayout, web: Boolean = false) {
+        if (!web) {
+            val routes = sshRoutes(entry)
+            val ssh =
+                routes.firstOrNull { it.id == entry.lastSsh }
+                    ?: routes.firstOrNull().takeIf { entry.origins.isEmpty() }
+            if (ssh != null) {
+                flow.ssh.select(ssh)
+                return
+            }
+        }
         val list = content ?: return
         flow.cancelConnection()
         TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
@@ -248,7 +285,17 @@ internal class RemoteHostSettings(
 
     private fun refresh() {
         if (checking) return
-        val entries = flow.store.entries().associate { it.key to it.origins }.toMutableMap()
+        if (
+            selected == null &&
+                sshProfiles != flow.ssh.profiles.entries().associateBy(SshProfile::id)
+        )
+            render()
+        val entries =
+            flow.store
+                .entries()
+                .filter { it.origins.isNotEmpty() }
+                .associate { it.key to it.origins }
+                .toMutableMap()
         if (current != null) entries[current] = listOf(current)
         if (entries.isEmpty()) return
         checking = true
@@ -280,19 +327,29 @@ internal class RemoteHostSettings(
             .start()
     }
 
-    private fun edit(entry: SavedConnection) {
+    private fun edit(entry: SavedConnection, inset: LinearLayout) {
+        val actions =
+            buildList<Pair<String, () -> Unit>> {
+                add(labels["connection.rename"] to { rename(entry) })
+                add(labels["connection.delete"] to { delete(entry) })
+                if (entry.hostId != null)
+                    add(labels["connection.hostDetails"] to { details(entry) })
+                val routes = sshRoutes(entry)
+                if (routes.isNotEmpty() && entry.origins.isNotEmpty()) {
+                    add(
+                        labels["ssh.webRoute"] to
+                            {
+                                selected = null
+                                select(entry, inset, web = true)
+                            },
+                    )
+                }
+                for (route in routes) add("SSH · ${route.name}" to { flow.ssh.select(route) })
+            }
         AlertDialog.Builder(activity)
             .setTitle(entry.label)
-            .setItems(
-                (listOf(labels["connection.rename"], labels["connection.delete"]) +
-                        listOfNotNull(entry.hostId?.let { labels["connection.hostDetails"] }))
-                    .toTypedArray(),
-            ) { _, selected ->
-                when (selected) {
-                    0 -> rename(entry)
-                    1 -> delete(entry)
-                    else -> details(entry)
-                }
+            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
+                actions[index].second()
             }
             .setNegativeButton(labels["common.cancel"], null)
             .show()
@@ -322,7 +379,10 @@ internal class RemoteHostSettings(
         val id = entry.hostId ?: return
         AlertDialog.Builder(activity)
             .setTitle(entry.label)
-            .setMessage((listOf(id) + entry.origins).joinToString("\n"))
+            .setMessage(
+                (listOf(id) + entry.origins + sshRoutes(entry).map { "SSH · ${it.target.address}" })
+                    .joinToString("\n"),
+            )
             .setNegativeButton(labels["common.cancel"], null)
             .setPositiveButton(labels["connection.copyHostId"]) { _, _ ->
                 activity
@@ -333,7 +393,7 @@ internal class RemoteHostSettings(
     }
 
     private fun delete(entry: SavedConnection) {
-        val active = current in entry.origins
+        val active = isCurrent(entry)
         AlertDialog.Builder(activity)
             .setTitle(labels["connection.delete"])
             .setMessage(

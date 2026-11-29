@@ -227,6 +227,7 @@ class WorkbenchActivity : AppCompatActivity() {
                 activeOrigin,
                 localCurrent,
                 localEngine,
+                sshWorkbench,
             )
         bridge =
             WorkbenchBridge(this, webView, activeOrigin, ::ready) { theme ->
@@ -491,6 +492,7 @@ class WorkbenchActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        connections.cancelConnection()
         fileResult?.onReceiveValue(null)
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)

@@ -90,8 +90,17 @@ class MainActivity : AppCompatActivity() {
         } else if (openOnLaunch && localAgent?.shouldStartOnLaunch == true) {
             localAgent.startOnLaunch()
         }
-        if (autoConnect && !openLocal && connections.store.entries().isNotEmpty())
-            home.discover(true)
+        if (autoConnect && !openLocal) {
+            val recent = connections.store.entries().firstOrNull()
+            val ssh =
+                recent?.lastSsh?.let { id ->
+                    connections.ssh.profiles.entries().firstOrNull {
+                        it.id == id && it.hostId == recent.hostId
+                    }
+                }
+            if (ssh != null) connections.ssh.select(ssh, auto = true)
+            else if (recent != null) home.discover(true)
+        }
         openRequestedSettings(intent)
     }
 
@@ -138,6 +147,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         home.cancelDiscovery()
+        connections.cancelConnection()
         super.onDestroy()
     }
 }

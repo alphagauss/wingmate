@@ -152,5 +152,18 @@
   "ssh.passphrase": "私钥口令（可选）",
   "ssh.rememberPassword": "保存密码",
   "ssh.rememberPassphrase": "保存私钥口令",
-  "ssh.invalidSettings": "请检查 SSH 连接设置"
+  "ssh.invalidSettings": "请检查 SSH 连接设置",
+  "ssh.webView": "SSH 工作台需要支持独立配置的 Android WebView，请更新 WebView。",
+  "ssh.checking": "检查 SSH 配置",
+  "ssh.login": "正在连接 SSH",
+  "ssh.gateway": "正在准备 Wingmate 网关",
+  "ssh.verify": "请核对服务器指纹。\n\n%s",
+  "ssh.trust": "信任并连接",
+  "ssh.changed": "SSH 服务器指纹已变化，连接已中止。\n\n原指纹 %1$s\n新指纹 %2$s",
+  "ssh.hostChanged": "这条 SSH 记录指向的 Wingmate 主机已变化。请核对主机后重新添加。",
+  "ssh.pairAgain": "原有 Wingmate 会话已不可用。是否重新配对？",
+  "ssh.pair": "重新配对",
+  "ssh.credentialsRequired": "SSH 登录失败或已保存的凭据不可用，请重新输入。",
+  "ssh.missing": "目标上找不到 Wingmate。请安装或指定远端可执行文件。",
+  "ssh.webRoute": "通过网页入口连接"
 }

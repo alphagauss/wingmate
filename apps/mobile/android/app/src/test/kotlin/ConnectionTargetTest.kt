@@ -6,6 +6,20 @@ import org.junit.Test
 
 class ConnectionTargetTest {
     @Test
+    fun groupsSshAndWebWithoutSavingTheRelayAddress() {
+        val address = "https://host.example"
+        val fromSsh = rememberSshConnection(emptyList(), "host", "SSH host", "profile")
+        assertEquals(emptyList<String>(), fromSsh.single().origins)
+        val withWeb = rememberConnection(fromSsh, address, HostIdentity("Web host", false, "host"))
+        assertEquals(listOf(address), withWeb.single().origins)
+        assertEquals(listOf("profile"), withWeb.single().sshProfiles)
+        assertNull(withWeb.single().lastSsh)
+        val rebuilt = rememberSshConnection(withWeb, "host", "SSH host", "profile")
+        assertEquals("profile", rebuilt.single().lastSsh)
+        assertEquals(listOf(address), rebuilt.single().origins)
+    }
+
+    @Test
     fun reassignedAddressBelongsOnlyToItsNewHost() {
         val lan = "http://192.168.1.8:8746"
         val oldPublic = "https://old.example.org"

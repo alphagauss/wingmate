@@ -13,6 +13,11 @@ internal class ConnectionFlow(
     private val onConnectionRequested: () -> Unit = {},
 ) {
     val store by lazy { ConnectionStore(activity) }
+    val ssh =
+        SshConnectFlow(activity, { store }) {
+            onConnectionRequested()
+            attempt++
+        }
     private val labels by lazy { ConnectionStrings(activity) }
     private var scanningResult: ((String?) -> Unit)? = null
     private var attempt = 0
@@ -38,6 +43,7 @@ internal class ConnectionFlow(
 
     fun cancelConnection() {
         attempt++
+        ssh.cancel()
     }
 
     fun connect(raw: String, onNotice: (String?) -> Unit) {

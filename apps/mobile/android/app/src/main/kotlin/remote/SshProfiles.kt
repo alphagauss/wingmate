@@ -9,12 +9,12 @@ import dev.wingmate.mobile.ssh.SshTarget
 import java.io.File
 import java.io.FileNotFoundException
 import java.security.KeyStore
-import java.util.Base64
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlin.io.encoding.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -66,7 +66,7 @@ internal class SshProfiles(context: Context) {
                         ?: stored
                             ?.optString("key")
                             ?.takeIf { it.isNotBlank() }
-                            ?.let(Base64.getDecoder()::decode)
+                            ?.let { Base64.decode(it) }
                 bytes?.let { SshCredential.PrivateKey(it, input?.ifEmpty { null }) }
             } else input?.takeIf { it.isNotEmpty() }?.let { SshCredential.Password(it) }
         }
@@ -106,7 +106,7 @@ internal class SshProfiles(context: Context) {
                         JSONObject().put("text", credential.value).takeIf { remember }
                     is SshCredential.PrivateKey ->
                         JSONObject()
-                            .put("key", Base64.getEncoder().encodeToString(credential.bytes))
+                            .put("key", Base64.encode(credential.bytes))
                             .put("text", credential.passphrase.takeIf { remember })
                 }
             val updated = profile.copy(hostId = hostId, hasSecret = stored != null)
@@ -175,11 +175,11 @@ internal class SshProfiles(context: Context) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey(create = true))
         cipher.updateAAD("$id/$kind".toByteArray())
-        return Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(bytes))
+        return Base64.encode(cipher.iv + cipher.doFinal(bytes))
     }
 
     private fun decrypt(id: String, kind: String, value: String): ByteArray {
-        val bytes = Base64.getDecoder().decode(value)
+        val bytes = Base64.decode(value)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,

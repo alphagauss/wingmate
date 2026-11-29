@@ -157,6 +157,7 @@ internal class ConnectionHome(
         action("connection.autoScan", R.drawable.ic_settings_search) { discover(false) }
         action("scan.scanQr", R.drawable.ic_scan, run = ::scan)
         action("connection.recentConnections", R.drawable.ic_settings_host, run = openHosts)
+        action("ssh.title", R.drawable.ic_settings_host, run = connections.ssh::open)
         body.addView(
             ui.button(labels["settings.title"], action = openSettings).apply {
                 stateListAnimator = null

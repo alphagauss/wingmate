@@ -17,7 +17,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.Base64
+import kotlin.io.encoding.Base64
 
 class ConfirmSshHost(val fingerprint: String) : IOException("Confirm SSH server fingerprint")
 
@@ -196,7 +196,7 @@ internal class VerifyHost(private val trusted: String?) : HostKeyRepository {
 
     override fun check(host: String, key: ByteArray): Int {
         val hash = MessageDigest.getInstance("SHA-256").digest(key)
-        val fingerprint = "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(hash)
+        val fingerprint = "SHA256:" + Base64.withPadding(Base64.PaddingOption.ABSENT).encode(hash)
         actual = fingerprint
         if (trusted == fingerprint) return HostKeyRepository.OK
         if (trusted == null) {

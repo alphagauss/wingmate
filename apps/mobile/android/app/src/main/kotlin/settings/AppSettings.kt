@@ -12,6 +12,7 @@ import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.phoneSettings
 import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.RemoteHostSettings
+import dev.wingmate.mobile.ssh.GatewayConnection
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.dp
 
@@ -23,6 +24,7 @@ internal class AppSettings(
     current: String? = null,
     private val localCurrent: Boolean = false,
     private val localEngine: LocalEngineSettings? = null,
+    ssh: GatewayConnection? = null,
     private val languageChanged: () -> Unit = {},
 ) {
     private val labels = ConnectionStrings(activity)
@@ -35,7 +37,7 @@ internal class AppSettings(
         get() = overlay
 
     private val remote =
-        RemoteHostSettings(activity, flow, current, localCurrent, localEngine != null, ::close)
+        RemoteHostSettings(activity, flow, current, localCurrent, localEngine != null, ssh, ::close)
     private val general =
         GeneralSettings(activity) {
             languageChanged()
