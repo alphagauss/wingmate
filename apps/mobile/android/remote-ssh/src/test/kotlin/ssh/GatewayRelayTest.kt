@@ -2,8 +2,12 @@ package dev.wingmate.mobile.ssh
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,6 +16,47 @@ import org.junit.Test
 class GatewayRelayTest {
     private val host = "f40ed166-ff12-4715-bbb6-209a790bab6f"
     private val token = "2a93e7c0-06a5-4713-91fb-364902a2fe36"
+
+    @Test(timeout = 8_000)
+    fun forwardsDataInBothDirectionsAfterWebSocketUpgrade() {
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).use { server ->
+            val endpoint =
+                GatewayEndpoint(server.localPort) {
+                    val channel = Socket("127.0.0.1", server.localPort)
+                    SshStream(channel.getInputStream(), channel.getOutputStream(), channel::close)
+                }
+            val response = FutureTask {
+                server.accept().use { socket ->
+                    val input = socket.getInputStream().buffered()
+                    val output = socket.getOutputStream()
+                    assertEquals("websocket", readHead(input)["upgrade"])
+                    output.wire(
+                        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+                    )
+                    assertEquals(17, input.read())
+                    output.write(42)
+                }
+            }
+            Thread(response, "fixture-websocket").apply { isDaemon = true }.start()
+            GatewayRelay(host, token) { endpoint to endpoint.dial() }
+                .use { relay ->
+                    val uri = URI(relay.origin)
+                    Socket(uri.host, uri.port).use { browser ->
+                        browser.soTimeout = 3000
+                        val output = browser.getOutputStream()
+                        output.wire(
+                            "GET /ws HTTP/1.1\r\nHost: ${uri.authority}\r\n" +
+                                "Cookie: ${relay.cookie.substringBefore(';')}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+                        )
+                        val input = browser.getInputStream().buffered()
+                        assertEquals(101, readHead(input).status)
+                        output.write(17)
+                        assertEquals(42, input.read())
+                        response.get(3, TimeUnit.SECONDS)
+                    }
+                }
+        }
+    }
 
     @Test
     fun canPairToTheReleasedGatewayWithoutAHostId() {

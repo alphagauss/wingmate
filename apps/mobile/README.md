@@ -14,15 +14,23 @@
 
 包体积和首包验证见 [Android 远程版记录](../../docs/records/2026-11-12-android-remote.md)及 [Android 本地版首包记录](../../docs/records/2026-11-12-android-local.md)。
 
+## SSH 连接
+
+两种 APK 都从连接首页或「切换主机」打开 SSH。填写服务器、端口和账户，可选择密码或通过系统文件选择器导入私钥。首次登录先核对服务器指纹，已信任的指纹变化时中止。也可填写 Wingmate 在目标账户下的可执行文件绝对路径。目标需支持 POSIX Shell 和本地 TCP 转发，手机通过目标账户的回环入口打开工作台。
+
+SSH 配置可编辑和删除。导入的私钥、选择保存的密码或口令，以及网关会话由 Android Keystore 加密保护。删除配置一并移除其中保存的凭据，服务器指纹继续保留。具有 `host_id` 的网关会把网页和 SSH 归到同一台主机。旧版网关先按 SSH 配置记录，升级后在再次成功连接时归并。长按主机可选其他连接入口。切换、断开和关闭应用会释放该连接的转发，服务器继续运行。切网恢复复用当前网关会话，原会话失效时需要用户确认重新配对。
+
+目标未安装 Wingmate 时可确认「安装并连接」。目前提供官方 Linux x64 单文件，使用 SFTP 传输并在远端校验后发布到 `~/.wingmate/downloads/wingmate-linux-x64`。手机使用应用私有缓存 `cacheDir/remote-install/wingmate-linux-x64`，同一个 APK 的服务器共用一份已校验的包。更新下载期间最多多占一份临时文件。每份上限 512 MiB，取消、失败或下次重试会回收手机上的半包。清除应用缓存后按需重新下载。[桌面安装流程](../desktop/README.md)
+
 ## 工作台要求
 
-本地版和远程版打开工作台均要求系统当前使用的 **Android WebView 130 或更新版本**。如果版本过低或系统没有可用的 WebView，应用会在打开工作台前提示更新。可在「设置 → 诊断」查看当前使用的 WebView 版本。连接首页和本机引擎管理使用原生界面，仍可打开。见 [WebView 130 真机验证](../../docs/records/2026-11-14-android-webview-130.md)及[滚动条适配](../../docs/runtime-maintenance.md#适配与升级记录)。
+本地版和远程版打开工作台均要求系统当前使用的 **Android WebView 130 或更新版本**。SSH 工作台还使用 WebView 的独立配置功能隔离各连接的站点数据。如果 WebView 缺少所需能力，应用会在连接前提示更新。可在「设置 → 诊断」查看当前使用的 WebView 版本。连接首页和本机引擎管理使用原生界面，仍可打开。见 [WebView 130 真机验证](../../docs/records/2026-11-14-android-webview-130.md)及[滚动条适配](../../docs/runtime-maintenance.md#适配与升级记录)。
 
 ## 工程布局
 
 Android 工程沿用 Gradle 默认源码集，应用 Kotlin 源码在 `android/app/src/main/kotlin/` 下按功能组织，包名由源码声明。应用设置使用原生界面，布局参考 [dsh-Go 设置页](https://github.com/ccch1mneyyy/dsh-Go/tree/be885805dd69c66926970140f7f9fd15167bbec8/app/lib/ui/settings)。设置和工作台共用 Activity，保留原 WebView 和会话状态，颜色跟随当前 DSH 工作台主题。
 
-`android/local-agent/` 提供本地运行时的安装、进程和前台服务，只有本地版依赖该模块。本机引擎页提供安装、启动、停止、重启、日志及后台运行指引。运行就绪后，应用通过 DSH 的回环地址和登录令牌打开工作台。返回首页、关闭工作台和切换远程连接都不会停止本机进程。
+`android/remote-ssh/` 为两种构建提供 SSH、网关中继和远端发行包安装，使用 JVM 依赖。`android/local-agent/` 提供本地运行时的安装、进程和前台服务，只有本地版依赖该模块。本机引擎页提供安装、启动、停止、重启、日志及后台运行指引。运行就绪后，应用通过 DSH 的回环地址和登录令牌打开工作台。返回首页、关闭工作台和切换远程连接都不会停止本机进程。
 
 `android/phone-control/` 提供 Android 手机操控与共用的 MCP 工具定义，可以独立构建。本机 DSH 的 MCP 启动配置、套接字桥接和技能保存由 `local-agent` 接入。应用的本地版装配两个模块，纯远程版均不打包。
 
@@ -63,7 +71,7 @@ Android 11 及以上可用 `screen(image: true)` 请求当前应用的截图。�
 .\apps\mobile\android\gradlew.bat -p apps/mobile/android :app:assembleRemoteRelease
 .\apps\mobile\android\gradlew.bat -p apps/mobile/android :app:assembleLocalRelease
 node --test apps/mobile/test/*.test.mjs
-.\apps\mobile\android\gradlew.bat -p apps/mobile/android :app:testRemoteDebugUnitTest :app:testLocalDebugUnitTest :local-agent:testDebugUnitTest :phone-control:testDebugUnitTest
+.\apps\mobile\android\gradlew.bat -p apps/mobile/android :app:testRemoteDebugUnitTest :app:testLocalDebugUnitTest :local-agent:testDebugUnitTest :phone-control:testDebugUnitTest :remote-ssh:testDebugUnitTest
 ```
 
 Release 产物分别在 `android/app/build/outputs/apk/remote/release/` 和 `android/app/build/outputs/apk/local/release/`，用 Android SDK 的 `apksigner` 签名后可安装。远程版延用 `dev.wingmate.mobile`、`targetSdk 36`，APK 只包含 DEX 和资源。本地版使用 `dev.wingmate.mobile.local`、`targetSdk 28` 和 ARM64 原生库，可与远程版并装。连接历史、Cookie 与本机运行数据归各自包名所有。同一应用覆盖安装需要沿用签名。

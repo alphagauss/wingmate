@@ -27,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.webkit.ProfileStore
+import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.wingmate.mobile.i18n.ConnectionStrings
@@ -496,13 +497,30 @@ class WorkbenchActivity : AppCompatActivity() {
     override fun onDestroy() {
         connections.cancelConnection()
         fileResult?.onReceiveValue(null)
+        val sshStorage =
+            if (
+                sshProfileName != null &&
+                    !isChangingConfigurations &&
+                    ::webView.isInitialized &&
+                    WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
+            ) {
+                WebViewCompat.getProfile(webView).webStorage
+            } else null
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
         }
         if (!isChangingConfigurations) {
             intent.getStringExtra(SSH_WORKBENCH)?.let(SshWorkbenches::release)
-            sshProfileName?.let { runCatching { ProfileStore.getInstance().deleteProfile(it) } }
+            sshProfileName?.let { name ->
+                if (
+                    runCatching { ProfileStore.getInstance().deleteProfile(name) }.isFailure &&
+                        sshStorage != null
+                ) {
+                    // Some WebView versions keep loaded profiles until the process exits.
+                    WebStorageCompat.deleteBrowsingData(sshStorage) {}
+                }
+            }
         }
         super.onDestroy()
     }

@@ -160,6 +160,7 @@ B1 已提前完成。B2 先交付局域网双端。后续可分别安排 B3、C1
 | C2 | Android 远程版 | A1、B2；公网验收需要 B3 | 已交付，远程连接已由用户实测 |
 | D1 | Android 本地运行版与两种构建组合 | C2；复用已接入后端的能力契约 | 双构建已交付，本机工作台已初步真机验证 |
 | D2 | Android 全屏应用设置 | C2、D1 | 已交付（[验证记录](docs/records/2026-11-13-android-settings.md)） |
+| D3 | Android SSH 连接、远端发行包安装 | C2、D1、B2 | 已实现，真机待验（[验证记录](docs/records/2026-11-29-android-ssh.md)） |
 
 ```mermaid
 flowchart LR
@@ -224,7 +225,7 @@ flowchart LR
 
 ### C2 Android 远程版
 
-已交付独立的 [Android 应用](apps/mobile/README.md)，原生实现首页、扫码与手动输入及连接管理，配对和工作台使用 WebView。用户已实测远程连接，首包和 Kotlin 迁移证据见[远程版记录](docs/records/2026-11-12-android-remote.md)。局域网与临时隧道的完整逐项验证沿用下述边界。SSH 另行安排，本地 Agent 见 D1。
+已交付独立的 [Android 应用](apps/mobile/README.md)，原生实现首页、扫码与手动输入及连接管理，配对和工作台使用 WebView。用户已实测远程连接，首包和 Kotlin 迁移证据见[远程版记录](docs/records/2026-11-12-android-remote.md)。局域网与临时隧道的完整逐项验证沿用下述边界。SSH 见 D3，本地 Agent 见 D1。
 
 完成条件：APK 在实际 Android 设备访问局域网与临时公网隧道，内核切换、项目、会话、审批等直接复用主机 Web；验证键盘、返回、文件选择及前后台切换。业务停机后能回到同一个主机的启动页并恢复。该构建不携带本地 Node、rootfs、PRoot 或后端二进制。
 
@@ -243,6 +244,12 @@ flowchart LR
 以 [dsh-Go 的设置首页与子页](https://github.com/ccch1mneyyy/dsh-Go/tree/be885805dd69c66926970140f7f9fd15167bbec8/app/lib/ui/settings)为界面基准，复用分组、概览卡、列表行和右侧状态的组织方式，配色适配 DSH 深浅主题。两种 APK 均提供远程主机、通用设置与诊断。仅本地版提供本机引擎管理，本机引擎状态和远程主机状态独立。模型、Agent 参数、主题和插件配置由相应主机的 DSH 工作台管理。预装插件有可用配置后按需接入，手机操控另行安排。
 
 完成条件：两个 APK 分别编译和打包，远程版不携带本地运行模块和载荷。真机检查全屏布局、深浅主题、返回与右滑、原工作台状态、配对和已有连接。核对应用偏好持久化，以及本机引擎安装、启停和重启与设置页面生命周期独立。
+
+### D3 Android SSH
+
+两种构建共用 SSH 连接和 SFTP 安装，继续使用目标的 Wingmate 网关和 DSH 工作台。首发支持面及缓存规则见 [Android SSH 连接](apps/mobile/README.md#ssh-连接)。
+
+真机验收覆盖两种 APK，验证密码与加密私钥、服务器指纹变更、连接和重连、撤销后重新配对、切网和工作台切换。已有主机关闭局域网分享后应仍可通过 SSH 连接，并能在业务停止后从同一工作台恢复。使用未安装 Wingmate 的 Linux x64 账户验证进度、取消、缓存复用及安装后打开工作台。本地版另验证从本机切换到远程再切回时本机任务继续运行。
 
 ## 验证与任务交接
 

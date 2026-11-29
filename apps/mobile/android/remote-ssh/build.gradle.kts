@@ -22,4 +22,6 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.85.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
+    testImplementation("org.apache.sshd:sshd-core:2.20.1")
+    testImplementation("org.apache.sshd:sshd-sftp:2.20.1")
 }

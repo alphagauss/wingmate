@@ -7,7 +7,7 @@ Wingmate 是一个面向个人使用的 DeepSeek Harness（DSH）发行版。可
 - **单文件交付**。桌面组件、DSH 和 Node.js 工具装在一个可执行文件里，首次启动可以离线准备本机后台。
 - **自带远程访问**。可以用桌面端连接别的 Wingmate 主机，也可以把这台电脑的 DSH 工作台分享给自己的其他设备。支持局域网配对和 Cloudflare 公网隧道。[连接方式](crates/wingmate-service/README.md#web-入口)
 - **关窗口，任务照跑**。后台独立运行，可以在界面或命令行查看状态、启动、停止和重启 DSH。服务器可直接使用无界面版本。
-- **Android 有两种版本**。纯远程版用来连接已有的 Wingmate 主机。本地版既能远程连接，也能在 ARM64 手机上直接运行 DSH Agent。[工作台要求与构建](apps/mobile/README.md#工作台要求)
+- **Android 有两种版本**。两种版本都能通过网页地址或 SSH 连接 Wingmate 主机，也能通过 SSH 安装 Linux x64 发行包。本地版还可在 ARM64 手机上直接运行 DSH Agent。[Android 连接与构建](apps/mobile/README.md)
 - **支持 DSH 和 Codex**。可以在工作台侧栏切换，原来的任务会继续运行。[Codex 接入说明](bundled-plugins/wingmate-backends/README.md)
 
 项目以个人使用为主，不接受 Pull Request（PR）。欢迎按适用许可证 fork 后自行二次开发。

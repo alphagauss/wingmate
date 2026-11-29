@@ -242,6 +242,9 @@ internal class RemoteHostSettings(
                 routes.firstOrNull { it.id == entry.lastSsh }
                     ?: routes.firstOrNull().takeIf { entry.origins.isEmpty() }
             if (ssh != null) {
+                selected = null
+                openPassword?.removeAllViews()
+                openPassword = null
                 flow.ssh.select(ssh)
                 return
             }

@@ -110,7 +110,7 @@ class RemoteInstall(
         }
     }
 
-    private fun transfer(file: File, staged: String, size: Long, progress: (Long) -> Unit) {
+    internal fun transfer(file: File, staged: String, size: Long, progress: (Long) -> Unit) {
         cancel.check()
         val channel = ssh.session.openChannel("sftp") as ChannelSftp
         try {

@@ -155,7 +155,7 @@ jobs:
         working-directory: apps/mobile/android
         run: |
           ./gradlew :app:testRemoteDebugUnitTest :app:testLocalDebugUnitTest :local-agent:testDebugUnitTest \
-            :phone-control:testDebugUnitTest \
+            :phone-control:testDebugUnitTest :remote-ssh:testDebugUnitTest \
             :app:assembleRemoteRelease :app:assembleLocalRelease --no-daemon
       - name: Sign and verify both APKs
         env:
@@ -199,6 +199,9 @@ jobs:
               echo "::error::$flavor APK contains the retired WebView home"
               exit 1
             fi
+            for entry in assets/licenses/LICENSE.{JSch,JZlib,jBCrypt,BouncyCastle}; do
+              grep -Fx "$entry" "$RUNNER_TEMP/$flavor-files"
+            done
           done
 
           grep -F "package: name='dev.wingmate.mobile' " "$RUNNER_TEMP/remote-badging"
@@ -285,7 +288,7 @@ jobs:
           - \`wingmate-windows-x64.exe\` · Windows x64，自带 Node.js、npm 和 pnpm。
           - \`wingmate-linux-x64\` · Linux x64，在 Ubuntu 24.04 上构建，自带 Node.js、npm 和 pnpm。下载后执行 \`chmod +x wingmate-linux-x64\`，再运行 \`./wingmate-linux-x64\` 打开桌面，或用 \`./wingmate-linux-x64 start\` 启动后台。桌面需要 WebKitGTK 4.1。
           - \`wingmate-macos-arm64.dmg\` · Apple Silicon。双击挂载后，在访达中将 Wingmate 拖入「应用程序」。应用使用临时签名，未经 Apple 公证。
-          - \`wingmate-android-remote.apk\` · Android 远程版，连接已有 Wingmate 主机。
+          - \`wingmate-android-remote.apk\` · Android 远程版，通过网页地址或 SSH 连接 Wingmate 主机，可通过 SSH 安装 Linux x64 发行包。
           - \`wingmate-android-local.apk\` · Android 本地版，可在 Android 8.0 及以上的 ARM64 手机上运行 DSH。
 
           两种 Android 版本打开工作台均需 WebView 130 或更新版本。
