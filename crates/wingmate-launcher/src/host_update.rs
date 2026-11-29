@@ -18,19 +18,8 @@ use wingmate_service::{
     update::{self, Action, Offer, Request, State},
 };
 
-const HEADLESS_LINUX: &str = "wingmate-linux-x64-headless";
-
-fn asset_name() -> Option<&'static str> {
-    if cfg!(all(
-        target_os = "linux",
-        target_arch = "x86_64",
-        not(feature = "desktop")
-    )) {
-        Some(HEADLESS_LINUX)
-    } else {
-        release::ASSET
-    }
-}
+const LINUX_HEADLESS: bool = cfg!(all(target_os = "linux", not(feature = "desktop")));
+const UPDATE_ASSET: Option<&str> = if LINUX_HEADLESS { None } else { release::ASSET };
 
 fn input<T: DeserializeOwned>() -> Result<T> {
     Ok(serde_json::from_reader(
@@ -97,8 +86,9 @@ async fn inspect() -> Result<Option<(Offer, Option<(release::Asset, String)>)>> 
     {
         return Ok(None);
     }
-    let asset = asset_name().and_then(|name| latest.assets.iter().find(|asset| asset.name == name));
+    let asset = UPDATE_ASSET.and_then(|name| latest.assets.iter().find(|asset| asset.name == name));
     let package = async {
+        ensure!(!LINUX_HEADLESS, "Linux 无 GUI 构建请重新构建并手动更新");
         let asset = asset
             .context("此版本没有适用于当前主机的发行包")?
             .verified_metadata()?;
@@ -244,7 +234,7 @@ pub fn apply_host_update(home: &Path) -> Result<()> {
 }
 
 fn install(home: &Path, plan: &Plan) -> Result<()> {
-    let name = asset_name()
+    let name = UPDATE_ASSET
         .filter(|_| cfg!(any(windows, target_os = "linux")))
         .context("此平台需要手动安装更新")?;
     let version = release::tag_version(&plan.tag)?;

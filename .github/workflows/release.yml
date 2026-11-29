@@ -54,7 +54,15 @@ jobs:
           overwrite: true
 
   linux:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -74,24 +82,12 @@ jobs:
       - run: pnpm build
       - run: pnpm test:smoke
       - name: Stage single-file Linux executable
-        run: install -Dm755 target/release/wingmate release/wingmate-linux-x64
-      - run: pnpm build --headless
-      - run: pnpm test:smoke
-      - name: Stage headless Linux executable
-        run: install -Dm755 target/release/wingmate release/wingmate-linux-x64-headless
+        run: install -Dm755 target/release/wingmate release/wingmate-linux-${{ matrix.arch }}
       - uses: actions/upload-artifact@v7
         with:
           # Overwrite uses this name even when the upload uses the filename.
-          name: wingmate-linux-x64
-          path: release/wingmate-linux-x64
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: wingmate-linux-x64-headless
-          path: release/wingmate-linux-x64-headless
+          name: wingmate-linux-${{ matrix.arch }}
+          path: release/wingmate-linux-${{ matrix.arch }}
           archive: false
           if-no-files-found: error
           overwrite: true
@@ -287,7 +283,7 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           [[ "$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
-          files=(wingmate-windows-x64.exe wingmate-linux-x64 wingmate-linux-x64-headless wingmate-macos-arm64.dmg
+          files=(wingmate-windows-x64.exe wingmate-linux-x64 wingmate-linux-arm64 wingmate-macos-arm64.dmg
                  wingmate-android-remote.apk wingmate-android-local.apk wingmate-android-runtime-sources.tar)
           if [[ -f wingmate-update.json ]]; then files+=(wingmate-update.json); fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
@@ -310,7 +306,7 @@ jobs:
             cat >> "$notes" <<EOF
           - \`wingmate-windows-x64.exe\` · Windows x64，自带 Node.js、npm 和 pnpm。
           - \`wingmate-linux-x64\` · Linux x64，在 Ubuntu 24.04 上构建，自带 Node.js、npm 和 pnpm。下载后执行 \`chmod +x wingmate-linux-x64\`，再运行 \`./wingmate-linux-x64\` 打开桌面，或用 \`./wingmate-linux-x64 start\` 启动后台。桌面需要 WebKitGTK 4.1。
-          - \`wingmate-linux-x64-headless\` · Linux x64 无 GUI 服务器包，赋予执行权限后运行 \`./wingmate-linux-x64-headless start\`。
+          - \`wingmate-linux-arm64\` · Linux ARM64，在 Ubuntu 24.04 上构建，自带 Node.js、npm 和 pnpm。下载后执行 \`chmod +x wingmate-linux-arm64\`，再运行 \`./wingmate-linux-arm64\` 打开桌面，或用 \`./wingmate-linux-arm64 start\` 启动后台。桌面需要 WebKitGTK 4.1。
           - \`wingmate-macos-arm64.dmg\` · Apple Silicon。双击挂载后，在访达中将 Wingmate 拖入「应用程序」。应用使用临时签名，未经 Apple 公证。
           - \`wingmate-android-remote.apk\` · Android 远程版，通过网页地址或 SSH 连接 Wingmate 主机，可通过 SSH 安装 Linux x64 发行包。
           - \`wingmate-android-local.apk\` · Android 本地版，可在 Android 8.0 及以上的 ARM64 手机上运行 DSH。

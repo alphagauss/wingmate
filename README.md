@@ -6,7 +6,7 @@ Wingmate 是一个面向个人使用的 DeepSeek Harness（DSH）发行版。可
 
 - **单文件交付**。桌面组件、DSH 和 Node.js 工具装在一个可执行文件里，首次启动可以离线准备本机后台。
 - **自带远程访问**。可以用桌面端连接别的 Wingmate 主机，也可以把这台电脑的 DSH 工作台分享给自己的其他设备。支持局域网配对和 Cloudflare 公网隧道。[连接方式](crates/wingmate-service/README.md#web-入口)
-- **关窗口，任务照跑**。后台独立运行，可以在界面或命令行查看状态、启动、停止和重启 DSH。服务器可直接使用无界面版本。
+- **关窗口，任务照跑**。后台独立运行，可以在界面或命令行查看状态、启动、停止和重启 DSH。服务器可用命令行启动后台。
 - **Android 有两种版本**。两种版本都能通过网页地址或 SSH 连接 Wingmate 主机，也能通过 SSH 安装 Linux x64 发行包。本地版还可在 ARM64 手机上直接运行 DSH Agent。[Android 连接与构建](apps/mobile/README.md)
 - **支持 DSH 和 Codex**。可以在工作台侧栏切换，原来的任务会继续运行。[Codex 接入说明](bundled-plugins/wingmate-backends/README.md)
 
@@ -20,7 +20,7 @@ Wingmate 是一个面向个人使用的 DeepSeek Harness（DSH）发行版。可
 
 Linux 上，DSH 在 XDG 文档目录下创建 `deepseek-harness/default-workspace`。最小系统或 WSL 没有启用 Documents，或缺少 `xdg-user-dir` 时，Wingmate 会使用用户家目录下的 `Documents`。
 
-Linux x64 发行在 Ubuntu 24.04 上构建。赋予执行权限后，运行 `./wingmate-linux-x64` 打开桌面，或运行 `./wingmate-linux-x64-headless start` 启动无 GUI 服务器。
+Linux x64 和 ARM64 发行均在 Ubuntu 24.04 上构建。赋予执行权限后，直接运行 `./wingmate-linux-x64` 或 `./wingmate-linux-arm64` 打开桌面。在服务器上，使用 `./wingmate-linux-x64 start` 或 `./wingmate-linux-arm64 start` 启动后台。
 
 Word、PowerPoint 及部分扩展格式使用随包提供的 [File Viewer 侧栏预览](bundled-plugins/wingmate-file-viewer/README.md)，发行包已移除 LibreOffice 引擎。能力范围与相对原版的取舍见[运行时维护指南](docs/runtime-maintenance.md#去重与精简取舍)。
 
@@ -59,7 +59,7 @@ pnpm test
 
 日常开发按变更范围执行静态检查和相关自动化测试，通过即可结束验证。确需运行应用验证，或排查复杂问题需要运行时证据时，用 `pnpm dev` 启动开发版。开发目录和停机步骤见[本地开发与构建](docs/runtime-debugging.md#本地开发与构建)。
 
-遇到明确的发行版问题或需要验收发行产物时，使用以下命令。无 GUI 发行使用 `pnpm build --headless`。
+遇到明确的发行版问题或需要验收发行产物时，使用以下命令。本地构建无 GUI 版可用 `pnpm build --headless`。
 
 ```powershell
 pnpm build
@@ -70,7 +70,7 @@ macOS 的 `pnpm build` 会在完整发行入口编译后自动生成 `.app` 和 
 
 验证范围见[验证约定](scripts/README.md)。测试专用目录按[收尾步骤](docs/runtime-debugging.md#收尾)清理。
 
-在 GitHub Actions 构建试用包或发布 Windows x64、Linux x64 桌面包、macOS ARM64 DMG 和 Android APK，见[自动打包与发布](docs/runtime-maintenance.md#自动打包与发布)。
+在 GitHub Actions 构建试用包或发布 Windows x64、Linux x64 与 ARM64 单文件、macOS ARM64 DMG 及 Android APK，见[自动打包与发布](docs/runtime-maintenance.md#自动打包与发布)。
 
 ## 文档与模块
 

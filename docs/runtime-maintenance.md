@@ -52,7 +52,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 ## 自动打包与发布
 
-[Build and release Wingmate](../.github/workflows/release.yml) 在 Windows x64 和 Ubuntu 24.04 x64 上分别构建并冒烟测试桌面单文件，在 Linux 同时验证并发布独立的 `wingmate-linux-x64-headless`。工作流在 macOS ARM64 上构建 DMG 并冒烟测试映像内的发行入口，在 Ubuntu 上构建、签名并检查 Android 远程版和 ARM64 本地版 APK。macOS 的 `wingmate-macos-arm64.dmg` 供 Apple Silicon 使用，挂载后可将 `Wingmate.app` 拖入「应用程序」。应用使用临时签名，未经 Apple 公证，首次打开可能需要在系统设置中手动允许。[Tauri 签名说明](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing)
+[Build and release Wingmate](../.github/workflows/release.yml) 在 Windows x64 上构建并冒烟测试桌面单文件，在 Ubuntu 24.04 的 x64 和 ARM64 runner 上各构建一个单文件并执行冒烟测试。Linux 单文件兼顾桌面启动和服务器 CLI。工作流在 macOS ARM64 上构建 DMG 并冒烟测试映像内的发行入口，在 Ubuntu 上构建、签名并检查 Android 远程版和 ARM64 本地版 APK。macOS 的 `wingmate-macos-arm64.dmg` 供 Apple Silicon 使用，挂载后可将 `Wingmate.app` 拖入「应用程序」。应用使用临时签名，未经 Apple 公证，首次打开可能需要在系统设置中手动允许。[Tauri 签名说明](https://v2.tauri.app/distribute/sign/macos/#ad-hoc-signing)
 
 手动运行可在 Actions 的 Artifacts 分别下载两个 Android APK 和运行时源码归档，以及各桌面试用包。每次手动运行都会为 APK 生成新的测试证书，覆盖安装需要与设备上已有 APK 的签名相同。
 

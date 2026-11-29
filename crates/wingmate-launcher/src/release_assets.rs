@@ -15,6 +15,7 @@ pub const ASSET: Option<&str> = match (
 ) {
     (true, _, _, true, _) => Some("wingmate-windows-x64.exe"),
     (_, true, _, true, _) => Some("wingmate-linux-x64"),
+    (_, true, _, _, true) => Some("wingmate-linux-arm64"),
     (_, _, true, _, true) => Some("wingmate-macos-arm64.dmg"),
     _ => None,
 };

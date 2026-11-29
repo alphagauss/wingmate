@@ -34,7 +34,7 @@ const assets = [];
 for (const name of [
   'wingmate-windows-x64.exe',
   'wingmate-linux-x64',
-  'wingmate-linux-x64-headless',
+  'wingmate-linux-arm64',
   'wingmate-macos-arm64.dmg',
 ]) {
   const { size } = await stat(name);
