@@ -1,13 +1,11 @@
 use super::{
-    connection_panel,
+    connection_panel, remote_profiles,
     remote_relay::{BoxStream, Relay},
     Desktop,
 };
 use anyhow::{Context, Result};
 use std::{
-    fs,
     future::Future,
-    io::Write,
     net::Ipv4Addr,
     path::Path,
     sync::{
@@ -20,6 +18,7 @@ use tauri::{
     ipc::CapabilityBuilder, Manager, PhysicalPosition, PhysicalSize, Rect, State, Url, Webview,
     WebviewBuilder, WebviewUrl, Window,
 };
+use tokio_util::sync::CancellationToken;
 use wingmate_launcher::service::{self, ShareCommand, ShareStatus};
 
 #[path = "remote_lan.rs"]
@@ -39,30 +38,15 @@ fn authorized(webview: &Webview, desktop: &Desktop, instance: Option<&str>) -> R
 }
 
 fn read_history(path: &Path) -> Result<Vec<String>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
+    remote_profiles::read(path)
 }
 
 fn change_history(home: &Path, update: impl FnOnce(&mut Vec<String>)) -> Result<Vec<String>> {
-    fs::create_dir_all(home)?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(home.join("recent-hosts.lock"))?;
-    fs2::FileExt::lock_exclusive(&lock)?;
-    let path = home.join("recent-hosts.json");
-    let mut history = read_history(&path)?;
-    update(&mut history);
-    history.truncate(20);
-    let mut file = tempfile::NamedTempFile::new_in(home)?;
-    file.write_all(&serde_json::to_vec(&history)?)?;
-    file.persist(path)?;
-    Ok(history)
+    remote_profiles::update(home, "recent-hosts.json", |history: &mut Vec<String>| {
+        update(history);
+        history.truncate(20);
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -282,6 +266,59 @@ pub(super) struct Attempt<'a> {
     desktop: &'a Desktop,
     instance: Option<&'a str>,
     revision: (u64, u32),
+    cancellation: Option<CancellationToken>,
+}
+
+pub(super) struct TransportCancellation {
+    panel: String,
+    id: Option<u32>,
+    token: CancellationToken,
+}
+
+impl TransportCancellation {
+    fn cancel(&self, panel: &str, id: Option<u32>) {
+        if self.panel == panel && id.is_none_or(|id| self.id == Some(id)) {
+            self.token.cancel();
+        }
+    }
+}
+
+pub(super) struct TransportJob<'a> {
+    desktop: &'a Desktop,
+    pub(super) token: CancellationToken,
+}
+
+impl Drop for TransportJob<'_> {
+    fn drop(&mut self) {
+        self.desktop.transport_attempt.lock().unwrap().take();
+    }
+}
+
+pub(super) fn cancel_transport(desktop: &Desktop, panel: &str, id: Option<u32>) {
+    if let Some(job) = desktop.transport_attempt.lock().unwrap().as_ref() {
+        job.cancel(panel, id);
+    }
+}
+
+#[tauri::command]
+pub(super) fn cancel_transport_connection(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    id: u32,
+) -> Result<(), String> {
+    connection_panel::local_panel(&webview, &desktop)?;
+    cancel_transport(&desktop, webview.label(), Some(id));
+    Ok(())
+}
+
+pub(super) async fn cancellable<T>(
+    token: &CancellationToken,
+    task: impl Future<Output = T>,
+) -> Result<T, String> {
+    token
+        .run_until_cancelled(task)
+        .await
+        .ok_or_else(|| "连接已取消".to_owned())
 }
 
 impl<'a> Attempt<'a> {
@@ -301,10 +338,40 @@ impl<'a> Attempt<'a> {
             desktop,
             instance,
             revision: (current.revision, current.titlebar.navigation()),
+            cancellation: None,
         })
     }
 
+    pub(super) fn transport(
+        webview: &'a Webview,
+        desktop: &'a Desktop,
+        id: Option<u32>,
+    ) -> Result<(Self, TransportJob<'a>), String> {
+        let mut active = desktop.transport_attempt.lock().unwrap();
+        if active.is_some() {
+            return Err("上一次连接正在收尾，请稍后重试".into());
+        }
+        let mut attempt = Self::start(webview, desktop, None)?;
+        let token = CancellationToken::new();
+        *active = Some(TransportCancellation {
+            panel: webview.label().to_owned(),
+            id,
+            token: token.clone(),
+        });
+        attempt.cancellation = Some(token.clone());
+        Ok((attempt, TransportJob { desktop, token }))
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
     pub(super) fn verify(&self) -> Result<(), String> {
+        if self.cancelled() {
+            return Err("连接已取消".into());
+        }
         authorized(self.webview, self.desktop, self.instance)?;
         let current = self.desktop.connection.lock().unwrap();
         if (current.revision, current.titlebar.navigation()) != self.revision {
@@ -418,8 +485,9 @@ where
     S: Future<Output = Result<BoxStream>> + Send,
 {
     attempt.verify()?;
-    let stream = tokio::time::timeout(Duration::from_secs(8), dial())
-        .await
+    let token = attempt.cancellation.as_ref().expect("transport attempt");
+    let stream = cancellable(token, tokio::time::timeout(Duration::from_secs(8), dial()))
+        .await?
         .map_err(|_| "连接 Wingmate 网关超时".to_owned())?
         .map_err(|error| format!("{error:#}"))?;
     drop(stream);
@@ -427,8 +495,8 @@ where
         .await
         .map_err(|error| format!("{error:#}"))?;
     let client = client(true).map_err(|_| "无法初始化远程连接")?;
-    if probe(&client, &url, Duration::from_secs(10))
-        .await
+    if cancellable(token, probe(&client, &url, Duration::from_secs(10)))
+        .await?
         .is_none()
     {
         return Err("转发已建立，Wingmate 网关未响应".into());
@@ -632,6 +700,9 @@ fn open_workbench(
     )
     .map_err(|error| error.to_string())?;
     let expected_origin = serde_json::json!(origin);
+    let connection_info = matches!(transport.as_str(), "ssh" | "wsl")
+        .then(|| serde_json::json!({ "transport": transport, "address": address }));
+    let connection_info = serde_json::json!(connection_info);
     let popup_app = app.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .focused(false)
@@ -640,6 +711,10 @@ fn open_workbench(
             r#"if (window === window.top && location.origin === {expected_origin}) {{
                 Object.defineProperty(window, '__WINGMATE_RETURN_LOCAL__', {{
                     value: () => window.__TAURI_INTERNALS__.invoke('return_local')
+                }});
+                const info = {connection_info};
+                if (info) Object.defineProperty(window, '__WINGMATE_TRANSPORT__', {{
+                    value: Object.freeze(info)
                 }});
             }}"#,
         ))
@@ -662,7 +737,10 @@ fn open_workbench(
     let source_valid = authorized(attempt.webview, desktop, attempt.instance).is_ok();
     let previous = {
         let mut current = desktop.connection.lock().unwrap();
-        if !source_valid || (current.revision, current.titlebar.navigation()) != attempt.revision {
+        if !source_valid
+            || attempt.cancelled()
+            || (current.revision, current.titlebar.navigation()) != attempt.revision
+        {
             drop(current);
             let _ = view.close();
             return Err("连接已取消，请重试".into());
@@ -761,6 +839,29 @@ pub(super) async fn local_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_cancellation_matches_the_panel_and_connection() {
+        let job = TransportCancellation {
+            panel: "current-panel".into(),
+            id: Some(2),
+            token: CancellationToken::new(),
+        };
+        job.cancel("old-panel", Some(2));
+        job.cancel("current-panel", Some(1));
+        job.cancel("old-panel", None);
+        assert!(!job.token.is_cancelled());
+        job.cancel("current-panel", Some(2));
+        assert!(job.token.is_cancelled());
+
+        let next = TransportCancellation {
+            id: Some(3),
+            token: CancellationToken::new(),
+            ..job
+        };
+        next.cancel("current-panel", None);
+        assert!(next.token.is_cancelled());
+    }
 
     #[tokio::test]
     async fn accepts_pretty_printed_cli_output_after_login_banner() {

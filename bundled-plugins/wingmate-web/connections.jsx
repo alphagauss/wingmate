@@ -250,12 +250,11 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     pending,
     run,
     confirm,
-    report,
   }) {
     const [localNotice, setLocalNotice] = useState('');
     const [localLink, setLocalLink] = useState('');
     const [duration, setDuration] = useState('5m');
-    const local = Boolean(bridge.openLanPassword);
+    const local = Boolean(bridge.connectRemote);
     const tunnel = status.tunnel;
     const selectedMode = mode ?? tunnel?.mode ?? 'quick';
     const named = selectedMode === 'named';
@@ -370,25 +369,9 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           </SettingRow>
           <div style={{ display: 'grid', gap: 10, paddingInlineStart: 12 }}>
             {local && (
-              <SettingRow
-                label="局域网密码"
-                last
-                compact
-                control={
-                  bridge.openLanPassword && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => bridge.openLanPassword().catch(report)}
-                    >
-                      {status.lan_password_enabled ? '管理密码' : '设置密码'}
-                    </Button>
-                  )
-                }
-              >
+              <SettingRow label="局域网密码" last compact>
                 <span style={detailStyle}>
                   {status.lan_password_enabled ? '已设置' : '未设置'}
-                  {!bridge.openLanPassword && ' · 在标题栏的远程连接浮窗中管理'}
                 </span>
               </SettingRow>
             )}
@@ -844,7 +827,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         >
           <h2 style={detailHeading}>连接地址或配对链接</h2>
           <div style={actionsStyle}>
-            <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+            <div style={{ flex: '1 1 220px', minWidth: 0, display: 'grid' }}>
               <Input
                 ref={addressInput}
                 aria-label="连接地址或配对链接"
@@ -852,6 +835,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 required
                 autoComplete="off"
                 placeholder="http://192.168.1.10:8746 或 https://域名/"
+                style={{ width: '100%', minWidth: 0 }}
                 value={address}
                 disabled={busy}
                 onChange={(event) => {
@@ -873,7 +857,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         </form>
         {authFor('')}
         <section aria-label="最近连接" style={detailSection}>
-          <h2 style={detailHeading}>最近连接</h2>
+          <h2 style={detailHeading}>最近网页连接</h2>
           {history.length ? (
             history.map((origin) => hostRow(origin, null, `recent:${origin}`))
           ) : (
@@ -1057,7 +1041,6 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   pending,
                   run,
                   confirm,
-                  report,
                 }}
               />
             )}

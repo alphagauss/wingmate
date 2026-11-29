@@ -21,6 +21,9 @@ pub(super) const DESTINATION: &str = "~/.wingmate/downloads/wingmate-linux-x64";
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
+    Check,
+    Login,
+    Prepare,
     Download,
     Transfer,
     Verify,

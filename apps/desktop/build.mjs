@@ -9,6 +9,8 @@ const assets = [
   ['../launcher/home.js', '_wingmate/home.js'],
   ['./connections.html', 'connections.html'],
   ['./connections.js', 'connections.js'],
+  ['./transports.js', 'transports.js'],
+  ['./picker.js', 'picker.js'],
   ['../../src-tauri/icons/logo.svg', '_wingmate/logo.svg'],
 ];
 

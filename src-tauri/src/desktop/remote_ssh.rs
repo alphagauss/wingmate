@@ -1,5 +1,5 @@
 //! SSH 登录、主机指纹确认和到目标 Wingmate 网关的本地转发。
-use super::{remote, remote_install, remote_relay::BoxStream, Desktop};
+use super::{remote, remote_install, remote_profiles, remote_relay::BoxStream, Desktop};
 use anyhow::{bail, ensure, Context, Result};
 use russh::{
     client,
@@ -16,8 +16,17 @@ use std::{
     time::Duration,
 };
 use tauri::{State, Webview};
+use tokio_util::sync::CancellationToken;
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Auth {
+    Agent,
+    Password,
+    Key,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
     host: String,
@@ -25,16 +34,20 @@ pub(super) struct Target {
     username: String,
     executable: Option<String>,
     identity_file: Option<String>,
+    auth: Auth,
 }
 
 impl Target {
-    fn validate(&mut self) -> Result<()> {
+    pub(super) fn validate(&mut self) -> Result<()> {
         self.host = self
             .host
             .trim()
             .trim_start_matches('[')
             .trim_end_matches(']')
             .to_ascii_lowercase();
+        if let Ok(address) = self.host.parse::<std::net::IpAddr>() {
+            self.host = address.to_string();
+        }
         self.username = self.username.trim().to_owned();
         ensure!(
             self.host.parse::<std::net::IpAddr>().is_ok()
@@ -53,7 +66,27 @@ impl Target {
                 && !self.username.chars().any(char::is_control),
             "请填写有效的 SSH 端口和用户"
         );
+        if matches!(self.auth, Auth::Key) {
+            ensure!(
+                self.identity_file.as_ref().is_some_and(|path| {
+                    !path.trim().is_empty()
+                        && path.len() <= 4096
+                        && !path.chars().any(char::is_control)
+                }),
+                "请填写有效的本机 SSH 私钥路径"
+            );
+        } else {
+            self.identity_file = None;
+        }
         remote::validate_executable(self.executable.as_deref())
+    }
+
+    pub(super) fn same_account(&self, other: &Self) -> bool {
+        self.host == other.host && self.port == other.port && self.username == other.username
+    }
+
+    pub(super) fn display_address(&self) -> String {
+        format!("{}@{}", self.username, self.authority())
     }
 
     fn authority(&self) -> String {
@@ -101,11 +134,21 @@ impl VerifyHost {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => return Err(error.into()),
         };
-        if let Some(recorded) = hosts.get(&self.endpoint) {
+        let address = self.endpoint.parse::<std::net::SocketAddr>().ok();
+        let mut known = false;
+        for (endpoint, recorded) in &hosts {
+            if endpoint != &self.endpoint
+                && !address.is_some_and(|address| endpoint.parse().ok() == Some(address))
+            {
+                continue;
+            }
             ensure!(
                 recorded == fingerprint,
                 "SSH 主机指纹已变更，原指纹为 {recorded}，当前为 {fingerprint}"
             );
+            known = true;
+        }
+        if known {
             return Ok(true);
         }
         if self.approved.as_deref() != Some(fingerprint) {
@@ -166,7 +209,10 @@ async fn authenticate(session: &mut Session, target: &Target, secret: Option<&st
             )
             .await?
             .success()
-    } else if let Some(secret) = secret {
+    } else if matches!(target.auth, Auth::Password) {
+        let secret = secret
+            .filter(|value| !value.is_empty())
+            .context("请输入 SSH 密码")?;
         session
             .authenticate_password(&target.username, secret)
             .await?
@@ -254,6 +300,7 @@ async fn upload(
     download: remote_install::Download,
     offer: &remote_install::Offer,
     progress: &remote_install::Progress<'_>,
+    cancellation: &CancellationToken,
 ) -> Result<()> {
     let result = checked_exec(
         session,
@@ -282,15 +329,21 @@ async fn upload(
         "服务器返回的临时文件位置无效"
     );
     let transfer = tokio::time::timeout(Duration::from_secs(900), async {
-        let channel = session.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
-            .await
-            .context("SSH 服务器未提供 SFTP")?;
-        let mut output = sftp.create(staged).await?;
-        remote_install::transfer(download, &mut output, offer.size, progress).await?;
-        output.close().await?;
-        sftp.close().await?;
+        remote::cancellable(cancellation, async {
+            let channel = session.channel_open_session().await?;
+            channel.request_subsystem(true, "sftp").await?;
+            let sftp = russh_sftp::client::SftpSession::new(channel.into_stream())
+                .await
+                .context("SSH 服务器未提供 SFTP")?;
+            let mut output = sftp.create(staged).await?;
+            remote_install::transfer(download, &mut output, offer.size, progress).await?;
+            output.close().await?;
+            sftp.close().await?;
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .map_err(anyhow::Error::msg)??;
+        ensure!(!cancellation.is_cancelled(), "连接已取消");
         progress.stage(remote_install::Stage::Verify);
         let script = format!(
             "base={}; staged={}; {}",
@@ -319,8 +372,10 @@ pub(super) async fn connect_ssh(
     approved: Option<remote_install::Offer>,
     progress_id: Option<u32>,
 ) -> Result<Reply, String> {
-    let attempt = remote::Attempt::start(&webview, &desktop, None)?;
+    let (attempt, job) = remote::Attempt::transport(&webview, &desktop, progress_id)?;
     target.validate().map_err(|error| error.to_string())?;
+    let progress = remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
+    progress.stage(remote_install::Stage::Check);
     let endpoint = target.authority();
     let unknown = Arc::new(Mutex::new(None));
     let config = client::Config {
@@ -328,20 +383,23 @@ pub(super) async fn connect_ssh(
         keepalive_max: 3,
         ..Default::default()
     };
-    let session = tokio::time::timeout(
-        Duration::from_secs(15),
-        client::connect(
-            Arc::new(config),
-            (target.host.as_str(), target.port),
-            VerifyHost {
-                path: desktop.home.join("ssh-hosts.json"),
-                endpoint: endpoint.clone(),
-                approved: fingerprint,
-                unknown: unknown.clone(),
-            },
+    let session = remote::cancellable(
+        &job.token,
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            client::connect(
+                Arc::new(config),
+                (target.host.as_str(), target.port),
+                VerifyHost {
+                    path: desktop.home.join("ssh-hosts.json"),
+                    endpoint: endpoint.clone(),
+                    approved: fingerprint,
+                    unknown: unknown.clone(),
+                },
+            ),
         ),
     )
-    .await
+    .await?
     .map_err(|_| "SSH 连接超时".to_owned())?;
     attempt.verify()?;
     let mut session = match session {
@@ -353,43 +411,52 @@ pub(super) async fn connect_ssh(
             }
         }
     };
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        authenticate(&mut session, &target, secret.as_deref()),
+    progress.stage(remote_install::Stage::Login);
+    remote::cancellable(
+        &job.token,
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            authenticate(&mut session, &target, secret.as_deref()),
+        ),
     )
-    .await
+    .await?
     .map_err(|_| "SSH 登录超时".to_owned())?
     .map_err(|error| format!("{error:#}"))?;
     drop(secret);
     attempt.verify()?;
     if let Some(offer) = &approved {
-        let progress =
-            remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
         async {
-            let platform = platform(&session).await?;
-            let download =
-                remote_install::download(&desktop.home, &platform, offer, &progress).await?;
+            let download = remote::cancellable(&job.token, async {
+                let platform = platform(&session).await?;
+                remote_install::download(&desktop.home, &platform, offer, &progress).await
+            })
+            .await
+            .map_err(anyhow::Error::msg)??;
             attempt.verify().map_err(anyhow::Error::msg)?;
-            upload(&session, download, offer, &progress).await
+            upload(&session, download, offer, &progress, &job.token).await
         }
         .await
         .map_err(|error| format!("{error:#}"))?;
-        progress.stage(remote_install::Stage::Connect);
         target.executable = None;
     }
-    let pairing = remote::bootstrap(target.executable.as_deref(), |command, timeout| {
-        exec(&session, command, timeout)
-    })
-    .await;
+    attempt.verify()?;
+    progress.stage(remote_install::Stage::Prepare);
+    let pairing = remote::cancellable(
+        &job.token,
+        remote::bootstrap(target.executable.as_deref(), |command, timeout| {
+            exec(&session, command, timeout)
+        }),
+    )
+    .await?;
     let pairing = match pairing {
         Ok(pairing) => pairing,
         Err(error) if approved.is_none() && error.is::<remote::MissingExecutable>() => {
-            let platform = platform(&session)
-                .await
-                .map_err(|error| format!("{error:#}"))?;
-            let offer = remote_install::latest(&platform)
-                .await
-                .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
+            let offer = remote::cancellable(&job.token, async {
+                let platform = platform(&session).await?;
+                remote_install::latest(&platform).await
+            })
+            .await?
+            .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
             attempt.verify()?;
             return Ok(Reply::Install {
                 offer,
@@ -410,13 +477,29 @@ pub(super) async fn connect_ssh(
             Ok(Box::new(channel.into_stream()) as BoxStream)
         }
     };
-    remote::open_tunnel(
-        attempt,
-        pairing,
-        format!("{}@{endpoint}", target.username),
-        "ssh",
-        dial,
-    )
-    .await?;
+    progress.stage(remote_install::Stage::Connect);
+    remote::open_tunnel(attempt, pairing, target.display_address(), "ssh", dial).await?;
+    remote_profiles::remember_ssh(&desktop, target).await;
     Ok(Reply::Connected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_legacy_ipv6_host_key_after_normalizing_the_address() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("ssh-hosts.json");
+        fs::write(&path, br#"{"[0:0:0:0:0:0:0:1]:22":"original"}"#)?;
+        let host = VerifyHost {
+            path,
+            endpoint: "[::1]:22".into(),
+            approved: None,
+            unknown: Arc::new(Mutex::new(None)),
+        };
+        assert!(host.check("original")?);
+        assert!(host.check("changed").is_err());
+        Ok(())
+    }
 }

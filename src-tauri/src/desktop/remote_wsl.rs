@@ -243,6 +243,7 @@ async fn upload(
     download: remote_install::Download,
     offer: &remote_install::Offer,
     progress: &remote_install::Progress<'_>,
+    cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     let script = format!(
         r#"
@@ -252,9 +253,11 @@ async fn upload(
         staged=$(mktemp "$base/.part.XXXXXXXXXX") || exit
         trap 'rm -f -- "$staged"' EXIT
         trap 'exit 1' HUP INT TERM
-        cat > "$staged" || exit
+        head -c {} > "$staged" || exit
+        IFS= read -r action && [ "$action" = install ] || exit 1
         {}
     "#,
+        offer.size,
         remote_install::publish_script(&offer.sha256)
     );
     let mut process = distro_command(distro, script)
@@ -267,10 +270,16 @@ async fn upload(
     let (write, output) = tokio::time::timeout(Duration::from_secs(900), async move {
         tokio::join!(
             async move {
-                remote_install::transfer(download, &mut input, offer.size, progress).await?;
-                input.shutdown().await?;
-                drop(input);
+                remote::cancellable(
+                    cancellation,
+                    remote_install::transfer(download, &mut input, offer.size, progress),
+                )
+                .await
+                .map_err(anyhow::Error::msg)??;
+                ensure!(!cancellation.is_cancelled(), "连接已取消");
                 progress.stage(remote_install::Stage::Verify);
+                input.write_all(b"install\n").await?;
+                input.shutdown().await?;
                 Ok::<(), anyhow::Error>(())
             },
             process.wait_with_output()
@@ -278,14 +287,16 @@ async fn upload(
     })
     .await
     .context("WSL 安装超时")?;
+    if cancellation.is_cancelled() && write.is_err() {
+        return write;
+    }
     let output = output?;
     ensure!(
         output.status.success(),
         "安装 Wingmate 失败。{}",
         decode(&output.stderr).trim()
     );
-    write?;
-    Ok(())
+    write
 }
 
 #[derive(Serialize)]
@@ -308,7 +319,9 @@ pub(super) async fn connect_wsl(
     approved: Option<remote_install::Offer>,
     progress_id: Option<u32>,
 ) -> Result<Reply, String> {
-    let attempt = remote::Attempt::start(&webview, &desktop, None)?;
+    let (attempt, job) = remote::Attempt::transport(&webview, &desktop, progress_id)?;
+    let progress = remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
+    progress.stage(remote_install::Stage::Check);
     async {
         ensure!(cfg!(windows), "WSL 连接需要 Windows");
         ensure!(
@@ -320,33 +333,39 @@ pub(super) async fn connect_wsl(
         );
         remote::validate_executable(executable.as_deref())?;
         if let Some(offer) = &approved {
-            let progress =
-                remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
-            let (platform, _) = platform(&distro).await?;
-            let download =
-                remote_install::download(&desktop.home, &platform, offer, &progress).await?;
+            let download = remote::cancellable(&job.token, async {
+                let (platform, _) = platform(&distro).await?;
+                remote_install::download(&desktop.home, &platform, offer, &progress).await
+            })
+            .await
+            .map_err(anyhow::Error::msg)??;
             attempt.verify().map_err(anyhow::Error::msg)?;
-            upload(&distro, download, offer, &progress).await?;
-            progress.stage(remote_install::Stage::Connect);
+            upload(&distro, download, offer, &progress, &job.token).await?;
             executable = None;
         }
         Ok::<(), anyhow::Error>(())
     }
     .await
     .map_err(|error| format!("{error:#}"))?;
-    let gateway = match remote::bootstrap(executable.as_deref(), |script, timeout| {
-        exec(&distro, script, timeout)
-    })
-    .await
+    attempt.verify()?;
+    progress.stage(remote_install::Stage::Prepare);
+    let gateway = match remote::cancellable(
+        &job.token,
+        remote::bootstrap(executable.as_deref(), |script, timeout| {
+            exec(&distro, script, timeout)
+        }),
+    )
+    .await?
     {
         Ok(gateway) => gateway,
         Err(error) if approved.is_none() && error.is::<remote::MissingExecutable>() => {
-            let (platform, user) = platform(&distro)
-                .await
-                .map_err(|error| format!("{error:#}"))?;
-            let offer = remote_install::latest(&platform)
-                .await
-                .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
+            let (offer, user) = remote::cancellable(&job.token, async {
+                let (platform, user) = platform(&distro).await?;
+                let offer = remote_install::latest(&platform).await?;
+                Ok::<_, anyhow::Error>((offer, user))
+            })
+            .await?
+            .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
             attempt.verify()?;
             return Ok(Reply::Install {
                 offer,
@@ -356,11 +375,19 @@ pub(super) async fn connect_wsl(
         }
         Err(error) => return Err(format!("{error:#}")),
     };
+    progress.stage(remote_install::Stage::Connect);
     let process = Arc::new(
-        gateway_process(&distro, executable.as_deref(), &gateway)
-            .await
-            .map_err(|error| format!("{error:#}"))?,
+        remote::cancellable(
+            &job.token,
+            gateway_process(&distro, executable.as_deref(), &gateway),
+        )
+        .await?
+        .map_err(|error| format!("{error:#}"))?,
     );
+    let profile = super::remote_profiles::WslProfile {
+        distro: distro.clone(),
+        executable,
+    };
     let address = distro.clone();
     remote::open_tunnel(attempt, gateway, address, "wsl", move || {
         let distro = distro.clone();
@@ -368,5 +395,6 @@ pub(super) async fn connect_wsl(
         async move { process.dial(&distro).await }
     })
     .await?;
+    super::remote_profiles::remember_wsl(&desktop, profile).await;
     Ok(Reply::Connected)
 }

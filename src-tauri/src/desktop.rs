@@ -4,6 +4,7 @@ mod connection_panel;
 mod popup;
 mod remote;
 mod remote_install;
+mod remote_profiles;
 mod remote_relay;
 mod remote_ssh;
 mod remote_wsl;
@@ -445,6 +446,7 @@ struct Desktop {
     page: StartupPage,
     connection: Mutex<ConnectionState>,
     lan_scan: Mutex<Option<remote::LanScan>>,
+    transport_attempt: Mutex<Option<remote::TransportCancellation>>,
 }
 
 fn desktop_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -603,6 +605,7 @@ pub fn run(home: PathBuf) -> Result<()> {
         page: StartupPage::new(dev_url),
         connection: Mutex::new(connection),
         lan_scan: Mutex::default(),
+        transport_attempt: Mutex::default(),
     });
     let exit_state = desktop.clone();
     tauri::Builder::default()
@@ -615,7 +618,6 @@ pub fn run(home: PathBuf) -> Result<()> {
             bridge::dsh_command,
             titlebar::window_chrome,
             connection_panel::open_connections,
-            connection_panel::open_lan_password,
             connection_panel::close_connections,
             remote::connect_remote,
             remote_ssh::connect_ssh,
@@ -624,6 +626,10 @@ pub fn run(home: PathBuf) -> Result<()> {
             remote::scan_lan,
             remote::cancel_lan_scan,
             remote::connection_history,
+            remote::cancel_transport_connection,
+            remote_profiles::transport_profiles,
+            remote_profiles::save_ssh_profile,
+            remote_profiles::delete_ssh_profile,
             connection_panel::open_tunnel_settings,
             remote::return_local,
             remote::local_share

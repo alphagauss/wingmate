@@ -6,7 +6,7 @@
   <style>
   :root {
     color-scheme: light dark;
-    --panel-width: min(356px, calc(100vw - 16px));
+    --panel-width: min(392px, calc(100vw - 16px));
     --panel-top: clamp(
       8px,
       calc(var(--anchor-top) + 4px),
@@ -65,31 +65,20 @@
     border: 1px solid var(--line);
     border-radius: 12px;
     box-shadow: 0 8px 28px light-dark(#0f111533, #0008);
+    transform-origin: top right;
   }
   dialog::backdrop {
     background: transparent;
   }
-  :root[data-password-only] dialog {
-    inset: 0;
-    margin: auto;
-    width: min(440px, calc(100vw - 24px));
-  }
-  :root[data-password-only] dialog::backdrop {
-    background: #0004;
-  }
-  :root[data-password-only] [role="tablist"],
-  :root[data-password-only] #share > :not(#lan-password-form) {
-    display: none;
-  }
   @media (prefers-reduced-motion: no-preference) {
     dialog[open] {
-      animation: panel-in 150ms ease-out;
+      animation: panel-in 165ms cubic-bezier(0.2, 0.75, 0.3, 1);
     }
   }
   @keyframes panel-in {
     from {
       opacity: 0;
-      transform: translateY(-4px);
+      transform: translateY(-5px) scale(0.985);
     }
   }
   header,
@@ -383,6 +372,7 @@
   }
   #current {
     margin-bottom: 9px;
+    overflow-wrap: anywhere;
   }
   #message {
     color: var(--error);
@@ -391,48 +381,95 @@
   #message:empty {
     display: none;
   }
-  #host-picker {
+  .connection-picker {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+  }
+  .picker-trigger {
     width: 100%;
+    min-height: 34px;
     justify-content: space-between;
     gap: 8px;
+    border: 1px solid var(--input-border);
+    background: var(--surface);
+    text-align: start;
   }
-  #host-picker > span {
+  .picker-trigger:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .picker-trigger[aria-expanded="true"] {
+    border-color: var(--input-focus);
+  }
+  .picker-trigger[aria-invalid="true"] {
+    border-color: var(--error);
+  }
+  .picker-trigger > span {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  #host-picker[aria-expanded="true"] svg {
-    transform: rotate(180deg);
+  .picker-trigger::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    margin-inline: 3px;
+    border: solid var(--muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
   }
-  #host-options {
+  .picker-trigger[aria-expanded="true"]::after {
+    transform: translateY(2px) rotate(225deg);
+  }
+  .picker-list {
     display: grid;
     gap: 2px;
-    max-height: 156px;
+    max-height: 168px;
     overflow: auto;
+    overscroll-behavior: contain;
     margin-top: 4px;
     padding: 4px;
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--surface);
   }
-  #host-options button {
+  #ssh-auth-list {
+    position: absolute;
+    inset-inline: 0;
+    top: 100%;
+    z-index: 1;
+    box-shadow: 0 6px 16px light-dark(#0f11151f, #0006);
+  }
+  .picker-list button {
+    width: 100%;
     justify-content: space-between;
     gap: 8px;
     min-width: 0;
+    min-height: 32px;
+    padding: 5px 8px;
     background: transparent;
     text-align: start;
     overflow-wrap: anywhere;
   }
-  #host-options button:hover,
-  #host-options button:focus-visible {
+  .picker-list button:hover,
+  .picker-list button:focus-visible {
     background: var(--hover);
   }
-  #host-options button:focus-visible {
+  .picker-list button:focus-visible {
     outline-offset: -2px;
   }
-  #host-options button[aria-selected="true"]::after {
+  .picker-list button[aria-selected="true"] {
+    background: var(--selected);
+  }
+  .picker-list button[aria-selected="true"]::after {
     content: "✓";
     color: var(--accent);
+  }
+  .picker-option-detail {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
   }
   .pairing-card {
     display: grid;
@@ -597,6 +634,146 @@
   .install-bytes {
     font-variant-numeric: tabular-nums;
   }
+  #methods {
+    gap: 3px;
+    padding: 3px;
+    border: 0;
+    border-radius: 9px;
+    background: var(--hover);
+    margin-block: 0 2px;
+  }
+  #methods button {
+    flex: 1;
+    min-height: 28px;
+    border-radius: 6px;
+  }
+  #methods button[aria-selected="true"] {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 3px light-dark(#12182618, #0005);
+  }
+  [role="tab"][aria-disabled="true"] {
+    cursor: default;
+  }
+  .transport-form,
+  .transport-fields,
+  .ssh-hosts {
+    display: grid;
+    gap: 10px;
+  }
+  .transport-form label {
+    margin-bottom: 4px;
+  }
+  .transport-form input {
+    min-height: 34px;
+  }
+  .transport-fields > .field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 110px);
+    gap: 8px;
+  }
+  .transport-fields > .field-row:last-child {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .transport-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  .transport-actions .primary {
+    min-width: 90px;
+    min-height: 32px;
+  }
+  .transport-feedback {
+    display: grid;
+    gap: 6px;
+    padding: 9px 10px;
+    background: var(--hover);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+  }
+  .transport-feedback[data-tone="error"] {
+    color: var(--error);
+    border-color: color-mix(in srgb, var(--error) 28%, transparent);
+  }
+  .transport-feedback[data-tone="error"] .muted {
+    color: inherit;
+  }
+  .transport-feedback strong {
+    font-weight: 600;
+  }
+  .transport-feedback code {
+    font-size: 11px;
+    user-select: text;
+  }
+  .transport-feedback dl {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    margin: 0;
+    gap: 3px 8px;
+    font-size: 12px;
+  }
+  .transport-feedback dt,
+  .transport-feedback dd {
+    margin: 0;
+  }
+  .ssh-hosts > .row:first-child,
+  .wsl-heading {
+    justify-content: space-between;
+  }
+  .ssh-hosts > .row label,
+  .wsl-heading label {
+    margin-bottom: 0;
+  }
+  .ssh-hosts > .row:nth-child(2) {
+    align-items: start;
+  }
+  #ssh-edit {
+    min-height: 34px;
+  }
+  #ssh-hosts + .transport-form:not([hidden]) {
+    margin-top: 12px;
+  }
+  #ssh-hosts[hidden] + .transport-form {
+    margin-top: 0;
+  }
+  .transport-action-link {
+    min-height: 26px;
+    background: transparent;
+    color: var(--muted);
+    padding-inline: 6px;
+  }
+  .transport-action-link[data-danger] {
+    margin-right: auto;
+    color: var(--error);
+  }
+  .transport-section > :first-child {
+    margin-top: 0;
+  }
+  #wsl-status:empty {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .transport-section:not([hidden]),
+    .picker-list:not([hidden]),
+    .transport-feedback:not([hidden], [data-tone="progress"]) {
+      animation: transport-in 140ms ease-out;
+    }
+    #methods button {
+      transition:
+        background-color 140ms ease,
+        color 140ms ease;
+    }
+    .picker-trigger::after {
+      transition: transform 140ms ease;
+    }
+  }
+  @keyframes transport-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+  }
   #tunnel-status {
     overflow-wrap: anywhere;
   }
@@ -617,7 +794,7 @@
         >
       </button>
     </header>
-    <div role="tablist" aria-label="远程连接">
+    <div id="panel-tabs" role="tablist" aria-label="远程连接">
       <button
         id="connect-tab"
         type="button"
@@ -647,94 +824,99 @@
     </div>
     <section id="connect" role="tabpanel" aria-labelledby="connect-tab">
       <p id="current" class="muted" hidden></p>
-      <form>
-        <label for="link">连接地址或配对链接</label>
-        <div class="row">
-          <input
-            id="link"
-            autofocus
-            type="url"
-            required
-            autocomplete="off"
-            placeholder="http://192.168.1.10:12345/ 或 https://域名/"
-          >
-          <button class="primary" type="submit">连接</button>
-        </div>
-      </form>
-      <div id="manual-auth"></div>
-      <div id="saved" hidden>
-        <label id="saved-label" for="host-picker">最近连接</label>
+      <div id="methods" role="tablist" aria-label="连接方式">
         <button
-          id="host-picker"
+          id="web-method"
+          role="tab"
           type="button"
-          aria-haspopup="listbox"
-          aria-expanded="false"
-          aria-controls="host-options"
-          aria-labelledby="saved-label host-value"
+          aria-controls="web-connection"
+          aria-selected="true"
+          >网页</button
         >
-          <span id="host-value">选择主机</span>
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.4"
-            aria-hidden="true"
-            ><path d="m4 6 4 4 4-4" /></svg
-          >
-        </button>
-        <div
-          id="host-options"
-          role="listbox"
-          aria-labelledby="saved-label"
+        <button
+          id="ssh-method"
+          role="tab"
+          type="button"
+          aria-controls="ssh-connection"
+          aria-selected="false"
+          tabindex="-1"
+          >SSH</button
+        >
+        <button
+          id="wsl-method"
+          role="tab"
+          type="button"
+          aria-controls="wsl-connection"
+          aria-selected="false"
+          tabindex="-1"
           hidden
+          >WSL</button
         >
-          <button
-            type="button"
-            role="option"
-            aria-selected="false"
-            tabindex="-1"
-            data-address=""
-            hidden
-            >取消选择</button
-          >
-        </div>
       </div>
-      <section id="lan-search" aria-label="局域网主机">
-        <div class="row"
-          ><span>局域网主机</span
-          ><button id="scan-lan" type="button">搜索局域网</button></div
-        >
-        <p id="lan-search-status" class="muted" role="status"></p>
-        <div id="lan-hosts"></div>
-      </section>
-      <template id="lan-login-template">
-        <div class="lan-fold"
-          ><div
-            ><div class="lan-auth">
-              <p class="pair-required muted" hidden
-                >请从主机获取配对链接，再粘贴到上方连接。</p
-              >
-              <form class="lan-login" autocomplete="off">
-                <label for="host-password">局域网密码</label>
-                <div class="row"
-                  ><div class="password-field"
-                    ><input
-                      id="host-password"
-                      type="password"
-                      required
-                      maxlength="256"
-                      autocomplete="off"
-                    ></div
-                  ><button class="primary" type="submit">连接</button></div
+      <section
+        id="web-connection"
+        class="transport-section"
+        role="tabpanel"
+        aria-labelledby="web-method"
+      >
+        <form>
+          <label for="link">连接地址或配对链接</label>
+          <div class="row">
+            <input
+              id="link"
+              autofocus
+              type="url"
+              required
+              autocomplete="off"
+              placeholder="http://192.168.1.10:12345/ 或 https://域名/"
+            >
+            <button class="primary" type="submit">连接</button>
+          </div>
+        </form>
+        <div id="manual-auth"></div>
+        <div id="saved" hidden>
+          <label for="host-picker">最近网页连接</label>
+          <select
+            id="host-picker"
+            data-placeholder="选择网页地址"
+            hidden
+          ></select>
+        </div>
+        <section id="lan-search" aria-label="局域网主机">
+          <div class="row"
+            ><span>局域网主机</span
+            ><button id="scan-lan" type="button">搜索局域网</button></div
+          >
+          <p id="lan-search-status" class="muted" role="status"></p>
+          <div id="lan-hosts"></div>
+        </section>
+        <template id="lan-login-template">
+          <div class="lan-fold"
+            ><div
+              ><div class="lan-auth">
+                <p class="pair-required muted" hidden
+                  >请从主机获取配对链接，再粘贴到上方连接。</p
                 >
-                <p class="input-error" role="alert"></p>
-              </form>
-            </div></div
-          ></div
-        >
-      </template>
+                <form class="lan-login" autocomplete="off">
+                  <label for="host-password">局域网密码</label>
+                  <div class="row"
+                    ><div class="password-field"
+                      ><input
+                        id="host-password"
+                        type="password"
+                        required
+                        maxlength="256"
+                        autocomplete="off"
+                      ></div
+                    ><button class="primary" type="submit">连接</button></div
+                  >
+                  <p class="input-error" role="alert"></p>
+                </form>
+              </div></div
+            ></div
+          >
+        </template>
+      </section>
       <template id="install-progress-template">
         <div class="install-progress">
           <div class="row">
@@ -744,50 +926,162 @@
           <progress aria-label="Wingmate 安装进度"></progress>
         </div>
       </template>
-      <details id="ssh-connection">
-        <summary>通过 SSH 连接</summary>
-        <form id="ssh-form" autocomplete="off">
-          <label for="ssh-host">主机</label>
-          <input id="ssh-host" name="host" required maxlength="253">
-          <label for="ssh-port">SSH 端口</label>
-          <input
-            id="ssh-port"
-            name="port"
-            type="number"
-            min="1"
-            max="65535"
-            value="22"
+      <section
+        id="ssh-connection"
+        class="transport-section"
+        role="tabpanel"
+        aria-labelledby="ssh-method"
+        hidden
+      >
+        <div id="ssh-hosts" class="ssh-hosts" hidden>
+          <div class="row">
+            <label for="ssh-saved">已保存的 SSH 主机</label>
+            <button id="ssh-new" type="button">新建连接</button>
+          </div>
+          <div class="row">
+            <select
+              id="ssh-saved"
+              data-placeholder="选择 SSH 主机"
+              hidden
+            ></select>
+            <button id="ssh-edit" type="button" disabled>编辑</button>
+          </div>
+        </div>
+        <form id="ssh-form" class="transport-form" autocomplete="off" hidden>
+          <div id="ssh-fields" class="transport-fields">
+            <div id="ssh-label-field" hidden>
+              <label for="ssh-label">备注（可选）</label>
+              <input
+                id="ssh-label"
+                maxlength="60"
+                placeholder="例如 家里的服务器"
+              >
+            </div>
+            <div class="field-row">
+              <div>
+                <label for="ssh-host">主机</label>
+                <input
+                  id="ssh-host"
+                  name="host"
+                  required
+                  maxlength="253"
+                  placeholder="主机名或 IP"
+                >
+              </div>
+              <div>
+                <label for="ssh-port">端口</label>
+                <input
+                  id="ssh-port"
+                  name="port"
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value="22"
+                  required
+                >
+              </div>
+            </div>
+            <div class="field-row">
+              <div>
+                <label for="ssh-user">用户</label>
+                <input id="ssh-user" name="username" required maxlength="256">
+              </div>
+              <div>
+                <label for="ssh-auth">认证方式</label>
+                <select
+                  id="ssh-auth"
+                  name="auth"
+                  data-placeholder="选择认证方式"
+                  required
+                  hidden
+                >
+                  <option value="password">密码</option>
+                  <option value="key">私钥</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="ssh-key-field" hidden>
+            <label for="ssh-key">本机私钥路径</label>
+            <input id="ssh-key" name="identityFile" maxlength="4096">
+          </div>
+          <div id="ssh-secret-field" hidden>
+            <label for="ssh-secret" id="ssh-secret-label">密码</label>
+            <div class="password-field">
+              <input
+                id="ssh-secret"
+                name="secret"
+                type="password"
+                maxlength="4096"
+              >
+            </div>
+          </div>
+          <div id="ssh-path-field">
+            <label for="ssh-wingmate">目标上的 Wingmate 路径（可选）</label>
+            <input
+              id="ssh-wingmate"
+              name="executable"
+              maxlength="4096"
+              placeholder="/home/user/wingmate"
+            >
+          </div>
+          <div id="ssh-feedback" class="transport-feedback" hidden></div>
+          <div class="row transport-actions">
+            <button
+              id="ssh-delete"
+              class="transport-action-link"
+              data-danger
+              type="button"
+              hidden
+              >删除记录</button
+            >
+            <button id="ssh-back" class="transport-action-link" type="button"
+              >返回</button
+            >
+            <button id="ssh-cancel" type="button" hidden>取消连接</button>
+            <button type="submit" class="primary">连接 SSH</button>
+          </div>
+        </form>
+      </section>
+      <section
+        id="wsl-connection"
+        class="transport-section"
+        role="tabpanel"
+        aria-labelledby="wsl-method"
+        hidden
+      >
+        <form id="wsl-form" class="transport-form" autocomplete="off">
+          <div class="row wsl-heading">
+            <label for="wsl-distro">发行版</label>
+            <button id="wsl-refresh" class="transport-action-link" type="button"
+              >刷新</button
+            >
+          </div>
+          <select
+            id="wsl-distro"
+            data-placeholder="选择发行版"
             required
-          >
-          <label for="ssh-user">用户</label>
-          <input id="ssh-user" name="username" required maxlength="256">
-          <label for="ssh-key">本机私钥路径（可选）</label>
-          <input id="ssh-key" name="identityFile">
-          <label for="ssh-secret">密码或私钥口令（可选）</label>
-          <input id="ssh-secret" name="secret" type="password">
-          <label for="ssh-wingmate">目标上的 Wingmate 路径（可选）</label>
-          <input
-            id="ssh-wingmate"
-            name="executable"
-            placeholder="/home/user/wingmate"
-          >
-          <p id="ssh-fingerprint" class="muted" role="status" hidden></p>
-          <button type="submit" class="primary">连接 SSH</button>
-        </form>
-      </details>
-      <details id="wsl-connection" hidden>
-        <summary>连接 WSL</summary>
-        <form id="wsl-form" autocomplete="off">
-          <label for="wsl-distro">WSL 发行版</label>
-          <select id="wsl-distro" required></select>
+            disabled
+            hidden
+          ></select>
           <p id="wsl-status" class="muted" role="status"></p>
-          <label for="wsl-wingmate">发行版中的 Wingmate 路径（可选）</label>
-          <input id="wsl-wingmate" placeholder="/home/user/wingmate">
-          <button id="wsl-connect" type="submit" class="primary" disabled
-            >连接 WSL</button
-          >
+          <div>
+            <label for="wsl-wingmate">发行版中的 Wingmate 路径（可选）</label>
+            <input
+              id="wsl-wingmate"
+              maxlength="4096"
+              placeholder="/home/user/wingmate"
+            >
+          </div>
+          <div id="wsl-feedback" class="transport-feedback" hidden></div>
+          <div class="row transport-actions">
+            <button id="wsl-cancel" type="button" hidden>取消连接</button>
+            <button id="wsl-connect" type="submit" class="primary" disabled
+              >连接 WSL</button
+            >
+          </div>
         </form>
-      </details>
+      </section>
     </section>
     <section id="share" role="tabpanel" aria-labelledby="share-tab" hidden>
       <div class="row share-row">

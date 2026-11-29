@@ -1,11 +1,14 @@
+import { mountPicker } from './picker.js';
+import { setupTransports } from './transports.js';
+
 const { invoke } = window.__TAURI_INTERNALS__;
-const { theme, address, anchor, passwordOnly, supportsWsl } =
-  window.wingmateConnections;
+const { theme, address, anchor, supportsWsl } = window.wingmateConnections;
 const panel = document.querySelector('dialog');
-const tabs = [...document.querySelectorAll('[role="tab"]')];
+const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
 const form = document.querySelector('form');
 const link = document.getElementById('link');
 const hostPicker = document.getElementById('host-picker');
+const webHosts = mountPicker(hostPicker);
 const message = document.getElementById('message');
 const localWebStatus = document.getElementById('local-web-status');
 const localPair = document.getElementById('local-pair');
@@ -24,10 +27,6 @@ const shareAddressOptions = document.getElementById('share-address-options');
 const key = 'wingmate-remote-hosts';
 
 document.documentElement.dataset.theme = theme;
-if (passwordOnly) {
-  document.documentElement.dataset.passwordOnly = '';
-  document.getElementById('heading').textContent = '管理局域网密码';
-}
 document.documentElement.style.setProperty('--anchor-top', `${anchor.top}px`);
 document.documentElement.style.setProperty(
   '--anchor-right',
@@ -40,14 +39,18 @@ function report(error) {
 }
 
 let closing = false;
+let transports;
 async function close(restoreFocus = true) {
-  if (closing) return;
+  if (closing || transports?.committing()) return;
   closing = true;
   const animation =
     !restoreFocus || matchMedia('(prefers-reduced-motion: reduce)').matches
       ? null
       : panel.animate(
-          [{ opacity: 1 }, { opacity: 0, transform: 'translateY(-4px)' }],
+          [
+            { opacity: 1 },
+            { opacity: 0, transform: 'translateY(-5px) scale(0.985)' },
+          ],
           { duration: 120, easing: 'ease-in', fill: 'forwards' },
         );
   try {
@@ -96,125 +99,37 @@ function legacyHosts() {
   }
 }
 
-const recent = passwordOnly
-  ? Promise.resolve([])
-  : invoke('connection_history', { legacy: legacyHosts() })
-      .then((hosts) => {
-        try {
-          localStorage.removeItem(key);
-        } catch {
-          // The shared history remains available without WebView storage.
-        }
-        return hosts;
-      })
-      .catch(legacyHosts);
+const recent = invoke('connection_history', { legacy: legacyHosts() })
+  .then((hosts) => {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // The shared history remains available without WebView storage.
+    }
+    return hosts;
+  })
+  .catch(legacyHosts);
 
 recent.then((saved) => {
   if (!saved.length) return;
-  const hosts = document.getElementById('saved');
-  const trigger = hostPicker;
-  const value = document.getElementById('host-value');
-  const menu = document.getElementById('host-options');
-  const clear = menu.firstElementChild;
+  hostPicker.replaceChildren(
+    new Option('取消选择', ''),
+    ...saved.map((address) => new Option(address, address)),
+  );
+  document.getElementById('saved').hidden = false;
   let selected = '';
-
-  for (const address of saved) {
-    const option = document.createElement('button');
-    option.type = 'button';
-    option.setAttribute('role', 'option');
-    option.setAttribute('aria-selected', 'false');
-    option.tabIndex = -1;
-    option.dataset.address = address;
-    option.textContent = address;
-    menu.append(option);
-  }
-  hosts.hidden = false;
-
-  function selectHost(address) {
-    selected = address;
-    value.textContent = address || '选择主机';
-    clear.hidden = !address;
-    for (const option of menu.children) {
-      option.setAttribute(
-        'aria-selected',
-        String(Boolean(address) && option.dataset.address === address),
-      );
-    }
-  }
-
-  function dismissHosts() {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
-    if (hosts.contains(document.activeElement)) document.activeElement.blur();
-  }
-
-  function openHosts() {
-    menu.hidden = false;
-    trigger.setAttribute('aria-expanded', 'true');
-    return [...menu.children].filter((option) => !option.hidden);
-  }
-
-  trigger.addEventListener('click', (event) => {
-    if (!menu.hidden) dismissHosts();
-    else {
-      const options = openHosts();
-      if (event.detail === 0)
-        (
-          options.find((option) => option.dataset.address === selected) ??
-          options[0]
-        ).focus();
-    }
-  });
-  menu.addEventListener('click', (event) => {
-    const option = event.target.closest('[role="option"]');
-    if (!option || connectionBusy) return;
-    const address = option.dataset.address;
+  hostPicker.addEventListener('change', () => {
+    const address = hostPicker.value;
     if ((address || link.value === selected) && link.value !== address) {
       link.value = address;
       link.dispatchEvent(new Event('input'));
     }
-    dismissHosts();
-    selectHost(address);
-  });
-  hosts.addEventListener('keydown', (event) => {
-    const key = event.key;
-    if (key === 'Escape' && !menu.hidden) {
-      event.preventDefault();
-      dismissHosts();
-    } else if (
-      (key === 'Enter' || key === ' ') &&
-      menu.contains(document.activeElement)
-    ) {
-      event.preventDefault();
-      document.activeElement.click();
-    } else if (
-      key === 'ArrowDown' ||
-      key === 'ArrowUp' ||
-      key === 'Home' ||
-      key === 'End'
-    ) {
-      event.preventDefault();
-      const options = openHosts();
-      const index = options.indexOf(document.activeElement);
-      const last = options.length - 1;
-      const next = {
-        Home: 0,
-        End: last,
-        ArrowDown: index === last ? 0 : index + 1,
-        ArrowUp: index <= 0 ? last : index - 1,
-      }[key];
-      options[next].focus();
-    }
-  });
-  hosts.addEventListener('focusout', (event) => {
-    if (!hosts.contains(event.relatedTarget)) dismissHosts();
-  });
-  document.addEventListener('pointerdown', (event) => {
-    if (!hosts.contains(event.target)) dismissHosts();
+    selected = address;
   });
   link.addEventListener('input', () => {
-    if (selected && selected !== link.value) selectHost('');
+    if (!hostPicker.value || hostPicker.value === link.value) return;
+    selected = hostPicker.value = '';
+    webHosts.sync();
   });
 });
 if (address) {
@@ -343,200 +258,16 @@ link.addEventListener('input', () => {
   if (!connectionBusy) clearLogin();
 });
 
-const installTemplate = document.getElementById('install-progress-template');
-let installGeneration = 0;
-let activeInstall;
-
-function startInstallProgress(button) {
-  const view = installTemplate.content.firstElementChild.cloneNode(true);
-  button.before(view);
-  activeInstall = {
-    id: ++installGeneration,
-    view,
-    stage: view.querySelector('.install-stage'),
-    bytes: view.querySelector('.install-bytes'),
-    bar: view.querySelector('progress'),
-  };
-  return activeInstall.id;
-}
-
-function stopInstallProgress(id) {
-  if (!activeInstall || activeInstall.id !== id) return;
-  activeInstall.view.remove();
-  activeInstall = undefined;
-}
-
-window.wingmateInstallProgress = (id, stage, completed, total) => {
-  if (activeInstall?.id !== id) return;
-  const text = {
-    download: '正在下载发行包',
-    transfer: '正在传输发行包',
-    verify: '正在校验并安装',
-    connect: '正在连接 Wingmate',
-  }[stage];
-  const { stage: label, bytes, bar } = activeInstall;
-  if (label.textContent !== text) label.textContent = text;
-  if (total === null) {
-    bytes.textContent = '';
-    bar.removeAttribute('value');
-    bar.removeAttribute('aria-valuetext');
-  } else {
-    const percent = Math.floor((completed * 100) / total);
-    const mib = (size) => (size / 1048576).toFixed(1);
-    bytes.textContent =
-      mib(completed) + ' / ' + mib(total) + ' MiB · ' + percent + '%';
-    bar.max = total;
-    bar.value = completed;
-    bar.setAttribute('aria-valuetext', bytes.textContent);
-  }
-};
-
-const sshForm = document.getElementById('ssh-form');
-const sshFingerprint = document.getElementById('ssh-fingerprint');
-const sshConnect = sshForm.querySelector('button[type="submit"]');
-let pendingFingerprint;
-let sshOffer;
-sshForm.addEventListener('input', () => {
-  pendingFingerprint = undefined;
-  sshOffer = undefined;
-  sshFingerprint.hidden = true;
-  sshConnect.textContent = '连接 SSH';
-});
-sshForm.addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (connectionBusy) return;
-  act(sshConnect, async () => {
-    const fields = new FormData(sshForm);
-    const target = {
-      host: fields.get('host'),
-      port: Number(fields.get('port')),
-      username: fields.get('username'),
-      identityFile: fields.get('identityFile').trim() || undefined,
-      executable: fields.get('executable').trim() || undefined,
-    };
-    connectionBusy = true;
-    const inputs = [...sshForm.querySelectorAll('input')];
-    for (const input of inputs) input.disabled = true;
-    const progressId = sshOffer ? startInstallProgress(sshConnect) : undefined;
-    try {
-      const result = await invoke('connect_ssh', {
-        target,
-        secret: fields.get('secret') || undefined,
-        fingerprint: pendingFingerprint,
-        approved: sshOffer,
-        progressId,
-      });
-      if (result.status === 'confirm_host') {
-        pendingFingerprint = result.fingerprint;
-        sshFingerprint.textContent =
-          '请核对 SSH 主机指纹 ' + result.fingerprint;
-        sshFingerprint.hidden = false;
-        sshConnect.textContent = '信任并连接';
-      } else if (result.status === 'install') {
-        sshOffer = result.offer;
-        sshFingerprint.hidden = false;
-        sshFingerprint.textContent = describeInstall(
-          target.username + '@' + target.host,
-          sshOffer,
-          result.path,
-        );
-        sshConnect.textContent = '安装并连接';
-      } else {
-        sshForm.elements.namedItem('secret').value = '';
-        await close();
-      }
-    } catch (error) {
-      if (sshOffer) {
-        sshFingerprint.hidden = true;
-        sshConnect.textContent = '连接 SSH';
-        sshOffer = undefined;
-      }
-      throw error;
-    } finally {
-      stopInstallProgress(progressId);
-      connectionBusy = false;
-      for (const input of inputs) input.disabled = false;
-    }
-  });
-});
-
-const wsl = document.getElementById('wsl-connection');
-const wslDistro = document.getElementById('wsl-distro');
-const wslStatus = document.getElementById('wsl-status');
-const wslConnect = document.getElementById('wsl-connect');
-const wslExecutable = document.getElementById('wsl-wingmate');
-let wslOffer;
-
-function describeInstall(target, offer, path) {
-  const size = Math.ceil(offer.size / 1024 / 1024);
-  return [
-    '未找到 Wingmate。',
-    target,
-    offer.tag + ' · ' + size + ' MiB',
-    path,
-  ].join(' ');
-}
-
-function resetWslOffer() {
-  wslOffer = undefined;
-  wslConnect.textContent = '连接 WSL';
-  wslStatus.textContent = '';
-}
-
-wslDistro.addEventListener('change', resetWslOffer);
-wslExecutable.addEventListener('input', resetWslOffer);
-wsl.hidden = !supportsWsl;
-wsl.addEventListener('toggle', async () => {
-  if (!wsl.open || wslDistro.options.length) return;
-  wslStatus.textContent = '正在读取 WSL 发行版…';
-  try {
-    const distros = await invoke('list_wsl');
-    wslDistro.replaceChildren(
-      ...distros.map((distro) => new Option(distro, distro)),
-    );
-    wslConnect.disabled = !distros.length;
-    wslStatus.textContent = distros.length
-      ? ''
-      : '请先在 Windows 中安装 WSL 发行版。';
-  } catch (error) {
-    wslStatus.textContent = String(error);
-  }
-});
-document.getElementById('wsl-form').addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (connectionBusy) return;
-  act(wslConnect, async () => {
-    connectionBusy = true;
-    wslDistro.disabled = wslExecutable.disabled = true;
-    if (!wslOffer) wslStatus.textContent = '正在检查 Wingmate…';
-    const progressId = wslOffer ? startInstallProgress(wslConnect) : undefined;
-    try {
-      const result = await invoke('connect_wsl', {
-        distro: wslDistro.value,
-        executable: wslExecutable.value.trim() || undefined,
-        approved: wslOffer,
-        progressId,
-      });
-      if (result.status === 'install') {
-        wslOffer = result.offer;
-        wslStatus.textContent = describeInstall(
-          wslDistro.value + ' · ' + result.user,
-          wslOffer,
-          result.path,
-        );
-        wslConnect.textContent = '安装并连接';
-        return;
-      }
-      await close();
-    } catch (error) {
-      resetWslOffer();
-      throw error;
-    } finally {
-      stopInstallProgress(progressId);
-      connectionBusy = false;
-      wslDistro.disabled = wslExecutable.disabled = false;
-    }
-  });
+transports = setupTransports({
+  invoke,
+  supportsWsl,
+  close,
+  passwordEye,
+  wireTabs,
+  onBusy(busy) {
+    connectionBusy = busy;
+  },
+  isBusy: () => connectionBusy,
 });
 
 window.wingmateLanHost = (id, host) => {
@@ -836,13 +567,6 @@ document.addEventListener('pointerdown', (event) => {
 });
 
 function selectTab(tab) {
-  for (const item of tabs) {
-    const selected = item === tab;
-    item.setAttribute('aria-selected', String(selected));
-    item.tabIndex = selected ? 0 : -1;
-    document.getElementById(item.getAttribute('aria-controls')).hidden =
-      !selected;
-  }
   message.textContent = '';
   clearTimeout(tunnelPoll);
   clearTimeout(sharePoll);
@@ -852,26 +576,44 @@ function selectTab(tab) {
   if (tab.id === 'share-tab' && !shareBusy) updateShare();
 }
 
-for (const tab of tabs) {
-  tab.addEventListener('click', () => selectTab(tab));
-  tab.addEventListener('keydown', (event) => {
-    const target =
-      event.key === 'Home'
-        ? tabs[0]
-        : event.key === 'End'
-          ? tabs.at(-1)
-          : event.key === 'ArrowLeft'
-            ? tabs.at(tabs.indexOf(tab) - 1)
-            : event.key === 'ArrowRight'
-              ? tabs[(tabs.indexOf(tab) + 1) % tabs.length]
-              : null;
-    if (!target) return;
-    event.preventDefault();
-    selectTab(target);
-    target.focus();
-  });
+function showTab(tabs, tab) {
+  for (const item of tabs) {
+    const selected = item === tab;
+    item.setAttribute('aria-selected', String(selected));
+    item.tabIndex = selected ? 0 : -1;
+    document.getElementById(item.getAttribute('aria-controls')).hidden =
+      !selected;
+  }
 }
 
+function wireTabs(tabs, select, locked) {
+  for (const tab of tabs) {
+    tab.addEventListener('click', () => {
+      if (locked()) return;
+      showTab(tabs, tab);
+      select(tab);
+    });
+    tab.addEventListener('keydown', (event) => {
+      const target =
+        event.key === 'Home'
+          ? tabs[0]
+          : event.key === 'End'
+            ? tabs.at(-1)
+            : event.key === 'ArrowLeft'
+              ? tabs.at(tabs.indexOf(tab) - 1)
+              : event.key === 'ArrowRight'
+                ? tabs[(tabs.indexOf(tab) + 1) % tabs.length]
+                : null;
+      if (!target || locked()) return;
+      event.preventDefault();
+      showTab(tabs, target);
+      select(target);
+      target.focus();
+    });
+  }
+}
+
+wireTabs(tabs, selectTab, () => Boolean(transports?.running()));
 shareEnable.addEventListener('click', () =>
   act(shareEnable, () => updateShare('enable')),
 );
@@ -1158,5 +900,3 @@ tunnelCopy.addEventListener('click', () =>
     }
   }),
 );
-
-if (passwordOnly) selectTab(document.getElementById('share-tab'));

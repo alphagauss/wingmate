@@ -98,13 +98,12 @@ pub(super) fn expose(
         service_update,
         startup::SUPPORTED,
         cli::SUPPORTED,
-        !cfg!(windows),
         dsh_origin,
     ]);
     // Old settings pages only know the version field.
     // Recheck in the document: navigation can change between PageLoad and eval.
     let _ = window.eval(&format!(
-        r#"(([origin, instance, dshVersion, dshHome, runtimeUpdate, serviceUpdate, canRegisterStartup, canRegisterDsh, showConnectionShortcut, dshOrigin]) => {{
+        r#"(([origin, instance, dshVersion, dshHome, runtimeUpdate, serviceUpdate, canRegisterStartup, canRegisterDsh, dshOrigin]) => {{
             if (window !== window.top || location.origin !== origin || window.__WINGMATE_BACKEND__) return;
             const invoke = window.__TAURI_INTERNALS__.invoke;
             Object.defineProperty(window, '__WINGMATE_BACKEND__', {{ value: Object.freeze({{
@@ -122,8 +121,6 @@ pub(super) fn expose(
                 connectRemote: (link, password, requested) => invoke('connect_remote', {{ link, password, requested, instance }}),
                 scanLan: scan => invoke('scan_lan', {{ scan, instance }}),
                 cancelLanScan: scan => invoke('cancel_lan_scan', {{ scan, instance }}),
-                openLanPassword: () => invoke('open_lan_password', {{ instance }}),
-                openConnections: showConnectionShortcut ? () => invoke('open_connections') : undefined,
                 manage: action => invoke('manage_backend', {{ action, instance }}),
                 restartDsh: () => invoke('manage_backend', {{ action: 'restart_dsh', instance }}),
                 update: runtimeUpdate || serviceUpdate ? () => invoke('manage_backend', {{ action: 'update', instance }}) : undefined,

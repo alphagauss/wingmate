@@ -107,7 +107,9 @@ fn panel(app: &AppHandle) -> Option<Webview> {
 }
 
 fn close_panel(panel: &Webview, desktop: &Desktop) -> tauri::Result<()> {
-    panel.close()?;
+    let closed = panel.close();
+    super::remote::cancel_transport(desktop, panel.label(), None);
+    closed?;
     super::remote::cancel_scan(desktop, panel.label(), None);
     Ok(())
 }
@@ -132,29 +134,13 @@ pub(super) fn open(
     desktop: &Desktop,
     anchor: Option<Anchor>,
 ) -> Result<(), String> {
-    open_panel(webview, desktop, anchor, None)
-}
-
-fn open_panel(
-    webview: &Webview,
-    desktop: &Desktop,
-    anchor: Option<Anchor>,
-    password_instance: Option<&str>,
-) -> Result<(), String> {
     // Callers run off the UI thread so WebView2 can finish creating the child.
     static OPEN: Mutex<()> = Mutex::new(());
     let _open = OPEN.lock().unwrap();
-    let authorize = || match password_instance {
-        Some(instance) => workspace_source(webview, desktop, instance),
-        None => local_entry(webview, desktop),
-    };
-    authorize()?;
+    local_entry(webview, desktop)?;
     let app = webview.app_handle();
     if let Some(panel) = panel(app) {
-        if password_instance.is_none() {
-            return panel.set_focus().map_err(|error| error.to_string());
-        }
-        close_panel(&panel, desktop).map_err(|error| error.to_string())?;
+        return panel.set_focus().map_err(|error| error.to_string());
     }
 
     let (theme, address) = {
@@ -175,7 +161,7 @@ fn open_panel(
     });
     let args = serde_json::json!({
         "theme": theme, "address": address, "anchor": anchor,
-        "passwordOnly": password_instance.is_some(), "supportsWsl": cfg!(windows),
+        "supportsWsl": cfg!(windows),
     });
     let url = desktop.page.connections();
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -196,7 +182,7 @@ fn open_panel(
     let panel = owner
         .add_child(builder, PhysicalPosition::new(0, 0), size)
         .map_err(|error| error.to_string())?;
-    if let Err(error) = authorize() {
+    if let Err(error) = local_entry(webview, desktop) {
         let _ = close_panel(&panel, desktop);
         return Err(error);
     }
@@ -215,15 +201,6 @@ pub(super) async fn open_connections(
     anchor: Option<Anchor>,
 ) -> Result<(), String> {
     open(&webview, &desktop, anchor)
-}
-
-#[tauri::command]
-pub(super) async fn open_lan_password(
-    webview: Webview,
-    desktop: State<'_, Arc<Desktop>>,
-    instance: String,
-) -> Result<(), String> {
-    open_panel(&webview, &desktop, None, Some(&instance))
 }
 
 #[tauri::command]

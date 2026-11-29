@@ -1,8 +1,4 @@
-import {
-  detailHeading,
-  detailSection,
-  registerPreinstalledItems,
-} from './preinstalled.tsx';
+import { detailSection, registerPreinstalledItems } from './preinstalled.tsx';
 import {
   createConnectionDetails,
   revealTunnelSettings,
@@ -36,6 +32,14 @@ window.__ModuleLoader__.load({
     } = primitives;
     const bridgeEvent = 'wingmate:backend-bridge';
     const getBridge = () => window.__WINGMATE_BACKEND__;
+    const desktopTransport = window.__WINGMATE_TRANSPORT__;
+    const transportName = {
+      local: '本机浏览器',
+      lan: '局域网',
+      public: '公网',
+      ssh: 'SSH',
+      wsl: 'WSL',
+    };
     let remoteHost = null;
     const getRemoteHost = () => remoteHost;
     const recovery = '/_wingmate/recovery';
@@ -207,14 +211,27 @@ window.__ModuleLoader__.load({
     function ShareSettings({ openSettings }) {
       const bridge = useSyncExternalStore(subscribe, getBridge);
       const host = useSyncExternalStore(subscribe, getRemoteHost);
+      const [leaving, setLeaving] = useState(false);
+      const [error, setError] = useState('');
       const sharing = bridge?.share
         ? bridge
         : host?.share_management
           ? webSharing
           : null;
-      const transport = { local: '本机浏览器', lan: '局域网', public: '公网' }[
-        host?.transport
-      ];
+      const transport =
+        transportName[desktopTransport?.transport ?? host?.transport];
+      const address = desktopTransport?.address ?? location.origin;
+      const returnLocal = window.__WINGMATE_RETURN_LOCAL__;
+      async function leave() {
+        setLeaving(true);
+        setError('');
+        try {
+          await returnLocal();
+        } catch (failure) {
+          setError(String(failure));
+          setLeaving(false);
+        }
+      }
       return h(
         'div',
         { style: { ...detailSection, gap: 20, maxWidth: 680 } },
@@ -222,13 +239,30 @@ window.__ModuleLoader__.load({
           transport &&
           h(
             'section',
-            { 'aria-label': '当前主机', style: { ...detailSection, gap: 4 } },
-            h('h2', { style: detailHeading }, host.name || location.host),
+            { 'aria-label': '当前主机', style: detailSection },
             h(
-              'span',
-              { style: valueStyle },
-              `${transport} · ${location.origin}`,
+              SettingRow,
+              {
+                label: host?.name || transport,
+                compact: true,
+                last: true,
+                wrap: true,
+                control:
+                  returnLocal &&
+                  h(
+                    Button,
+                    {
+                      size: 'sm',
+                      variant: 'outline',
+                      onClick: leave,
+                      disabled: leaving,
+                    },
+                    '返回本机',
+                  ),
+              },
+              h('span', { style: valueStyle }, `${transport} · ${address}`),
             ),
+            error && h('span', { role: 'alert', style: alertStyle }, error),
           ),
         sharing && h(ConnectionDetails, { bridge: sharing }),
         (bridge || host) &&
@@ -265,12 +299,15 @@ window.__ModuleLoader__.load({
       const [menuOpen, setMenuOpen] = useState(false);
       const [leaving, setLeaving] = useState(false);
       const [error, setError] = useState('');
-      if (!['lan', 'public'].includes(host?.transport)) return null;
+      if (!desktopTransport && !['lan', 'public'].includes(host?.transport))
+        return null;
 
       const returnLocal = window.__WINGMATE_RETURN_LOCAL__;
-      const canLeave = returnLocal || (!desktop && host.share_management);
+      const canLeave = returnLocal || (!desktop && host?.share_management);
       const action = returnLocal ? '返回本机' : '退出此主机';
-      const title = `远程 · ${host.name || location.host}`;
+      const title = desktopTransport
+        ? `${transportName[desktopTransport.transport]} · ${desktopTransport.address}`
+        : `远程 · ${host.name || location.host}`;
       async function leave() {
         setLeaving(true);
         setError('');
@@ -386,8 +423,10 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState('');
       const [copyStatus, setCopyStatus] = useState('');
       const connectionText = useRef(null);
-      const dshOrigin = bridge?.dshOrigin ?? remote?.dsh_origin;
-      const connectionAddress = (bridge || remote) && window.location.origin;
+      const dshOrigin =
+        bridge?.dshOrigin ?? (!desktopTransport && remote?.dsh_origin);
+      const connectionAddress =
+        !desktopTransport && (bridge || remote) && window.location.origin;
       const updating = action?.kind === 'update';
       const stopping = action?.kind === 'stop';
       const canConfirm = updating
@@ -504,11 +543,13 @@ window.__ModuleLoader__.load({
             { label: 'DSH 本机地址' },
             h('code', { style: valueStyle }, dshOrigin),
           ),
-        (bridge || remote) &&
+        (desktopTransport || connectionAddress) &&
           h(
             SettingRow,
             {
-              label: 'Wingmate 连接地址',
+              label: desktopTransport
+                ? 'Wingmate 连接目标'
+                : 'Wingmate 连接地址',
               control:
                 connectionAddress &&
                 h(
@@ -525,7 +566,9 @@ window.__ModuleLoader__.load({
             h(
               'code',
               { ref: connectionText, style: valueStyle },
-              connectionAddress,
+              desktopTransport
+                ? `${transportName[desktopTransport.transport]} · ${desktopTransport.address}`
+                : connectionAddress,
             ),
             copyStatus &&
               h('span', { role: 'status', style: detailStyle }, copyStatus),
@@ -569,23 +612,6 @@ window.__ModuleLoader__.load({
                 configure: bridge.dshCommand,
                 pending,
                 updateMessage: '命令注册需要更新。',
-              }),
-            bridge.openConnections &&
-              h(SettingRow, {
-                label: '连接其他主机',
-                control: h(
-                  Button,
-                  {
-                    size: 'sm',
-                    variant: 'outline',
-                    disabled: pending,
-                    onClick: () =>
-                      bridge
-                        .openConnections()
-                        .catch((failure) => setError(String(failure))),
-                  },
-                  '打开远程连接',
-                ),
               }),
           ),
         h(
