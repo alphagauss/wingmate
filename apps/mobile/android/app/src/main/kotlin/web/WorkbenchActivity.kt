@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -72,19 +73,22 @@ class WorkbenchActivity : AppCompatActivity() {
     private var sshProfileName: String? = null
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    private val connections = ConnectionFlow(this)
+    private lateinit var connections: ConnectionFlow
     private var fileResult: ValueCallback<Array<Uri>>? = null
-    private val filePicker =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-            fileResult?.onReceiveValue(
-                WebChromeClient.FileChooserParams.parseResult(it.resultCode, it.data),
-            )
-            fileResult = null
-        }
+    private lateinit var filePicker: ActivityResultLauncher<Intent>
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        connections = ConnectionFlow(this)
+        // Keep the activity result registration order when restoring the workbench.
+        filePicker =
+            registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                fileResult?.onReceiveValue(
+                    WebChromeClient.FileChooserParams.parseResult(it.resultCode, it.data),
+                )
+                fileResult = null
+            }
         val sshId = intent.getStringExtra(SSH_WORKBENCH)
         if (sshId != null) {
             sshWorkbench = SshWorkbenches.get(sshId)

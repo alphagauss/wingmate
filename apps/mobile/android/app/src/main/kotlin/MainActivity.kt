@@ -22,12 +22,12 @@ internal const val OPEN_HOST_SELECTION = "openHostSelection"
 class MainActivity : AppCompatActivity() {
     private lateinit var home: ConnectionHome
     private lateinit var appSettings: AppSettings
-    private val connections =
-        ConnectionFlow(this, onConnectionRequested = { home.cancelDiscovery() })
+    private lateinit var connections: ConnectionFlow
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        connections = ConnectionFlow(this, onConnectionRequested = { home.cancelDiscovery() })
         val openOnLaunch =
             savedInstanceState == null &&
                 !intent.getBooleanExtra(OPEN_HOST_SELECTION, false) &&
