@@ -1,6 +1,6 @@
-use super::desktop_window;
+use super::desktop_webview;
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Url, WebviewWindow};
+use tauri::{AppHandle, Url, Webview};
 use wingmate_launcher::service::{RestartTarget, StartupStage, ToolchainBusy};
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize)]
@@ -200,9 +200,9 @@ impl StartupPage {
         }
     }
 
-    pub(super) fn loaded(&self, window: &WebviewWindow, url: &Url) {
+    pub(super) fn loaded(&self, webview: &Webview, url: &Url) {
         if self.is_home(url) {
-            self.render(window);
+            self.render(webview);
         }
     }
 
@@ -218,17 +218,17 @@ impl StartupPage {
         self.url.join("connections.html").unwrap()
     }
 
-    fn render(&self, window: &WebviewWindow) {
+    fn render(&self, webview: &Webview) {
         let status = self.status.lock().unwrap().clone();
         let args = serde_json::to_string(&(self.url.as_str(), status)).unwrap();
-        let _ = window.eval(&format!(
+        let _ = webview.eval(&format!(
             r#"(([url, status]) => {{
                 if (location.href === url) window.renderWingmateHome?.(status);
             }})({args})"#
         ));
     }
 
-    fn update(&self, window: &WebviewWindow, status: CardStatus, show_card: bool) {
+    fn update(&self, webview: &Webview, status: CardStatus, show_card: bool) {
         let mut current = self.status.lock().unwrap();
         if *current == status {
             return;
@@ -236,10 +236,10 @@ impl StartupPage {
         *current = status;
         drop(current);
 
-        if window.url().as_ref().ok() == Some(&self.url) {
-            self.render(window);
+        if webview.url().as_ref().ok() == Some(&self.url) {
+            self.render(webview);
         } else if show_card {
-            let _ = window.navigate(self.url.clone());
+            let _ = webview.navigate(self.url.clone());
         }
     }
 
@@ -257,8 +257,8 @@ impl StartupPage {
         let page = self.clone();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(window) = desktop_window(&handle) {
-                page.update(&window, status, show_card);
+            if let Some(webview) = desktop_webview(&handle) {
+                page.update(&webview, status, show_card);
             }
         });
     }
@@ -267,13 +267,13 @@ impl StartupPage {
         let page = self.clone();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(window) = desktop_window(&handle) {
-                if window.url().as_ref().ok() == Some(&page.url) {
-                    page.update(&window, CardStatus::delayed("正在打开工作台…"), false);
+            if let Some(webview) = desktop_webview(&handle) {
+                if webview.url().as_ref().ok() == Some(&page.url) {
+                    page.update(&webview, CardStatus::delayed("正在打开工作台…"), false);
                 }
-                if window.navigate(url).is_err() {
+                if webview.navigate(url).is_err() {
                     page.update(
-                        &window,
+                        &webview,
                         CardStatus {
                             message: "无法打开工作台",
                             hint: "可重试连接后台。",

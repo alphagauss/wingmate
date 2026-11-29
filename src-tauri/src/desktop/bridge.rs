@@ -1,19 +1,20 @@
 use super::Desktop;
 use std::sync::Arc;
-use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, Url, WebviewWindow};
+use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, Url, Webview, WebviewWindow};
 use wingmate_launcher::integration::{dsh_command as cli, login_startup as startup};
 
 #[tauri::command]
 pub(super) fn open_dsh_home(
-    window: WebviewWindow,
+    webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
 ) -> Result<(), String> {
+    let url = desktop.main_url(&webview)?;
     let path = desktop
         .connection
         .lock()
         .unwrap()
-        .connected_workspace(&window, &instance)?
+        .connected_workspace(&url, &instance)?
         .dsh_home
         .clone()
         .filter(|path| path.is_absolute() && path.is_dir())
@@ -23,31 +24,33 @@ pub(super) fn open_dsh_home(
 
 #[tauri::command]
 pub(super) fn login_startup(
-    window: WebviewWindow,
+    webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     enabled: Option<bool>,
 ) -> Result<startup::Status, String> {
+    let url = desktop.main_url(&webview)?;
     desktop
         .connection
         .lock()
         .unwrap()
-        .connected_workspace(&window, &instance)?;
+        .connected_workspace(&url, &instance)?;
     startup::configure(enabled).map_err(|error| format!("无法访问登录启动项：{error:#}"))
 }
 
 #[tauri::command]
 pub(super) async fn dsh_command(
-    window: WebviewWindow,
+    webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     enabled: Option<bool>,
 ) -> Result<cli::Status, String> {
+    let url = desktop.main_url(&webview)?;
     let state = desktop
         .connection
         .lock()
         .unwrap()
-        .connected_workspace(&window, &instance)?
+        .connected_workspace(&url, &instance)?
         .clone();
     let home = desktop.home.clone();
     tauri::async_runtime::spawn_blocking(move || cli::configure(&home, Some(state), enabled))

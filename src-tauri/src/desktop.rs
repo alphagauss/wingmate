@@ -22,7 +22,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    webview::PageLoadEvent, AppHandle, Manager, Url, WebviewUrl, WebviewWindow,
+    webview::PageLoadEvent, AppHandle, Manager, Url, Webview, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
 use wingmate_launcher::{
@@ -115,18 +115,9 @@ impl ConnectionState {
         }
     }
 
-    fn connected_workspace(
-        &self,
-        window: &WebviewWindow,
-        instance: &str,
-    ) -> Result<&Snapshot, String> {
-        let origin = window
-            .url()
-            .map_err(|error| error.to_string())?
-            .origin()
-            .ascii_serialization();
+    fn connected_workspace(&self, url: &Url, instance: &str) -> Result<&Snapshot, String> {
         let state = self.workspace().ok_or("后台尚未连接")?;
-        if state.state.instance != instance || state.origin != origin {
+        if state.state.instance != instance || state.origin != url.origin().ascii_serialization() {
             return Err("后台实例已更换，请重新连接".into());
         }
         Ok(&state.state)
@@ -234,7 +225,7 @@ impl ConnectionState {
                 page.show(app, status);
             }
         }
-        if let Some(window) = desktop_window(app) {
+        if let Some(window) = app.get_window(&desktop.window_label) {
             titlebar::connection_title(&window, desktop.title, false);
         }
         self.busy = false;
@@ -453,7 +444,18 @@ fn desktop_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(&app.state::<Arc<Desktop>>().window_label)
 }
 
+fn desktop_webview(app: &AppHandle) -> Option<Webview> {
+    app.get_webview(&app.state::<Arc<Desktop>>().window_label)
+}
+
 impl Desktop {
+    fn main_url(&self, webview: &Webview) -> Result<Url, String> {
+        if webview.label() != self.window_label {
+            return Err("此操作只能由主页面执行".into());
+        }
+        webview.url().map_err(|error| error.to_string())
+    }
+
     fn run_operation(&self, app: &tauri::AppHandle, action: Operation) {
         let continued = matches!(&action, Operation::Continue(_) | Operation::RestartDsh(_));
         let publish = |outcome| {
@@ -478,20 +480,23 @@ impl Desktop {
 
 #[tauri::command]
 fn home_backend(
-    window: tauri::WebviewWindow,
+    webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     action: String,
     expected: Option<RestartTarget>,
     blocked: Option<service::ToolchainBusy>,
 ) -> Result<(), String> {
-    if !window.url().is_ok_and(|url| desktop.page.is_home(&url)) {
+    if !desktop
+        .main_url(&webview)
+        .is_ok_and(|url| desktop.page.is_home(&url))
+    {
         return Err("此操作只能在 Wingmate 首页执行".into());
     }
     let mut current = desktop.connection.lock().unwrap();
     if current.busy || current.exit_pending {
         return Err("后台操作正在进行".into());
     }
-    let app = window.app_handle();
+    let app = webview.app_handle();
     let operation = match action.as_str() {
         "start" => Operation::Start,
         "force-toolchain" => {
@@ -527,13 +532,14 @@ fn home_backend(
 
 #[tauri::command]
 fn manage_backend(
-    window: tauri::WebviewWindow,
+    webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     action: String,
     instance: String,
 ) -> Result<(), String> {
+    let url = desktop.main_url(&webview)?;
     let mut current = desktop.connection.lock().unwrap();
-    let state = current.connected_workspace(&window, &instance)?;
+    let state = current.connected_workspace(&url, &instance)?;
     let operation = match action.as_str() {
         "stop" => Operation::Stop(instance),
         "restart_dsh" => Operation::RestartDsh(instance),
@@ -558,7 +564,7 @@ fn manage_backend(
     drop(current);
     desktop
         .inner()
-        .submit(window.app_handle().clone(), operation);
+        .submit(webview.app_handle().clone(), operation);
     Ok(())
 }
 
@@ -657,7 +663,7 @@ pub fn run(home: PathBuf) -> Result<()> {
                                 remote::cancel_scan(&page_load, window.label(), None);
                             }
                             PageLoadEvent::Finished => {
-                                page_load.page.loaded(&window, event.url());
+                                page_load.page.loaded(window.as_ref(), event.url());
                             }
                         }
                         let mut current = page_load.connection.lock().unwrap();
@@ -748,7 +754,8 @@ pub fn run(home: PathBuf) -> Result<()> {
             desktop.submit(handle.clone(), startup);
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(2));
-                let Some(window) = desktop_window(&handle) else {
+                // 有子 WebView 时，get_webview_window 会漏掉仍然打开的主窗口。
+                let Some(window) = handle.get_window(&desktop.window_label) else {
                     break;
                 };
                 if !wingmate_launcher::IS_DEV

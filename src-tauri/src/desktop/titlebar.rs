@@ -1,4 +1,4 @@
-use super::{connection_panel, Desktop, StartupPage, Workspace};
+use super::{connection_panel, desktop_webview, Desktop, StartupPage, Workspace};
 use std::{cell::Cell, sync::Arc, time::Duration};
 use tauri::{Manager, Url, Webview, WebviewWindow, Window, WindowEvent};
 
@@ -228,7 +228,7 @@ pub(super) fn observe(window: &WebviewWindow) {
     });
 }
 
-pub(super) fn connection_title(window: &WebviewWindow, title: &str, disconnected: bool) {
+pub(super) fn connection_title(window: &Window, title: &str, disconnected: bool) {
     let title = if disconnected {
         format!("{title} · 后台连接暂时中断")
     } else {
@@ -239,9 +239,11 @@ pub(super) fn connection_title(window: &WebviewWindow, title: &str, disconnected
         if main.title().ok().as_deref() != Some(title.as_str()) {
             let _ = main.set_title(&title);
             if WEB_TITLEBAR {
-                let _ = main.eval(format!(
-                    "window.__WINGMATE_TITLEBAR__?.setDisconnected({disconnected})"
-                ));
+                if let Some(webview) = desktop_webview(main.app_handle()) {
+                    let _ = webview.eval(format!(
+                        "window.__WINGMATE_TITLEBAR__?.setDisconnected({disconnected})"
+                    ));
+                }
             }
         }
     });
