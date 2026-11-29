@@ -20,6 +20,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
+import dev.wingmate.mobile.remote.SSH_WORKBENCH
 import dev.wingmate.mobile.settings.AppPreferences
 import org.json.JSONObject
 
@@ -135,6 +136,7 @@ internal class WorkbenchBridge(
                 .putExtra("link", "$origin/")
                 .putExtra("notificationSession", session)
                 .putExtra("localAgent", activity.intent.getBooleanExtra("localAgent", false))
+                .putExtra(SSH_WORKBENCH, activity.intent.getStringExtra(SSH_WORKBENCH))
         val notification =
             NotificationCompat.Builder(activity, channel)
                 .setSmallIcon(R.drawable.ic_manage)

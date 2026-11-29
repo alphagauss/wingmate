@@ -26,18 +26,22 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.localEngineSettings
 import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.DiscoveredHost
+import dev.wingmate.mobile.remote.SSH_WORKBENCH
+import dev.wingmate.mobile.remote.SshWorkbenches
 import dev.wingmate.mobile.remote.addManagementButton
 import dev.wingmate.mobile.remote.confirmConnection
 import dev.wingmate.mobile.remote.inspectConnection
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.AppSettings
 import dev.wingmate.mobile.settings.LocalEngineSettings
+import dev.wingmate.mobile.ssh.GatewayConnection
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.applyWindowInsets
 
@@ -63,6 +67,8 @@ class WorkbenchActivity : AppCompatActivity() {
     private var confirmedHost = false
     private var paused = true
     private var localToken: String? = null
+    private var sshWorkbench: GatewayConnection? = null
+    private var sshProfileName: String? = null
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val connections = ConnectionFlow(this)
@@ -78,6 +84,21 @@ class WorkbenchActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val sshId = intent.getStringExtra(SSH_WORKBENCH)
+        if (sshId != null) {
+            sshWorkbench = SshWorkbenches.get(sshId)
+            if (
+                sshWorkbench == null ||
+                    !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            ) {
+                Toast.makeText(this, labels["connection.connectionFailed"], Toast.LENGTH_LONG)
+                    .show()
+                finish()
+                return
+            }
+            sshProfileName = sshId
+            SshWorkbenches.pruneProfiles(ProfileStore.getInstance())
+        }
         localEngine =
             localEngineSettings(this) { link ->
                 if (intent.getBooleanExtra(START_LOCAL_WORKBENCH, false)) {
@@ -125,7 +146,7 @@ class WorkbenchActivity : AppCompatActivity() {
                 }
             },
         )
-        val link = intent.getStringExtra("link")
+        val link = sshWorkbench?.let { "${it.origin}/" } ?: intent.getStringExtra("link")
         if (link != null) {
             showWorkbench(link)
         } else if (intent.getBooleanExtra(START_LOCAL_WORKBENCH, false)) {
@@ -169,6 +190,7 @@ class WorkbenchActivity : AppCompatActivity() {
         }
         webView =
             WebView(this).apply {
+                sshProfileName?.let { WebViewCompat.setProfile(this, it) }
                 setBackgroundColor(ui.background)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
@@ -218,9 +240,20 @@ class WorkbenchActivity : AppCompatActivity() {
         )
         if (fromStartup) loading.enter()
         val verifiedGateway = !localCurrent && intent.getStringExtra("hostId") != null
-        webView.loadUrl(
-            if (verifiedGateway && origin.query == null) "$activeOrigin/_wingmate/open" else link,
-        )
+        val ssh = sshWorkbench
+        if (ssh != null) {
+            WebViewCompat.getProfile(webView).cookieManager.setCookie(activeOrigin, ssh.cookie) {
+                accepted ->
+                if (isFinishing || isDestroyed) return@setCookie
+                if (accepted) webView.loadUrl(link)
+                else loading.error(labels["connection.connectionFailed"])
+            }
+        } else {
+            webView.loadUrl(
+                if (verifiedGateway && origin.query == null) "$activeOrigin/_wingmate/open"
+                else link,
+            )
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -229,7 +262,9 @@ class WorkbenchActivity : AppCompatActivity() {
     }
 
     private fun retry() {
-        intent.getStringExtra("link")?.let(webView::loadUrl)
+        (sshWorkbench?.let { "${it.origin}/" } ?: intent.getStringExtra("link"))?.let(
+            webView::loadUrl,
+        )
     }
 
     private fun openLocalWorkbench(link: Uri) {
@@ -423,7 +458,7 @@ class WorkbenchActivity : AppCompatActivity() {
     }
 
     private fun confirmRemoteHost() {
-        if (confirmingHost || confirmedHost) return
+        if (sshWorkbench != null || confirmingHost || confirmedHost) return
         confirmingHost = true
         val origin = activeOrigin
         val expected = intent.getStringExtra("hostId")
@@ -460,6 +495,10 @@ class WorkbenchActivity : AppCompatActivity() {
         if (::webView.isInitialized) {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.destroy()
+        }
+        if (!isChangingConfigurations) {
+            intent.getStringExtra(SSH_WORKBENCH)?.let(SshWorkbenches::release)
+            sshProfileName?.let { runCatching { ProfileStore.getInstance().deleteProfile(it) } }
         }
         super.onDestroy()
     }
