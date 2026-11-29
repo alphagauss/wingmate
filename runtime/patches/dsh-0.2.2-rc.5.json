@@ -60,6 +60,16 @@
     "after": ""
   },
   {
+    "id": "fallback-to-home-documents-on-linux",
+    "package": "@deepseek-ai/dsh-api-workspace-controller",
+    "version": "0.2.2-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/packages/api/workspace-controller/src/default-directory.ts",
+    "file": "lib/index.js",
+    "sha256": "257848af0e4bacb15265660a3750c7909bb4002ab02a1c2a3188045f882ee39e",
+    "before": "\t\t\tcase \"linux\":\n\t\t\t\t({stdout} = await run(\"xdg-user-dir\", [\"DOCUMENTS\"], signal, \"hidden\"));\n\t\t\t\tbreak;\n\t\t\tdefault: throw new Error(`system Documents directory is unavailable on ${platform}`);\n\t\t}\n\t\tdirectory = stdout.replace(/[\\r\\n]+$/, \"\");\n\t\tif (directory === \"\" || platform === \"linux\" && paths.normalize(directory) === (internals.home ?? homedir())) throw new Error(\"system Documents directory is unavailable\");",
+    "after": "\t\t\tcase \"linux\":\n\t\t\t\ttry {\n\t\t\t\t\t({stdout} = await run(\"xdg-user-dir\", [\"DOCUMENTS\"], signal, \"hidden\"));\n\t\t\t\t} catch (error) {\n\t\t\t\t\tsignal.throwIfAborted();\n\t\t\t\t\tif (error?.code !== \"ENOENT\") throw error;\n\t\t\t\t\tstdout = \"\";\n\t\t\t\t}\n\t\t\t\tbreak;\n\t\t\tdefault: throw new Error(`system Documents directory is unavailable on ${platform}`);\n\t\t}\n\t\tdirectory = stdout.replace(/[\\r\\n]+$/, \"\");\n\t\tif (platform === \"linux\") {\n\t\t\tconst home = internals.home ?? homedir();\n\t\t\tif (directory === \"\" || (paths.isAbsolute(directory) && paths.resolve(directory) === paths.resolve(home))) {\n\t\t\t\tdirectory = paths.join(home, \"Documents\");\n\t\t\t}\n\t\t}\n\t\tif (directory === \"\") throw new Error(\"system Documents directory is unavailable\");"
+  },
+  {
     "id": "use-wingmate-bundled-ripgrep",
     "package": "@deepseek-ai/dsh-util-ripgrep",
     "version": "0.2.2-rc.5",

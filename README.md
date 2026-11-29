@@ -18,7 +18,7 @@ Wingmate 是一个面向个人使用的 DeepSeek Harness（DSH）发行版。可
 
 发行目标为 Windows、macOS 和 Linux。请选择与系统和处理器架构对应的构建。Node.js、npm 和 pnpm 随发行版提供。桌面构建在 Windows 需要 WebView2，macOS 使用系统 WebKit，Linux 需要 WebKitGTK 4.1 及对应桌面运行库。无 GUI 构建不链接 Tauri 或 WebView。Zstd 解压库已内嵌。各平台系统依赖见 [Tauri 前提条件](https://v2.tauri.app/start/prerequisites/)。
 
-Linux 上，DSH 在 XDG 文档目录下创建 `deepseek-harness/default-workspace`。使用最小系统或 WSL 时，请确认 `xdg-user-dir DOCUMENTS` 能返回已配置的文档目录。文档目录不可用时，可在工作台里手动选择文件夹。
+Linux 上，DSH 在 XDG 文档目录下创建 `deepseek-harness/default-workspace`。最小系统或 WSL 没有启用 Documents，或缺少 `xdg-user-dir` 时，Wingmate 会使用用户家目录下的 `Documents`。
 
 Linux x64 的 `wingmate-linux-x64` 在 Ubuntu 24.04 上构建。下载后执行 `chmod +x wingmate-linux-x64`，再运行 `./wingmate-linux-x64` 打开桌面，或在无 GUI 的服务器运行 `./wingmate-linux-x64 start` 启动后台。
 

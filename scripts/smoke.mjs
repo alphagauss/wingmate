@@ -51,6 +51,10 @@ const env = {
   DSH_HOME: join(work, 'dsh'),
   DSH_AGENTS_HOME: join(work, 'agents'),
 };
+if (process.platform === 'linux') {
+  env.HOME = join(work, 'linux-home');
+  env.XDG_CONFIG_HOME = join(env.HOME, '.config');
+}
 delete env.WINGMATE_CODEX_ACP;
 for (const key of Object.keys(env))
   if (/API_KEY|ACCESS_TOKEN|AUTH_TOKEN/.test(key)) delete env[key];
@@ -104,6 +108,7 @@ const alive = (pid) => {
   }
 };
 try {
+  if (process.platform === 'linux') await mkdir(env.HOME);
   await copyFile(original, executable);
   if (!args[0]) {
     const directory = fileURLToPath(
@@ -686,6 +691,21 @@ try {
         payload: { args },
       }),
     });
+  if (process.platform === 'linux') {
+    const initialized = await call('workspace/initializeDefault', {});
+    assert.equal(initialized.status, 200);
+    const { result } = await initialized.json();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const workspace = join(
+      env.HOME,
+      'Documents',
+      'deepseek-harness',
+      'default-workspace',
+    );
+    assert.equal(result.value.workspace.path, workspace);
+    assert.ok((await stat(workspace)).isDirectory());
+    checks.push('Linux 未配置 XDG Documents 时可自动创建默认工作区');
+  }
   const listing = await call('directoryPicker/list', { path: work });
   assert.equal(listing.status, 200);
   const { result: directories } = await listing.json();
@@ -1036,6 +1056,7 @@ try {
         env.WINGMATE_HOME,
         env.DSH_HOME,
         env.DSH_AGENTS_HOME,
+        ...(process.platform === 'linux' ? [env.HOME] : []),
         executable,
       ]) {
         await rm(path, {

@@ -153,6 +153,8 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框。启动配置按[上游的配置示例](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/apps/web/tests/pin-browse-picker.overlay.yml)显式组合网页目录选择器，供同一后台的所有工作台使用。升级时如果上游能识别这种网关部署并默认提供网页选择器，可以撤掉该配置。
 
+Linux 首次创建默认工作区时，缺少 `xdg-user-dir` 或 Documents 未启用会触发随包补丁，使用 `~/Documents`。补丁保留显式 `documentsDirectory` 和已配置的 XDG 路径，因此 Android 仍使用它的共享工作区挂载点。上游支持可配置的 Documents 回退路径后可移除此补丁。[验证记录](records/2026-11-29-linux-default-workspace.md)
+
 工作台使用浏览器原生的 `dvh` 和 `dsh-resource://file/…` 主机名解析。Chromium 130 开始支持该类自定义 URL 的标准解析。Android 门槛见[工作台要求](../apps/mobile/README.md#工作台要求)。
 
 Android WebView 禁用了 `scrollbar-width`。目录选择器的分栏和路径面包屑、表格预览的工作表标签栏和公式栏在缺少该属性时使用 `::-webkit-scrollbar` 隐藏横向滚动条，保留横向滚动。DSH 升级时核对普通与延迟加载的样式。上游加入等效样式后可移除对应补丁。[Chromium 源码](https://chromium.googlesource.com/chromium/src.git/+/8eb52611bcb7d11aae6884aeda43b5290e9f0f3c/android_webview/browser/aw_field_trials.cc)
