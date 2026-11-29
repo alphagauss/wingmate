@@ -15,7 +15,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
 
 class GatewayRelay(
-    private val hostId: String,
+    private val hostId: String?,
     token: String,
     private val open: () -> Pair<GatewayEndpoint, SshStream>,
 ) : Closeable {
@@ -123,7 +123,7 @@ class GatewayRelay(
                 }
                 .toMutableList()
         headers.add("Host" to upstream.authority)
-        headers.add("X-Wingmate-Host-Id" to hostId)
+        hostId?.let { headers.add("X-Wingmate-Host-Id" to it) }
         if (incoming["origin"] != null) headers.add("Origin" to "http://${upstream.authority}")
         session?.let { headers.add("Cookie" to "${upstream.cookieName}=$it") }
         HttpHead(incoming.line, headers).write(stream.output)

@@ -14,6 +14,20 @@ class GatewayRelayTest {
     private val token = "2a93e7c0-06a5-4713-91fb-364902a2fe36"
 
     @Test
+    fun canPairToTheReleasedGatewayWithoutAHostId() {
+        val out = ByteArrayOutputStream()
+        val reply =
+            "HTTP/1.1 204 No Content\r\nSet-Cookie: wingmate_share_8746=$token; HttpOnly\r\n\r\n"
+        val endpoint =
+            GatewayEndpoint(8746) {
+                SshStream(ByteArrayInputStream(reply.toByteArray()), out) {}
+            }
+        assertEquals(token, endpoint.pair(null, { error("Legacy gateways have no proof") }, host))
+        assertTrue(endpoint.hasSession(null, token))
+        assertFalse(out.toString("UTF-8").contains("X-Wingmate-Device"))
+    }
+
+    @Test
     fun scopesTheRelayToItsWorkbenchAndRewritesGatewayHeaders() {
         val upstream = ByteArrayOutputStream()
         val endpoint =

@@ -165,5 +165,12 @@
   "ssh.pair": "Pair again",
   "ssh.credentialsRequired": "SSH login failed or saved credentials are unavailable. Enter them again.",
   "ssh.missing": "Wingmate was not found on the target. Install it or specify its executable path.",
-  "ssh.webRoute": "Connect via web address"
+  "ssh.webRoute": "Connect via web address",
+  "ssh.installUnsupported": "Automatic installation supports Linux x64. Install Wingmate manually on other hosts.",
+  "ssh.releaseChanged": "The official release changed. Check it and confirm installation again.",
+  "ssh.installOffer": "Wingmate was not found. Install the official Linux x64 release?\n\nVersion %1$s\nSize %2$s\nPath %3$s",
+  "ssh.install": "Install and connect",
+  "ssh.downloading": "Downloading package · %1$s / %2$s",
+  "ssh.transferring": "Transferring package · %1$s / %2$s",
+  "ssh.publishing": "Verifying and installing Wingmate on the host"
 }

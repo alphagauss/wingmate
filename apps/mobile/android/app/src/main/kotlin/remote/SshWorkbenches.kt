@@ -7,15 +7,18 @@ import java.util.UUID
 internal const val SSH_WORKBENCH = "sshWorkbench"
 private const val PROFILE_PREFIX = "wingmate-ssh-"
 
+internal data class SshWorkbench(val connection: GatewayConnection, val profileId: String)
+
 internal object SshWorkbenches {
     // Activity handoff and WebView profiles are managed on the main thread.
-    private val connections = mutableMapOf<String, GatewayConnection>()
+    private val connections = mutableMapOf<String, SshWorkbench>()
     private var recoveredProfiles = false
 
-    fun register(connection: GatewayConnection): String =
-        "$PROFILE_PREFIX${UUID.randomUUID()}".also { connections[it] = connection }
+    fun register(connection: GatewayConnection, profileId: String): String =
+        "$PROFILE_PREFIX${UUID.randomUUID()}"
+            .also { connections[it] = SshWorkbench(connection, profileId) }
 
-    fun get(id: String): GatewayConnection? = connections[id]
+    fun get(id: String): SshWorkbench? = connections[id]
 
     fun pruneProfiles(store: ProfileStore) {
         if (recoveredProfiles) return
@@ -28,6 +31,6 @@ internal object SshWorkbenches {
     }
 
     fun release(id: String) {
-        connections.remove(id)?.let { connection -> Thread { connection.close() }.start() }
+        connections.remove(id)?.let { Thread { it.connection.close() }.start() }
     }
 }

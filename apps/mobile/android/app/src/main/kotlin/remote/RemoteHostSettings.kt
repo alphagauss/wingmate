@@ -17,7 +17,6 @@ import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.SettingsUi
-import dev.wingmate.mobile.ssh.GatewayConnection
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.dp
 import java.util.concurrent.Executors
@@ -28,7 +27,7 @@ internal class RemoteHostSettings(
     currentOrigin: String?,
     private val localCurrent: Boolean,
     private val hasLocalEngine: Boolean,
-    private val ssh: GatewayConnection?,
+    private val ssh: SshWorkbench?,
     private val returnToWorkbench: () -> Unit,
 ) {
     private val current = currentOrigin.takeUnless { localCurrent || ssh != null }
@@ -57,7 +56,7 @@ internal class RemoteHostSettings(
             if (localCurrent) labels["localAgent.workbench"]
             else if (ssh != null)
                 flow.store.entries().firstOrNull(::isCurrent)?.label
-                    ?: ssh.identity.name.ifBlank { ssh.target.address }
+                    ?: ssh.connection.identity.name.ifBlank { ssh.connection.target.address }
             else
                 current?.let { origin ->
                     (flow.store.entries().firstOrNull { origin in it.origins }
@@ -66,7 +65,10 @@ internal class RemoteHostSettings(
                 }
 
     private fun isCurrent(entry: SavedConnection): Boolean =
-        if (ssh != null) ssh.identity.id == entry.hostId else current in entry.origins
+        if (ssh == null) current in entry.origins
+        else
+            ssh.connection.identity.id?.let { it == entry.hostId }
+                ?: (ssh.profileId in entry.sshProfiles)
 
     private fun sshRoutes(entry: SavedConnection): List<SshProfile> =
         entry.sshProfiles.mapNotNull(sshProfiles::get).filter { it.hostId == entry.hostId }
@@ -112,8 +114,9 @@ internal class RemoteHostSettings(
                             entries.firstOrNull(::isCurrent)
                                 ?: SavedConnection(
                                     current.orEmpty(),
-                                    hostId = ssh?.identity?.id,
+                                    hostId = ssh?.connection?.identity?.id,
                                     hostName = currentName.orEmpty(),
+                                    sshProfiles = listOfNotNull(ssh?.profileId),
                                 ),
                         ),
                     )

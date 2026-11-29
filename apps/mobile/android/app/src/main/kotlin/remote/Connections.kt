@@ -86,7 +86,7 @@ internal data class SavedConnection(
     val lastSsh: String? = null,
 ) {
     val key: String
-        get() = hostId ?: origin
+        get() = hostId ?: origin.ifBlank { "ssh:${sshProfiles.firstOrNull().orEmpty()}" }
 
     val label: String
         get() = name.ifBlank { hostName.ifBlank { URI(origin).rawAuthority.orEmpty() } }
@@ -126,7 +126,7 @@ internal class ConnectionStore(context: Context) {
         rememberConnection(entries, origin, identity)
     }
 
-    fun rememberSsh(hostId: String, name: String, profileId: String) = update { entries ->
+    fun rememberSsh(hostId: String?, name: String, profileId: String) = update { entries ->
         rememberSshConnection(entries, hostId, name, profileId)
     }
 
@@ -185,29 +185,35 @@ private fun JSONArray?.strings(): List<String> =
 
 internal fun rememberSshConnection(
     entries: List<SavedConnection>,
-    hostId: String,
+    hostId: String?,
     name: String,
     profileId: String,
 ): List<SavedConnection> {
-    val before = entries.firstOrNull { it.hostId == hostId } ?: SavedConnection("", hostId = hostId)
+    val (matched, remaining) =
+        entries.partition {
+            (hostId != null && it.hostId == hostId) ||
+                (it.hostId == null && profileId in it.sshProfiles)
+        }
+    val before =
+        matched.firstOrNull { it.hostId != null } ?: matched.firstOrNull() ?: SavedConnection("")
     val updated =
         before.copy(
+            name = matched.firstOrNull { it.name.isNotBlank() }?.name.orEmpty(),
+            hostId = hostId,
             hostName = name,
-            sshProfiles = (listOf(profileId) + before.sshProfiles).distinct(),
+            sshProfiles = (listOf(profileId) + matched.flatMap { it.sshProfiles }).distinct(),
             lastSsh = profileId,
         )
     return listOf(updated) +
-        entries
-            .filterNot { it.hostId == hostId }
-            .mapNotNull { entry ->
-                val routes = entry.sshProfiles - profileId
-                if (routes.isEmpty() && entry.origins.isEmpty()) null
-                else
-                    entry.copy(
-                        sshProfiles = routes,
-                        lastSsh = entry.lastSsh.takeIf { it in routes },
-                    )
-            }
+        remaining.mapNotNull { entry ->
+            val routes = entry.sshProfiles - profileId
+            if (routes.isEmpty() && entry.origins.isEmpty()) null
+            else
+                entry.copy(
+                    sshProfiles = routes,
+                    lastSsh = entry.lastSsh.takeIf { it in routes },
+                )
+        }
 }
 
 internal fun rememberConnection(

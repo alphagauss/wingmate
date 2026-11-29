@@ -34,6 +34,7 @@ import dev.wingmate.mobile.localEngineSettings
 import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.DiscoveredHost
 import dev.wingmate.mobile.remote.SSH_WORKBENCH
+import dev.wingmate.mobile.remote.SshWorkbench
 import dev.wingmate.mobile.remote.SshWorkbenches
 import dev.wingmate.mobile.remote.addManagementButton
 import dev.wingmate.mobile.remote.confirmConnection
@@ -41,7 +42,6 @@ import dev.wingmate.mobile.remote.inspectConnection
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.AppSettings
 import dev.wingmate.mobile.settings.LocalEngineSettings
-import dev.wingmate.mobile.ssh.GatewayConnection
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.applyWindowInsets
 
@@ -67,7 +67,7 @@ class WorkbenchActivity : AppCompatActivity() {
     private var confirmedHost = false
     private var paused = true
     private var localToken: String? = null
-    private var sshWorkbench: GatewayConnection? = null
+    private var sshWorkbench: SshWorkbench? = null
     private var sshProfileName: String? = null
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -146,7 +146,7 @@ class WorkbenchActivity : AppCompatActivity() {
                 }
             },
         )
-        val link = sshWorkbench?.let { "${it.origin}/" } ?: intent.getStringExtra("link")
+        val link = sshWorkbench?.let { "${it.connection.origin}/" } ?: intent.getStringExtra("link")
         if (link != null) {
             showWorkbench(link)
         } else if (intent.getBooleanExtra(START_LOCAL_WORKBENCH, false)) {
@@ -243,8 +243,10 @@ class WorkbenchActivity : AppCompatActivity() {
         val verifiedGateway = !localCurrent && intent.getStringExtra("hostId") != null
         val ssh = sshWorkbench
         if (ssh != null) {
-            WebViewCompat.getProfile(webView).cookieManager.setCookie(activeOrigin, ssh.cookie) {
-                accepted ->
+            WebViewCompat.getProfile(webView).cookieManager.setCookie(
+                activeOrigin,
+                ssh.connection.cookie,
+            ) { accepted ->
                 if (isFinishing || isDestroyed) return@setCookie
                 if (accepted) webView.loadUrl(link)
                 else loading.error(labels["connection.connectionFailed"])
@@ -263,7 +265,7 @@ class WorkbenchActivity : AppCompatActivity() {
     }
 
     private fun retry() {
-        (sshWorkbench?.let { "${it.origin}/" } ?: intent.getStringExtra("link"))?.let(
+        (sshWorkbench?.let { "${it.connection.origin}/" } ?: intent.getStringExtra("link"))?.let(
             webView::loadUrl,
         )
     }

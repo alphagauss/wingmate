@@ -101,6 +101,8 @@ private constructor(
             val token =
                 if (savedToken != null) {
                     if (!endpoint.hasSession(identity.id, savedToken)) throw SshPairRequired()
+                    if (expectedHostId == null)
+                        identity.id?.let { endpoint.bindSession(it, deviceProof(it), savedToken) }
                     savedToken
                 } else {
                     if (!allowPairing) throw SshPairRequired()
@@ -109,7 +111,7 @@ private constructor(
                         throw IOException("Wingmate gateway moved during pairing")
                     endpoint.pair(
                         identity.id,
-                        deviceProof(identity.id),
+                        deviceProof,
                         checkNotNull(pairing.pairingCode),
                     )
                 }

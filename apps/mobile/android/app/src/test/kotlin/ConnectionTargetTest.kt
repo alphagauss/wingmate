@@ -6,6 +6,18 @@ import org.junit.Test
 
 class ConnectionTargetTest {
     @Test
+    fun upgradesALegacySshEntryWhenHostIdentityBecomesAvailable() {
+        val address = "https://host.example"
+        val web = listOf(SavedConnection(address, hostId = "host"))
+        val first = rememberSshConnection(web, null, "Old gateway", "profile")
+        assertEquals("ssh:profile", first.first().key)
+        val updated = rememberSshConnection(first, "host", "New gateway", "profile").single()
+        assertEquals("host", updated.key)
+        assertEquals(listOf(address), updated.origins)
+        assertEquals("profile", updated.lastSsh)
+    }
+
+    @Test
     fun groupsSshAndWebWithoutSavingTheRelayAddress() {
         val address = "https://host.example"
         val fromSsh = rememberSshConnection(emptyList(), "host", "SSH host", "profile")

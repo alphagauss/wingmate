@@ -165,5 +165,12 @@
   "ssh.pair": "重新配对",
   "ssh.credentialsRequired": "SSH 登录失败或已保存的凭据不可用，请重新输入。",
   "ssh.missing": "目标上找不到 Wingmate。请安装或指定远端可执行文件。",
-  "ssh.webRoute": "通过网页入口连接"
+  "ssh.webRoute": "通过网页入口连接",
+  "ssh.installUnsupported": "自动安装目前支持 Linux x64。其他主机请先安装 Wingmate。",
+  "ssh.releaseChanged": "官方发行包已更新，请重新检查并确认安装。",
+  "ssh.installOffer": "远端未找到 Wingmate。是否安装官方 Linux x64 发行包？\n\n版本 %1$s\n大小 %2$s\n路径 %3$s",
+  "ssh.install": "安装并连接",
+  "ssh.downloading": "正在下载发行包 · %1$s / %2$s",
+  "ssh.transferring": "正在传输发行包 · %1$s / %2$s",
+  "ssh.publishing": "正在远端校验并安装 Wingmate"
 }

@@ -25,6 +25,7 @@ internal data class SshProfile(
     val privateKey: Boolean,
     val hostId: String?,
     val hasSecret: Boolean,
+    val paired: Boolean = false,
 ) {
     val name
         get() = label.ifBlank { target.address }
@@ -87,7 +88,7 @@ internal class SshProfiles(context: Context) {
     fun record(
         profile: SshProfile,
         fingerprint: String,
-        hostId: String,
+        hostId: String?,
         token: String,
         credential: SshCredential,
         remember: Boolean,
@@ -109,7 +110,7 @@ internal class SshProfiles(context: Context) {
                             .put("key", Base64.encode(credential.bytes))
                             .put("text", credential.passphrase.takeIf { remember })
                 }
-            val updated = profile.copy(hostId = hostId, hasSecret = stored != null)
+            val updated = profile.copy(hostId = hostId, hasSecret = stored != null, paired = true)
             val row = updated.json().put("token", encrypt(profile.id, "token", token.toByteArray()))
             if (stored != null)
                 row.put("secret", encrypt(profile.id, "secret", stored.toString().toByteArray()))
@@ -229,6 +230,7 @@ internal class SshProfiles(context: Context) {
             getBoolean("privateKey"),
             optString("hostId").ifBlank { null },
             has("secret"),
+            has("token"),
         )
 
     private fun SshProfile.json() =
