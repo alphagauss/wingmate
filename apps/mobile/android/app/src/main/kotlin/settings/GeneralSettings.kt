@@ -123,10 +123,13 @@ internal class GeneralSettings(
             }
         }
 
-    fun about(ui: SettingsUi, body: LinearLayout) =
+    fun about(ui: SettingsUi, body: LinearLayout, update: (LinearLayout) -> Unit) =
         with(ui) {
             body.section {
                 addView(row(labels["settings.version"], value = version))
+                update(this)
+            }
+            body.section {
                 addView(row(labels["settings.licenses"], action = ::showLicenses))
             }
         }

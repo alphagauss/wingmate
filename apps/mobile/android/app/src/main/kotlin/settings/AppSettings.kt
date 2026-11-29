@@ -29,6 +29,7 @@ internal class AppSettings(
 ) {
     private val labels = ConnectionStrings(activity)
     private val phone = phoneSettings(activity)
+    private val appUpdate = AppUpdateSettings(activity)
     private var theme = "system"
     private var ui = SettingsUi(activity, theme)
     private val overlay =
@@ -167,7 +168,14 @@ internal class AppSettings(
                     Page.NOTIFICATIONS -> general.notifications(ui, this)
                     Page.PERMISSIONS -> general.permissions(ui, this)
                     Page.DIAGNOSTICS -> general.diagnostics(ui, this, remote.currentName)
-                    Page.ABOUT -> general.about(ui, this)
+                    Page.ABOUT ->
+                        general.about(ui, this) { section ->
+                            appUpdate.attach(ui, section) {
+                                page == Page.ABOUT &&
+                                    this@AppSettings.overlay.showing &&
+                                    !this@AppSettings.overlay.closing
+                            }
+                        }
                     Page.LOCAL -> localEngine?.render(ui, this)
                     Page.PHONE -> phone?.render(ui, this, ::refresh)
                 }

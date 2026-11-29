@@ -2,18 +2,15 @@ package dev.wingmate.mobile.ssh
 
 import android.system.Os
 import com.jcraft.jsch.ChannelSftp
+import dev.wingmate.mobile.release.WingmateRelease
 import java.io.File
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 import org.json.JSONObject
 
-private const val REPO = "alphagauss/wingmate"
 private const val MAX_ASSET_SIZE = 512L * 1024 * 1024
-private val sha256 = Regex("[0-9a-fA-F]{64}")
 private val stagedPath =
     Regex("/(?:[^\\p{Cntrl}]+/)?\\.wingmate/downloads/\\.android-part\\.[a-zA-Z0-9]{10}")
 
@@ -23,7 +20,7 @@ internal constructor(val tag: String, val size: Long, val digest: String) {
     val path
         get() = "~/.wingmate/downloads/$ASSET"
 
-    internal fun download() = open("https://github.com/$REPO/releases/download/$tag/$ASSET")
+    internal fun download() = WingmateRelease.download(tag, ASSET)
 }
 
 enum class InstallStage {
@@ -49,22 +46,7 @@ class RemoteInstall(
         cancel.check()
         if (run("uname -sm").lineSequence().lastOrNull() != "Linux x86_64")
             throw UnsupportedInstallTarget()
-        val json =
-            open("https://api.github.com/repos/$REPO/releases/latest").use { input ->
-                val text = StringBuilder()
-                val reader = input.reader()
-                val buffer = CharArray(8192)
-                while (true) {
-                    cancel.check()
-                    val count = reader.read(buffer)
-                    if (count == -1) break
-                    if (text.length + count > 4 * 1024 * 1024)
-                        throw IOException("Invalid release metadata size")
-                    text.append(buffer, 0, count)
-                }
-                JSONObject(text.toString())
-            }
-        return parseLinuxRelease(json)
+        return parseLinuxRelease(WingmateRelease.latest(cancel::check))
     }
 
     fun install(
@@ -119,7 +101,7 @@ class RemoteInstall(
                 channel.put(staged, ChannelSftp.OVERWRITE).use { output ->
                     file.inputStream().use { input ->
                         progress(0)
-                        copyAsset(input, size, cancel, progress) { bytes, count ->
+                        WingmateRelease.copy(input, size, cancel::check, progress) { bytes, count ->
                             output.write(bytes, 0, count)
                         }
                     }
@@ -170,24 +152,9 @@ class RemoteInstall(
 }
 
 internal fun parseLinuxRelease(source: JSONObject): LinuxReleaseOffer {
-    val tag = source.getString("tag_name")
-    if (!tag.matches(Regex("v[a-zA-Z0-9._-]{0,63}"))) throw IOException("Invalid release version")
-    val assets = source.getJSONArray("assets")
-    for (index in 0 until assets.length()) {
-        val asset = assets.getJSONObject(index)
-        if (asset.optString("name") != ASSET) continue
-        val hash = asset.getString("digest")
-        val size = asset.getLong("size")
-        if (
-            !hash.startsWith("sha256:") ||
-                !hash.removePrefix("sha256:").matches(sha256) ||
-                size !in 1..MAX_ASSET_SIZE
-        ) {
-            throw IOException("Invalid Wingmate release asset")
-        }
-        return LinuxReleaseOffer(tag, size, hash.removePrefix("sha256:").lowercase())
-    }
-    throw IOException("Linux x64 Wingmate release asset was not found")
+    val tag = WingmateRelease.tag(source)
+    val asset = WingmateRelease.asset(source, ASSET, MAX_ASSET_SIZE)
+    return LinuxReleaseOffer(tag, asset.size, asset.digest)
 }
 
 internal class InstallCache(
@@ -212,7 +179,9 @@ internal class InstallCache(
                     try {
                         val hash = MessageDigest.getInstance("SHA-256")
                         file.inputStream().use { input ->
-                            copyAsset(input, offer.size, cancel, {}) { bytes, count ->
+                            WingmateRelease.copy(input, offer.size, cancel::check, {}) {
+                                bytes,
+                                count ->
                                 hash.update(bytes, 0, count)
                             }
                             hash.digest().hex() == offer.digest
@@ -227,7 +196,9 @@ internal class InstallCache(
                 fetch().use { input ->
                     part.outputStream().use { output ->
                         progress(0)
-                        copyAsset(input, offer.size, cancel, progress) { bytes, count ->
+                        WingmateRelease.copy(input, offer.size, cancel::check, progress) {
+                            bytes,
+                            count ->
                             hash.update(bytes, 0, count)
                             output.write(bytes, 0, count)
                         }
@@ -249,48 +220,4 @@ internal class InstallCache(
     }
 }
 
-private fun copyAsset(
-    input: InputStream,
-    size: Long,
-    cancel: SshCancellation,
-    progress: (Long) -> Unit,
-    write: (ByteArray, Int) -> Unit,
-) {
-    val bytes = ByteArray(128 * 1024)
-    var total = 0L
-    while (true) {
-        cancel.check()
-        val count = input.read(bytes)
-        if (count < 0) break
-        total += count
-        if (total > size) throw IOException("Wingmate package exceeded the expected size")
-        write(bytes, count)
-        progress(total)
-    }
-    if (total != size) throw IOException("Wingmate package size mismatch")
-}
-
 private fun ByteArray.hex(): String = joinToString("") { "%02x".format(Locale.ROOT, it) }
-
-private fun open(url: String): InputStream {
-    val connection = URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
-    try {
-        connection.connectTimeout = 12_000
-        connection.readTimeout = 20_000
-        connection.setRequestProperty("User-Agent", "wingmate-android")
-        if (connection.responseCode != 200)
-            throw IOException("Wingmate download failed (${connection.responseCode})")
-        return object : FilterInputStream(connection.inputStream) {
-            override fun close() {
-                try {
-                    super.close()
-                } finally {
-                    connection.disconnect()
-                }
-            }
-        }
-    } catch (failure: Exception) {
-        connection.disconnect()
-        throw failure
-    }
-}

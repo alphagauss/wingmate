@@ -56,7 +56,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 手动运行可在 Actions 的 Artifacts 分别下载两个 Android APK 和运行时源码归档，以及各桌面试用包。每次手动运行都会为 APK 生成新的测试证书，覆盖安装需要与设备上已有 APK 的签名相同。
 
-在仓库的 **Settings → Secrets and variables → Actions** 配置以下签名密钥，两个 APK 的后续版本都沿用同一密钥。
+在仓库的 **Settings → Secrets and variables → Actions** 配置以下签名密钥，两个 APK 的后续版本都沿用同一密钥。正式发布时递增 Android `versionCode`，以便[应用内更新](../apps/mobile/README.md#应用更新)能够覆盖安装。
 
 - `ANDROID_KEYSTORE_BASE64` 保存密钥库文件的 Base64 内容。
 - `ANDROID_KEYSTORE_PASSWORD` 保存密钥库密码。
