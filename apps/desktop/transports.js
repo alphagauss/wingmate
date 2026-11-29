@@ -63,7 +63,8 @@ export function setupTransports({
   let sequence = 0;
   let active;
 
-  window.wingmateInstallProgress = (id, stage, completed, total) => {
+  window.addEventListener('wingmate:transport-progress', ({ detail }) => {
+    const [id, stage, completed, total] = detail;
     if (active?.id !== id || (active.cancelling && stage !== 'verify')) return;
     const { label, bytes, bar, cancel } = active;
     const text = stageLabels[stage];
@@ -84,7 +85,7 @@ export function setupTransports({
       bar.value = completed;
       bar.setAttribute('aria-valuetext', percent + '%');
     }
-  };
+  });
 
   async function run(form, view, cancel, operation) {
     if (isBusy()) return;
@@ -159,18 +160,20 @@ export function setupTransports({
   const ssh = byId('ssh-form');
   const sshHosts = byId('ssh-hosts');
   const sshPicker = byId('ssh-saved');
-  const savedHosts = mountPicker(sshPicker);
+  const savedHosts = mountPicker(sshPicker, removeSshHost);
+  const sshRecordError = byId('ssh-record-error');
   const sshNew = byId('ssh-new');
   const sshHost = byId('ssh-host');
   const sshAuth = byId('ssh-auth');
   const authentication = mountPicker(sshAuth);
   const sshKey = byId('ssh-key');
   const sshSecret = byId('ssh-secret');
+  const sshSecretField = byId('ssh-secret-field');
+  const rememberSecret = byId('ssh-remember-secret');
   const sshPath = byId('ssh-wingmate');
   const sshFeedback = byId('ssh-feedback');
   const sshConnect = ssh.querySelector('[type="submit"]');
   const sshCancel = byId('ssh-cancel');
-  const sshDelete = byId('ssh-delete');
   const sshBack = byId('ssh-back');
   const sshEdit = byId('ssh-edit');
   const sshLabel = byId('ssh-label');
@@ -182,7 +185,7 @@ export function setupTransports({
   let selected;
   let fingerprint;
   let sshOffer;
-  let removeConfirmed = false;
+  let enteringSecret = false;
 
   function loadProfiles() {
     profilesPromise ??= invoke('transport_profiles')
@@ -206,15 +209,21 @@ export function setupTransports({
     const password = auth === 'password';
     byId('ssh-key-field').hidden = !key || sshMode === 'saved';
     sshKey.required = key && sshMode !== 'saved';
-    byId('ssh-secret-field').hidden = sshMode === 'edit' || !(password || key);
+    const usingCredential =
+      sshMode === 'saved' && selected.hasCredential && !enteringSecret;
+    byId('ssh-use-credential').hidden = !usingCredential;
+    byId('ssh-credential-label').textContent = key
+      ? '已保存私钥口令'
+      : '已保存密码';
+    sshSecretField.hidden =
+      sshMode === 'edit' || usingCredential || !(password || key);
     byId('ssh-secret-label').textContent = key ? '私钥口令（可选）' : '密码';
-    sshSecret.required = password && sshMode !== 'edit';
+    byId('ssh-remember-label').textContent = key ? '保存私钥口令' : '保存密码';
+    sshSecret.required = password && !sshSecretField.hidden;
   }
 
   function resetSshFeedback() {
     fingerprint = sshOffer = undefined;
-    removeConfirmed = false;
-    sshDelete.textContent = '删除记录';
     sshConnect.textContent = sshMode === 'edit' ? '保存更改' : '连接 SSH';
     sshFeedback.hidden = true;
   }
@@ -222,6 +231,7 @@ export function setupTransports({
   function showSsh(mode, profile, focus = true) {
     sshMode = mode;
     selected = profile;
+    enteringSecret = false;
     ssh.reset();
     hideSecret(false);
     const hasHosts = profiles.ssh.length > 0;
@@ -232,7 +242,7 @@ export function setupTransports({
     sshEdit.disabled = mode !== 'saved';
     ssh.hidden = mode === 'list';
     byId('ssh-fields').hidden = mode === 'saved';
-    byId('ssh-label-field').hidden = sshDelete.hidden = mode !== 'edit';
+    byId('ssh-label-field').hidden = mode !== 'edit';
     byId('ssh-path-field').hidden = mode === 'saved';
     sshBack.hidden = !hasHosts || mode === 'saved';
     sshBack.textContent = mode === 'edit' ? '取消编辑' : '返回主机选择';
@@ -254,7 +264,7 @@ export function setupTransports({
     if (focus) {
       if (mode === 'list') savedHosts.focus();
       else if (mode === 'saved') {
-        (byId('ssh-secret-field').hidden ? sshConnect : sshSecret).focus();
+        (sshSecretField.hidden ? sshConnect : sshSecret).focus();
       } else if (mode === 'edit') sshLabel.focus();
       else sshHost.focus();
     }
@@ -305,8 +315,13 @@ export function setupTransports({
     else showSsh('list');
   });
   sshCancel.addEventListener('click', cancelConnection);
+  byId('ssh-reenter-secret').addEventListener('click', () => {
+    enteringSecret = true;
+    describeAuth();
+    sshSecret.focus();
+  });
   ssh.addEventListener('input', (event) => {
-    if (event.target === sshSecret) return;
+    if (event.target === sshSecret || event.target === rememberSecret) return;
     resetSshFeedback();
     if (event.target === sshAuth) {
       sshSecret.value = '';
@@ -343,22 +358,22 @@ export function setupTransports({
     }
   }
 
-  sshDelete.addEventListener('click', () => {
-    if (!removeConfirmed) {
-      removeConfirmed = true;
-      sshDelete.textContent = '确认删除';
-      feedback(
-        sshFeedback,
-        'confirm',
-        '删除此连接记录？',
-        textElement('p', '已信任的主机指纹会保留。', 'muted'),
-      );
-      return;
+  async function removeSshHost(id) {
+    if (isBusy()) return;
+    onBusy(true);
+    sshRecordError.textContent = '';
+    try {
+      profiles = await invoke('delete_ssh_profile', { id });
+      renderSshHosts();
+      if (!profiles.ssh.length) showSsh('new');
+      else if (selected?.id === id) showSsh('list', undefined, false);
+      else sshPicker.value = selected?.id ?? '';
+    } catch (error) {
+      sshRecordError.textContent = String(error);
+    } finally {
+      onBusy(false);
     }
-    changeRecord('delete_ssh_profile', { id: selected.id }, () =>
-      showSsh(profiles.ssh.length ? 'list' : 'new'),
-    );
-  });
+  }
 
   ssh.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -393,12 +408,17 @@ export function setupTransports({
       const approved = sshOffer;
       sshOffer = undefined;
       sshConnect.textContent = '连接 SSH';
+      const saved = sshMode === 'saved';
       const result = await invoke('connect_ssh', {
-        target: options,
-        secret: sshSecret.value || undefined,
-        fingerprint,
-        approved,
-        progressId,
+        request: {
+          target: saved ? undefined : options,
+          profileId: saved ? selected.id : undefined,
+          secret: sshSecretField.hidden ? undefined : sshSecret.value,
+          rememberSecret: rememberSecret.checked,
+          fingerprint,
+          approved,
+          progressId,
+        },
       });
       if (result.status === 'confirm_host') {
         fingerprint = result.fingerprint;
@@ -409,6 +429,11 @@ export function setupTransports({
           textElement('code', fingerprint),
         );
         sshConnect.textContent = '信任并连接';
+      } else if (result.status === 'credential_required') {
+        enteringSecret = true;
+        describeAuth();
+        feedback(sshFeedback, 'error', result.message);
+        requestAnimationFrame(() => sshSecret.focus());
       } else if (result.status === 'install') {
         sshOffer = result.offer;
         showInstall(sshFeedback, result, endpoint(options));

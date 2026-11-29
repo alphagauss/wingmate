@@ -99,11 +99,12 @@ pub(super) fn expose(
         startup::SUPPORTED,
         cli::SUPPORTED,
         dsh_origin,
+        cfg!(windows),
     ]);
     // Old settings pages only know the version field.
     // Recheck in the document: navigation can change between PageLoad and eval.
     let _ = window.eval(&format!(
-        r#"(([origin, instance, dshVersion, dshHome, runtimeUpdate, serviceUpdate, canRegisterStartup, canRegisterDsh, dshOrigin]) => {{
+        r#"(([origin, instance, dshVersion, dshHome, runtimeUpdate, serviceUpdate, canRegisterStartup, canRegisterDsh, dshOrigin, supportsWsl]) => {{
             if (window !== window.top || location.origin !== origin || window.__WINGMATE_BACKEND__) return;
             const invoke = window.__TAURI_INTERNALS__.invoke;
             Object.defineProperty(window, '__WINGMATE_BACKEND__', {{ value: Object.freeze({{
@@ -118,7 +119,15 @@ pub(super) fn expose(
                 dshCommand: canRegisterDsh ? enabled => invoke('dsh_command', {{ instance, enabled }}) : undefined,
                 share: command => invoke('local_share', {{ command, instance }}),
                 connectionHistory: () => invoke('connection_history', {{ instance }}),
+                deleteWebHistory: origin => invoke('delete_web_history', {{ origin, instance }}),
                 connectRemote: (link, password, requested) => invoke('connect_remote', {{ link, password, requested, instance }}),
+                transportProfiles: () => invoke('transport_profiles', {{ instance }}),
+                saveSshProfile: (id, label, target) => invoke('save_ssh_profile', {{ id, label, target, instance }}),
+                deleteSshProfile: id => invoke('delete_ssh_profile', {{ id, instance }}),
+                connectSsh: request => invoke('connect_ssh', {{ request, instance }}),
+                listWsl: supportsWsl ? () => invoke('list_wsl', {{ instance }}) : undefined,
+                connectWsl: supportsWsl ? args => invoke('connect_wsl', {{ ...args, instance }}) : undefined,
+                cancelTransport: id => invoke('cancel_transport_connection', {{ id, instance }}),
                 scanLan: scan => invoke('scan_lan', {{ scan, instance }}),
                 cancelLanScan: scan => invoke('cancel_lan_scan', {{ scan, instance }}),
                 manage: action => invoke('manage_backend', {{ action, instance }}),

@@ -1,4 +1,5 @@
 import { detailHeading, detailSection } from './preinstalled.tsx';
+import { createTransportConnections } from './transport-connections.jsx';
 
 const tabLabels = {
   share: '分享此主机',
@@ -62,8 +63,39 @@ function currentPairing(pairing, id) {
 
 export function createConnectionDetails(react, primitives, SettingRow, styles) {
   const { createElement: h, useEffect, useId, useRef, useState } = react;
-  const { Button, Input, Modal, SegmentedTabs, Switch } = primitives;
+  const {
+    AnimatedRows,
+    Button,
+    IconTrashOutlineRegular,
+    Input,
+    Modal,
+    SegmentedTabs,
+    Switch,
+  } = primitives;
   const { actionsStyle, alertStyle, detailStyle, valueStyle } = styles;
+
+  function RemoveRecord({ name, disabled, onClick }) {
+    const label = '删除 ' + name;
+    return (
+      <Button
+        size="sm"
+        variant="ghost"
+        icon={<IconTrashOutlineRegular size={16} />}
+        title={label}
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+      />
+    );
+  }
+
+  const { SshConnections, WslConnections } = createTransportConnections(
+    react,
+    primitives,
+    SettingRow,
+    RemoveRecord,
+    { ...styles, inset, selectStyle },
+  );
 
   function Copy({ value, children = '复制链接' }) {
     const [message, setMessage] = useState('');
@@ -617,25 +649,32 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const [searching, setSearching] = useState(false);
     const [scanStatus, setScanStatus] = useState('');
     const [busy, setBusy] = useState(false);
+    const [removing, setRemoving] = useState(false);
     const [auth, setAuth] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const active = useRef(null);
     const addressInput = useRef(null);
+    const historyRead = useRef(0);
+    const restoreFocus = useRef(false);
 
     useEffect(() => {
       let mounted = true;
-      const refresh = () =>
-        bridge
+      const refresh = () => {
+        const id = ++historyRead.current;
+        return bridge
           .connectionHistory()
           .then((items) => {
-            if (mounted) setHistory(items);
+            if (mounted && id === historyRead.current) setHistory(items);
           })
           .catch((reason) => {
-            if (mounted) setError({ row: '', message: String(reason) });
+            if (mounted && id === historyRead.current)
+              setError({ row: '', message: String(reason) });
           });
+      };
       refresh();
       window.addEventListener('focus', refresh);
+      window.addEventListener('wingmate:connection-records', refresh);
       const reportHost = (id, host) => {
         if (active.current?.id !== id) return;
         active.current.count += 1;
@@ -645,6 +684,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       return () => {
         mounted = false;
         window.removeEventListener('focus', refresh);
+        window.removeEventListener('wingmate:connection-records', refresh);
         delete window.wingmateLanHost;
         if (active.current) {
           bridge.cancelLanScan(active.current.id).catch(() => {});
@@ -652,6 +692,30 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         }
       };
     }, [bridge]);
+
+    useEffect(() => {
+      if (!removing && restoreFocus.current) {
+        restoreFocus.current = false;
+        addressInput.current?.focus();
+      }
+    }, [removing]);
+
+    async function remove(origin, row) {
+      if (busy || removing) return;
+      setRemoving(true);
+      try {
+        const items = await bridge.deleteWebHistory(origin);
+        historyRead.current++;
+        setHistory(items);
+        if (auth?.row === row) setAuth(null);
+        setError(null);
+        restoreFocus.current = true;
+      } catch (reason) {
+        setError({ row, message: String(reason) });
+      } finally {
+        setRemoving(false);
+      }
+    }
 
     function stopSearch() {
       if (!active.current) return;
@@ -693,6 +757,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }
 
     async function connect(link, row, password, requested = link) {
+      if (busy || removing) return;
       setBusy(true);
       setError(null);
       if (password === undefined) {
@@ -781,31 +846,41 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       );
     }
 
-    function hostRow(origin, name, row) {
+    function hostRow(origin, name, row, removable = false) {
       return (
-        <div key={row}>
+        <div key={row} data-row-key={origin}>
           <SettingRow
             label={
               <span style={{ overflowWrap: 'anywhere' }}>{name || origin}</span>
             }
             compact
+            wrap
             control={
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                aria-expanded={auth?.row === row}
-                onClick={() => {
-                  if (auth?.row === row) {
-                    setAuth(null);
-                    setError(null);
-                  } else {
-                    connect(origin, row);
-                  }
-                }}
-              >
-                连接
-              </Button>
+              <div style={actionsStyle}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy || removing}
+                  aria-expanded={auth?.row === row}
+                  onClick={() => {
+                    if (auth?.row === row) {
+                      setAuth(null);
+                      setError(null);
+                    } else {
+                      connect(origin, row);
+                    }
+                  }}
+                >
+                  连接
+                </Button>
+                {removable && bridge.deleteWebHistory && (
+                  <RemoveRecord
+                    name={origin}
+                    disabled={busy || removing}
+                    onClick={() => remove(origin, row)}
+                  />
+                )}
+              </div>
             }
           >
             {name && <code style={valueStyle}>{origin}</code>}
@@ -837,7 +912,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 placeholder="http://192.168.1.10:8746 或 https://域名/"
                 style={{ width: '100%', minWidth: 0 }}
                 value={address}
-                disabled={busy}
+                disabled={busy || removing}
                 onChange={(event) => {
                   setAddress(event.target.value);
                   setAuth(null);
@@ -845,7 +920,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 }}
               />
             </div>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" variant="primary" disabled={busy || removing}>
               连接
             </Button>
           </div>
@@ -858,11 +933,12 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         {authFor('')}
         <section aria-label="最近连接" style={detailSection}>
           <h2 style={detailHeading}>最近网页连接</h2>
-          {history.length ? (
-            history.map((origin) => hostRow(origin, null, `recent:${origin}`))
-          ) : (
-            <span style={detailStyle}>暂无最近连接</span>
-          )}
+          <AnimatedRows rowKeys={history} style={{ position: 'relative' }}>
+            {history.map((origin) =>
+              hostRow(origin, null, `recent:${origin}`, true),
+            )}
+          </AnimatedRows>
+          {!history.length && <span style={detailStyle}>暂无最近连接</span>}
         </section>
         <section aria-label="局域网主机" style={detailSection}>
           <SettingRow
@@ -888,6 +964,56 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             hostRow(host.origin, host.name, `scan:${host.origin}`),
           )}
         </section>
+      </div>
+    );
+  }
+
+  function ConnectMethods({ bridge }) {
+    const id = useId();
+    const [method, setMethod] = useState('web');
+    const [busy, setBusy] = useState(false);
+    const tabs = [
+      { value: 'web', label: '网页' },
+      { value: 'ssh', label: 'SSH' },
+      ...(bridge.listWsl ? [{ value: 'wsl', label: 'WSL' }] : []),
+    ].map((item) => ({
+      ...item,
+      id: id + '-' + item.value,
+      panelId: id + '-' + item.value + '-panel',
+      disabled: busy && item.value !== method,
+    }));
+    if (!bridge.connectSsh) return <ConnectHost bridge={bridge} />;
+    return (
+      <div style={panels}>
+        <div style={{ width: 'min(100%, 240px)' }}>
+          <SegmentedTabs
+            items={tabs}
+            value={method}
+            onChange={(value) => {
+              if (!busy) setMethod(value);
+            }}
+            label="连接方式"
+            size="sm"
+          />
+        </div>
+        {tabs.map(({ value, id, panelId }) => (
+          <div
+            key={value}
+            id={panelId}
+            role="tabpanel"
+            aria-labelledby={id}
+            hidden={method !== value}
+          >
+            {method === value &&
+              (value === 'web' ? (
+                <ConnectHost bridge={bridge} />
+              ) : value === 'ssh' ? (
+                <SshConnections bridge={bridge} onBusy={setBusy} busy={busy} />
+              ) : (
+                <WslConnections bridge={bridge} onBusy={setBusy} />
+              ))}
+          </div>
+        ))}
       </div>
     );
   }
@@ -1045,7 +1171,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               />
             )}
             {value === 'connect' && tab === value && (
-              <ConnectHost bridge={bridge} />
+              <ConnectMethods bridge={bridge} />
             )}
             {value === 'devices' && status && (
               <section aria-label="已配对设备" style={detailSection}>

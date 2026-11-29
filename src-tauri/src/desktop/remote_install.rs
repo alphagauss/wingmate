@@ -8,7 +8,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use tauri::{Url, Webview};
+use tauri::Webview;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
@@ -32,13 +32,29 @@ pub(super) enum Stage {
 
 pub(super) struct Progress<'a> {
     webview: &'a Webview,
-    page: Url,
+    document: String,
     id: Option<u32>,
 }
 
 impl<'a> Progress<'a> {
-    pub(super) fn new(webview: &'a Webview, page: Url, id: Option<u32>) -> Self {
-        Self { webview, page, id }
+    pub(super) fn new(
+        webview: &'a Webview,
+        id: Option<u32>,
+        workspace: bool,
+    ) -> Result<Self, String> {
+        let page = webview.url().map_err(|error| error.to_string())?;
+        let document = if workspace {
+            let origin = serde_json::json!(page.origin().ascii_serialization());
+            format!("location.origin === {origin} && window.__WINGMATE_BACKEND__")
+        } else {
+            let page = serde_json::json!(page.as_str());
+            format!("location.href === {page}")
+        };
+        Ok(Self {
+            webview,
+            document,
+            id,
+        })
     }
 
     pub(super) fn stage(&self, stage: Stage) {
@@ -47,10 +63,10 @@ impl<'a> Progress<'a> {
 
     fn publish(&self, stage: Stage, completed: u64, total: Option<u64>) {
         if let Some(id) = self.id {
-            let page = serde_json::json!(self.page.as_str());
+            let document = &self.document;
             let args = serde_json::json!([id, stage, completed, total]);
             let _ = self.webview.eval(format!(
-                "if (location.href === {page}) window.wingmateInstallProgress?.(...{args})"
+                "if (window === window.top && {document}) window.dispatchEvent(new CustomEvent('wingmate:transport-progress', {{ detail: {args} }}))"
             ));
         }
     }

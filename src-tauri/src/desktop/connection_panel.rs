@@ -100,6 +100,26 @@ pub(super) fn workspace_source(
     Ok(())
 }
 
+pub(super) fn records_changed(source: &Webview, desktop: &Desktop) {
+    if source.label() == desktop.window_label {
+        return;
+    }
+    let origin = desktop
+        .connection
+        .lock()
+        .unwrap()
+        .workspace()
+        .map(|workspace| serde_json::json!(workspace.origin));
+    if let (Some(origin), Some(main)) = (
+        origin,
+        source.app_handle().get_webview(&desktop.window_label),
+    ) {
+        let _ = main.eval(format!(
+            "if (window === window.top && location.origin === {origin} && window.__WINGMATE_BACKEND__) window.dispatchEvent(new Event('wingmate:connection-records'))"
+        ));
+    }
+}
+
 fn panel(app: &AppHandle) -> Option<Webview> {
     app.webviews()
         .into_values()

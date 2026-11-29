@@ -18,7 +18,7 @@ use std::{
 use tauri::{State, Webview};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Auth {
     Agent,
@@ -32,7 +32,7 @@ pub(super) struct Target {
     host: String,
     port: u16,
     username: String,
-    executable: Option<String>,
+    pub(super) executable: Option<String>,
     identity_file: Option<String>,
     auth: Auth,
 }
@@ -85,6 +85,12 @@ impl Target {
         self.host == other.host && self.port == other.port && self.username == other.username
     }
 
+    pub(super) fn same_auth(&self, other: &Self) -> bool {
+        self.same_account(other)
+            && self.auth == other.auth
+            && self.identity_file == other.identity_file
+    }
+
     pub(super) fn display_address(&self) -> String {
         format!("{}@{}", self.username, self.authority())
     }
@@ -104,11 +110,27 @@ pub(super) enum Reply {
     ConfirmHost {
         fingerprint: String,
     },
+    CredentialRequired {
+        message: String,
+    },
     Install {
         offer: remote_install::Offer,
         path: &'static str,
     },
     Connected,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConnectRequest {
+    target: Option<Target>,
+    profile_id: Option<String>,
+    secret: Option<String>,
+    #[serde(default)]
+    remember_secret: bool,
+    fingerprint: Option<String>,
+    approved: Option<remote_install::Offer>,
+    progress_id: Option<u32>,
 }
 
 struct VerifyHost {
@@ -366,16 +388,28 @@ async fn upload(
 pub(super) async fn connect_ssh(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-    mut target: Target,
-    secret: Option<String>,
-    fingerprint: Option<String>,
-    approved: Option<remote_install::Offer>,
-    progress_id: Option<u32>,
+    request: ConnectRequest,
+    instance: Option<String>,
 ) -> Result<Reply, String> {
-    let (attempt, job) = remote::Attempt::transport(&webview, &desktop, progress_id)?;
-    target.validate().map_err(|error| error.to_string())?;
-    let progress = remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
+    let ConnectRequest {
+        target,
+        profile_id,
+        secret,
+        remember_secret,
+        fingerprint,
+        approved,
+        progress_id,
+    } = request;
+    let (attempt, job) =
+        remote::Attempt::transport(&webview, &desktop, progress_id, instance.as_deref())?;
+    let progress = remote_install::Progress::new(&webview, progress_id, instance.is_some())?;
     progress.stage(remote_install::Stage::Check);
+    let (mut target, credential) = if let Some(id) = &profile_id {
+        remote_profiles::ssh_target(&desktop, id.clone()).await?
+    } else {
+        (target.ok_or("请填写 SSH 主机")?, None)
+    };
+    target.validate().map_err(|error| error.to_string())?;
     let endpoint = target.authority();
     let unknown = Arc::new(Mutex::new(None));
     let config = client::Config {
@@ -412,17 +446,40 @@ pub(super) async fn connect_ssh(
         }
     };
     progress.stage(remote_install::Stage::Login);
-    remote::cancellable(
+    let stored = if let Some(id) = credential.filter(|_| secret.is_none()) {
+        match remote_profiles::ssh_credential(&desktop, id).await {
+            Ok(Some(value)) => Some(value),
+            Ok(None) | Err(_) => {
+                return Ok(Reply::CredentialRequired {
+                    message: "无法读取已保存的 SSH 凭据，请重新输入。".into(),
+                })
+            }
+        }
+    } else {
+        None
+    };
+    let provided = secret
+        .as_deref()
+        .or(stored.as_deref())
+        .filter(|value| !value.is_empty());
+    let authenticated = remote::cancellable(
         &job.token,
         tokio::time::timeout(
             Duration::from_secs(20),
-            authenticate(&mut session, &target, secret.as_deref()),
+            authenticate(&mut session, &target, provided),
         ),
     )
     .await?
-    .map_err(|_| "SSH 登录超时".to_owned())?
-    .map_err(|error| format!("{error:#}"))?;
-    drop(secret);
+    .map_err(|_| "SSH 登录超时".to_owned())?;
+    if let Err(error) = authenticated {
+        if stored.is_some() {
+            return Ok(Reply::CredentialRequired {
+                message: format!("已保存的 SSH 凭据无法登录，请重新输入。{error:#}"),
+            });
+        }
+        return Err(format!("{error:#}"));
+    }
+    drop(stored);
     attempt.verify()?;
     if let Some(offer) = &approved {
         async {
@@ -437,15 +494,15 @@ pub(super) async fn connect_ssh(
         }
         .await
         .map_err(|error| format!("{error:#}"))?;
-        target.executable = None;
     }
     attempt.verify()?;
     progress.stage(remote_install::Stage::Prepare);
     let pairing = remote::cancellable(
         &job.token,
-        remote::bootstrap(target.executable.as_deref(), |command, timeout| {
-            exec(&session, command, timeout)
-        }),
+        remote::bootstrap(
+            target.executable.as_deref().filter(|_| approved.is_none()),
+            |command, timeout| exec(&session, command, timeout),
+        ),
     )
     .await?;
     let pairing = match pairing {
@@ -478,8 +535,19 @@ pub(super) async fn connect_ssh(
         }
     };
     progress.stage(remote_install::Stage::Connect);
-    remote::open_tunnel(attempt, pairing, target.display_address(), "ssh", dial).await?;
-    remote_profiles::remember_ssh(&desktop, target).await;
+    let address = target.display_address();
+    let (relay, url) = remote::prepare_tunnel(&attempt, pairing, dial).await?;
+    attempt.verify()?;
+    remote_profiles::remember_ssh(
+        &desktop,
+        target,
+        profile_id,
+        secret,
+        remember_secret,
+        approved.is_some(),
+    )
+    .await?;
+    remote::open_workbench(attempt, url, address, "ssh".into(), Some(relay))?;
     Ok(Reply::Connected)
 }
 

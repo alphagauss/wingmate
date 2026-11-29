@@ -16,12 +16,12 @@ commands.allow = ["return_local"]
 [[permission]]
 identifier = "allow-remote-workbench"
 description = "Allows the connection popover to connect to a remote workbench and close itself."
-commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "close_connections", "open_tunnel_settings", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
+commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "delete_web_history", "close_connections", "open_tunnel_settings", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
 
 [[permission]]
 identifier = "allow-workspace-connections"
 description = "Allows the verified local workbench to operate its connection settings."
-commands.allow = ["connect_remote", "scan_lan", "cancel_lan_scan", "connection_history"]
+commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "delete_web_history", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
 
 [[permission]]
 identifier = "allow-local-share"

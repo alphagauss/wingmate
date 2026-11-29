@@ -30,7 +30,11 @@ pub(super) struct LanScan {
     cancel: tokio::sync::oneshot::Sender<()>,
 }
 
-fn authorized(webview: &Webview, desktop: &Desktop, instance: Option<&str>) -> Result<(), String> {
+pub(super) fn authorized(
+    webview: &Webview,
+    desktop: &Desktop,
+    instance: Option<&str>,
+) -> Result<(), String> {
     match instance {
         Some(instance) => connection_panel::workspace_source(webview, desktop, instance),
         None => connection_panel::local_panel(webview, desktop).map(drop),
@@ -78,6 +82,25 @@ pub(super) async fn connection_history(
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| format!("无法读取最近连接：{error:#}"))
+}
+
+#[tauri::command]
+pub(super) async fn delete_web_history(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    origin: String,
+    instance: Option<String>,
+) -> Result<Vec<String>, String> {
+    authorized(&webview, &desktop, instance.as_deref())?;
+    let home = desktop.home.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        change_history(&home, |history| history.retain(|item| item != &origin))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+    .map_err(|error| format!("无法删除网页连接记录：{error:#}"))?;
+    connection_panel::records_changed(&webview, &desktop);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -305,8 +328,9 @@ pub(super) fn cancel_transport_connection(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     id: u32,
+    instance: Option<String>,
 ) -> Result<(), String> {
-    connection_panel::local_panel(&webview, &desktop)?;
+    authorized(&webview, &desktop, instance.as_deref())?;
     cancel_transport(&desktop, webview.label(), Some(id));
     Ok(())
 }
@@ -346,12 +370,13 @@ impl<'a> Attempt<'a> {
         webview: &'a Webview,
         desktop: &'a Desktop,
         id: Option<u32>,
+        instance: Option<&'a str>,
     ) -> Result<(Self, TransportJob<'a>), String> {
         let mut active = desktop.transport_attempt.lock().unwrap();
         if active.is_some() {
             return Err("上一次连接正在收尾，请稍后重试".into());
         }
-        let mut attempt = Self::start(webview, desktop, None)?;
+        let mut attempt = Self::start(webview, desktop, instance)?;
         let token = CancellationToken::new();
         *active = Some(TransportCancellation {
             panel: webview.label().to_owned(),
@@ -473,13 +498,11 @@ where
     Ok(pairing)
 }
 
-pub(super) async fn open_tunnel<F, S>(
-    attempt: Attempt<'_>,
+pub(super) async fn prepare_tunnel<F, S>(
+    attempt: &Attempt<'_>,
     pairing: Url,
-    address: String,
-    transport: &str,
     dial: F,
-) -> Result<(), String>
+) -> Result<(Relay, Url), String>
 where
     F: Fn() -> S + Send + Sync + 'static,
     S: Future<Output = Result<BoxStream>> + Send,
@@ -501,7 +524,7 @@ where
     {
         return Err("转发已建立，Wingmate 网关未响应".into());
     }
-    open_workbench(attempt, url, address, transport.to_owned(), Some(relay))
+    Ok((relay, url))
 }
 
 async fn with_cookie_store<T: Send + 'static>(
@@ -673,7 +696,7 @@ pub(super) async fn connect_remote(
     })
 }
 
-fn open_workbench(
+pub(super) fn open_workbench(
     attempt: Attempt<'_>,
     url: Url,
     address: String,

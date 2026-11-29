@@ -1,6 +1,7 @@
-use super::{connection_panel, remote_ssh::Target, Desktop};
-use anyhow::{ensure, Result};
+use super::{connection_panel, remote, remote_ssh::Target, Desktop};
+use anyhow::{ensure, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path, sync::Arc};
 use tauri::{State, Webview};
 use uuid::Uuid;
@@ -47,6 +48,39 @@ struct SshProfile {
     id: String,
     label: String,
     target: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    credential: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SshSummary {
+    id: String,
+    label: String,
+    target: Target,
+    has_credential: bool,
+}
+
+fn ssh_profiles(home: &Path) -> Result<Vec<SshProfile>> {
+    read(&home.join(SSH))
+}
+
+fn credential_entry(home: &Path, id: Uuid) -> Result<keyring::Entry> {
+    let account = format!("{:x}", Sha256::digest(format!("{}\n{id}", home.display())));
+    Ok(keyring::Entry::new("Wingmate SSH", &account)?)
+}
+
+fn remove_credential(home: &Path, id: Uuid) -> Result<()> {
+    match credential_entry(home, id)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(error).context("无法删除系统凭据库中的 SSH 凭据"),
+    }
+}
+
+fn clean_credential(home: &Path, id: Uuid) {
+    if let Err(error) = remove_credential(home, id) {
+        eprintln!("{error:#}");
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,17 +91,50 @@ pub(super) struct WslProfile {
 
 #[derive(Serialize)]
 pub(super) struct Profiles {
-    ssh: Vec<SshProfile>,
+    ssh: Vec<SshSummary>,
     wsl: Option<WslProfile>,
 }
 
 impl Profiles {
     fn read(home: &Path) -> Result<Self> {
         Ok(Self {
-            ssh: read(&home.join(SSH))?,
+            ssh: ssh_profiles(home)?
+                .into_iter()
+                .map(|profile| SshSummary {
+                    id: profile.id,
+                    label: profile.label,
+                    target: profile.target,
+                    has_credential: profile.credential.is_some(),
+                })
+                .collect(),
             wsl: read(&home.join(WSL))?,
         })
     }
+}
+
+pub(super) async fn ssh_target(
+    desktop: &Desktop,
+    id: String,
+) -> Result<(Target, Option<Uuid>), String> {
+    let home = desktop.home.clone();
+    blocking(move || {
+        let profile = ssh_profiles(&home)?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .context("此 SSH 主机已删除，请重新选择")?;
+        Ok((profile.target, profile.credential))
+    })
+    .await
+}
+
+pub(super) async fn ssh_credential(desktop: &Desktop, id: Uuid) -> Result<Option<String>, String> {
+    let home = desktop.home.clone();
+    blocking(move || match credential_entry(&home, id)?.get_password() {
+        Ok(secret) => Ok(Some(secret)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(error).context("无法读取系统凭据库中的 SSH 凭据"),
+    })
+    .await
 }
 
 async fn blocking<T: Send + 'static>(
@@ -83,8 +150,9 @@ async fn blocking<T: Send + 'static>(
 pub(super) async fn transport_profiles(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
+    instance: Option<String>,
 ) -> Result<Profiles, String> {
-    connection_panel::local_panel(&webview, &desktop)?;
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     blocking(move || Profiles::read(&home)).await
 }
@@ -96,11 +164,12 @@ pub(super) async fn save_ssh_profile(
     id: String,
     label: String,
     mut target: Target,
+    instance: Option<String>,
 ) -> Result<Profiles, String> {
-    connection_panel::local_panel(&webview, &desktop)?;
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
     target.validate().map_err(|error| error.to_string())?;
     let home = desktop.home.clone();
-    blocking(move || {
+    let updated = blocking(move || {
         let label = label.trim().to_owned();
         ensure!(
             label.chars().count() <= 60 && !label.chars().any(char::is_control),
@@ -117,13 +186,20 @@ pub(super) async fn save_ssh_profile(
                 .iter_mut()
                 .find(|record| record.id == id)
                 .ok_or_else(|| anyhow::anyhow!("此记录已删除，请重新选择"))?;
+            if !record.target.same_auth(&target) {
+                if let Some(id) = record.credential.take() {
+                    remove_credential(&home, id)?;
+                }
+            }
             record.label = label;
             record.target = target;
             Ok(())
         })?;
         Profiles::read(&home)
     })
-    .await
+    .await?;
+    connection_panel::records_changed(&webview, &desktop);
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -131,44 +207,129 @@ pub(super) async fn delete_ssh_profile(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     id: String,
+    instance: Option<String>,
 ) -> Result<Profiles, String> {
-    connection_panel::local_panel(&webview, &desktop)?;
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
-    blocking(move || {
+    let updated = blocking(move || {
         update(&home, SSH, |records: &mut Vec<SshProfile>| {
-            records.retain(|record| record.id != id);
+            if let Some(index) = records.iter().position(|record| record.id == id) {
+                if let Some(credential) = records[index].credential {
+                    remove_credential(&home, credential)?;
+                }
+                records.remove(index);
+            }
             Ok(())
         })?;
         Profiles::read(&home)
     })
-    .await
+    .await?;
+    connection_panel::records_changed(&webview, &desktop);
+    Ok(updated)
 }
 
-fn record_ssh(home: &Path, target: Target) -> Result<Vec<SshProfile>> {
-    update(home, SSH, |records: &mut Vec<SshProfile>| {
-        let record = records
+fn record_ssh(
+    home: &Path,
+    target: Target,
+    profile_id: Option<&str>,
+    secret: Option<&str>,
+    remember_secret: bool,
+    installed: bool,
+) -> Result<Vec<SshProfile>> {
+    let mut created = None;
+    let mut obsolete = Vec::new();
+    let requested_executable = if installed {
+        target.executable.clone()
+    } else {
+        None
+    };
+    let result = update(home, SSH, |records: &mut Vec<SshProfile>| {
+        let mut record = if let Some(id) = profile_id {
+            let index = records
+                .iter()
+                .position(|record| record.id == id)
+                .context("此 SSH 主机已删除，请重新选择")?;
+            ensure!(
+                records[index].target.same_auth(&target),
+                "SSH 主机的认证信息已更改，请重新选择"
+            );
+            records.remove(index)
+        } else if let Some(index) = records
             .iter()
             .position(|record| record.target.same_account(&target))
-            .map(|index| records.remove(index));
-        let record = match record {
-            Some(record) => SshProfile { target, ..record },
-            None => SshProfile {
+        {
+            let mut record = records.remove(index);
+            if !record.target.same_auth(&target) {
+                obsolete.extend(record.credential.take());
+            }
+            record.target = target;
+            record
+        } else {
+            SshProfile {
                 id: Uuid::new_v4().to_string(),
                 label: String::new(),
                 target,
-            },
+                credential: None,
+            }
         };
+        if installed && record.target.executable == requested_executable {
+            record.target.executable = None;
+        }
+        if let Some(secret) = secret {
+            let credential = if remember_secret && !secret.is_empty() {
+                let id = Uuid::new_v4();
+                credential_entry(home, id)?
+                    .set_password(secret)
+                    .context("无法保存 SSH 凭据，可取消勾选保存后重试")?;
+                created = Some(id);
+                Some(id)
+            } else {
+                None
+            };
+            obsolete.extend(record.credential);
+            record.credential = credential;
+        }
         records.insert(0, record);
-        records.truncate(MAX_SSH);
+        if records.len() > MAX_SSH {
+            obsolete.extend(
+                records
+                    .drain(MAX_SSH..)
+                    .filter_map(|record| record.credential),
+            );
+        }
         Ok(())
-    })
+    });
+    if result.is_ok() {
+        for id in obsolete {
+            clean_credential(home, id);
+        }
+    } else if let Some(id) = created {
+        clean_credential(home, id);
+    }
+    result
 }
 
-pub(super) async fn remember_ssh(desktop: &Desktop, target: Target) {
+pub(super) async fn remember_ssh(
+    desktop: &Desktop,
+    target: Target,
+    profile_id: Option<String>,
+    secret: Option<String>,
+    remember_secret: bool,
+    installed: bool,
+) -> Result<(), String> {
     let home = desktop.home.clone();
-    if let Err(error) = blocking(move || record_ssh(&home, target).map(drop)).await {
-        eprintln!("{error}");
-    }
+    blocking(move || {
+        record_ssh(
+            &home,
+            target,
+            profile_id.as_deref(),
+            secret.as_deref(),
+            remember_secret,
+            installed,
+        )
+        .map(drop)
+    })
+    .await
 }
 
 pub(super) async fn remember_wsl(desktop: &Desktop, profile: WslProfile) {
@@ -200,10 +361,11 @@ mod tests {
             target.validate()?;
             Ok(target)
         };
-        let first = record_ssh(home.path(), target("[0:0:0:0:0:0:0:1]", "me", 22)?)?;
-        record_ssh(home.path(), target("::1", "other", 22)?)?;
-        record_ssh(home.path(), target("::1", "me", 2222)?)?;
-        let records = record_ssh(home.path(), target("::1", "me", 22)?)?;
+        let record = |target| record_ssh(home.path(), target, None, None, false, false);
+        let first = record(target("[0:0:0:0:0:0:0:1]", "me", 22)?)?;
+        record(target("::1", "other", 22)?)?;
+        record(target("::1", "me", 2222)?)?;
+        let records = record(target("::1", "me", 22)?)?;
         assert_eq!(records.len(), 3);
         assert_eq!(records[0].id, first[0].id);
         assert_eq!(records[0].target.display_address(), "me@[::1]:22");

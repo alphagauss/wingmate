@@ -1,12 +1,12 @@
 // Keep the native select as the form value while rendering the same control in each WebView.
-export function mountPicker(select) {
+export function mountPicker(select, remove) {
   const root = document.createElement('div');
   root.className = 'connection-picker';
   const trigger = document.createElement('button');
   trigger.type = 'button';
   trigger.className = 'picker-trigger';
   trigger.id = select.id + '-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
+  if (!remove) trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
   const value = document.createElement('span');
   value.id = select.id + '-value';
@@ -14,7 +14,7 @@ export function mountPicker(select) {
   const list = document.createElement('div');
   list.id = select.id + '-list';
   list.className = 'picker-list';
-  list.setAttribute('role', 'listbox');
+  list.setAttribute('role', remove ? 'group' : 'listbox');
   list.hidden = true;
   trigger.setAttribute('aria-controls', list.id);
   const [label] = select.labels;
@@ -27,6 +27,9 @@ export function mountPicker(select) {
   select.after(root);
   root.append(select, trigger, list);
   let rows = [];
+  let removing = false;
+  let rendering = false;
+  const selectionState = remove ? 'aria-pressed' : 'aria-selected';
 
   function dismiss(restoreFocus = false) {
     if (list.hidden) return;
@@ -47,21 +50,26 @@ export function mountPicker(select) {
       ![...select.options].some((item) => item.value && !item.disabled);
     if (trigger.disabled) dismiss();
     if (select.validity.valid) trigger.removeAttribute('aria-invalid');
-    for (const row of rows) {
-      const chosen = row.dataset.value === select.value;
-      row.hidden = !row.dataset.value && !select.value;
-      row.setAttribute('aria-selected', String(chosen));
+    for (const { option, element } of rows) {
+      const chosen = option.dataset.value === select.value;
+      element.hidden = !option.dataset.value && !select.value;
+      option.setAttribute(selectionState, String(chosen));
     }
   }
 
   function render() {
+    const focused = rows.findIndex(({ element }) =>
+      element.contains(document.activeElement),
+    );
+    const focusedValue = rows[focused]?.option.dataset.value;
     rows = [...select.options]
       .filter((option) => !option.hidden)
       .map((option) => {
         const row = document.createElement('button');
         row.type = 'button';
         row.tabIndex = -1;
-        row.setAttribute('role', 'option');
+        row.className = 'picker-option';
+        if (!remove) row.setAttribute('role', 'option');
         row.dataset.value = option.value;
         row.disabled = option.disabled;
         const label = document.createElement('span');
@@ -74,29 +82,72 @@ export function mountPicker(select) {
           label.append(detail);
         }
         row.append(label);
-        return row;
+        if (!remove) return { option: row, element: row };
+        const element = document.createElement('div');
+        element.className = 'picker-row';
+        element.append(row);
+        if (option.value) {
+          const button = document.createElement('button');
+          button.className = 'picker-remove';
+          button.type = 'button';
+          button.tabIndex = -1;
+          button.title = '删除 ' + (option.dataset.summary ?? option.label);
+          button.setAttribute('aria-label', button.title);
+          button.innerHTML =
+            '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>';
+          button.addEventListener('click', async () => {
+            if (removing || select.disabled) return;
+            removing = true;
+            list.setAttribute('aria-busy', 'true');
+            try {
+              await remove(option.value);
+            } finally {
+              removing = false;
+              list.removeAttribute('aria-busy');
+            }
+          });
+          element.append(button);
+        }
+        return { option: row, element };
       });
-    list.replaceChildren(...rows);
+    rendering = true;
+    list.replaceChildren(...rows.map(({ element }) => element));
+    rendering = false;
     sync();
+    if (focused >= 0 && !list.hidden) {
+      const available = availableRows();
+      focusRow(
+        available.find((row) => row.option.dataset.value === focusedValue) ??
+          available.find((row) => rows.indexOf(row) >= focused) ??
+          available.at(-1),
+      );
+    }
+  }
+
+  function availableRows() {
+    return rows.filter(
+      ({ option, element }) => !option.disabled && !element.hidden,
+    );
   }
 
   function focusRow(row) {
-    row?.focus({ preventScroll: true });
-    row?.scrollIntoView({ block: 'nearest' });
+    row?.option.focus({ preventScroll: true });
+    row?.element.scrollIntoView({ block: 'nearest' });
   }
 
   function show(edge) {
     if (trigger.disabled) return;
     list.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
-    const available = rows.filter((row) => !row.disabled && !row.hidden);
+    const available = availableRows();
     focusRow(
       edge === 'last'
         ? available.at(-1)
         : edge === 'first'
           ? available[0]
-          : (available.find((row) => row.dataset.value === select.value) ??
-            available[0]),
+          : (available.find(
+              (row) => row.option.dataset.value === select.value,
+            ) ?? available[0]),
     );
   }
 
@@ -105,8 +156,8 @@ export function mountPicker(select) {
     else dismiss();
   });
   list.addEventListener('click', (event) => {
-    const row = event.target.closest('[role="option"]');
-    if (!row || row.disabled || select.disabled) return;
+    const row = event.target.closest('.picker-option');
+    if (!row || row.disabled || select.disabled || removing) return;
     dismiss(true);
     if (select.value === row.dataset.value) return;
     select.value = row.dataset.value;
@@ -122,6 +173,26 @@ export function mountPicker(select) {
       return;
     }
     if (key === 'Tab') {
+      if (remove && !list.hidden) {
+        const row = rows.find(({ element }) =>
+          element.contains(document.activeElement),
+        );
+        const button = row?.element.querySelector('.picker-remove');
+        if (
+          button &&
+          !event.shiftKey &&
+          document.activeElement === row.option
+        ) {
+          event.preventDefault();
+          button.focus();
+          return;
+        }
+        if (button && event.shiftKey && document.activeElement === button) {
+          event.preventDefault();
+          focusRow(row);
+          return;
+        }
+      }
       dismiss(true);
       return;
     }
@@ -131,8 +202,10 @@ export function mountPicker(select) {
       show(key === 'Home' ? 'first' : key === 'End' ? 'last' : undefined);
       return;
     }
-    const available = rows.filter((row) => !row.disabled && !row.hidden);
-    const current = available.indexOf(document.activeElement);
+    const available = availableRows();
+    const current = available.findIndex(({ element }) =>
+      element.contains(document.activeElement),
+    );
     const last = available.length - 1;
     const next =
       key === 'Home'
@@ -149,7 +222,7 @@ export function mountPicker(select) {
     focusRow(available[next]);
   });
   root.addEventListener('focusout', (event) => {
-    if (!root.contains(event.relatedTarget)) dismiss();
+    if (!rendering && !root.contains(event.relatedTarget)) dismiss();
   });
   document.addEventListener('pointerdown', (event) => {
     if (!root.contains(event.target)) dismiss();

@@ -626,6 +626,7 @@ pub fn run(home: PathBuf) -> Result<()> {
             remote::scan_lan,
             remote::cancel_lan_scan,
             remote::connection_history,
+            remote::delete_web_history,
             remote::cancel_transport_connection,
             remote_profiles::transport_profiles,
             remote_profiles::save_ssh_profile,

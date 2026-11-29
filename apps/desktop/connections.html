@@ -367,6 +367,7 @@
   #share-result,
   #tunnel-result,
   #message,
+  #ssh-record-error,
   .settings-hint {
     margin-top: 10px;
   }
@@ -374,11 +375,13 @@
     margin-bottom: 9px;
     overflow-wrap: anywhere;
   }
-  #message {
+  #message,
+  #ssh-record-error {
     color: var(--error);
     overflow-wrap: anywhere;
   }
-  #message:empty {
+  #message:empty,
+  #ssh-record-error:empty {
     display: none;
   }
   .connection-picker {
@@ -459,10 +462,10 @@
   .picker-list button:focus-visible {
     outline-offset: -2px;
   }
-  .picker-list button[aria-selected="true"] {
+  .picker-list button:is([aria-selected="true"], [aria-pressed="true"]) {
     background: var(--selected);
   }
-  .picker-list button[aria-selected="true"]::after {
+  .picker-list button:is([aria-selected="true"], [aria-pressed="true"])::after {
     content: "✓";
     color: var(--accent);
   }
@@ -470,6 +473,21 @@
     display: block;
     color: var(--muted);
     font-size: 12px;
+  }
+  .picker-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px;
+    align-items: center;
+  }
+  .picker-list .picker-remove {
+    width: 32px;
+    justify-content: center;
+    padding: 0;
+    color: var(--muted);
+  }
+  .picker-list .picker-remove:is(:hover, :focus-visible) {
+    color: light-dark(#b42318, #ffa19a);
   }
   .pairing-card {
     display: grid;
@@ -664,8 +682,23 @@
   .transport-form label {
     margin-bottom: 4px;
   }
-  .transport-form input {
+  .transport-form input:not([type="checkbox"]) {
     min-height: 34px;
+  }
+  .transport-form .remember-ssh {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    margin: 7px 0 0;
+    color: var(--muted);
+  }
+  .remember-ssh input {
+    width: auto;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  #ssh-use-credential {
+    justify-content: space-between;
   }
   .transport-fields > .field-row {
     display: grid;
@@ -742,10 +775,6 @@
     background: transparent;
     color: var(--muted);
     padding-inline: 6px;
-  }
-  .transport-action-link[data-danger] {
-    margin-right: auto;
-    color: var(--error);
   }
   .transport-section > :first-child {
     margin-top: 0;
@@ -1015,6 +1044,19 @@
                 maxlength="4096"
               >
             </div>
+            <label class="remember-ssh">
+              <input id="ssh-remember-secret" type="checkbox" checked>
+              <span id="ssh-remember-label">保存密码</span>
+            </label>
+          </div>
+          <div id="ssh-use-credential" class="row" hidden>
+            <span id="ssh-credential-label" class="muted">已保存密码</span>
+            <button
+              id="ssh-reenter-secret"
+              class="transport-action-link"
+              type="button"
+              >重新输入</button
+            >
           </div>
           <div id="ssh-path-field">
             <label for="ssh-wingmate">目标上的 Wingmate 路径（可选）</label>
@@ -1027,14 +1069,6 @@
           </div>
           <div id="ssh-feedback" class="transport-feedback" hidden></div>
           <div class="row transport-actions">
-            <button
-              id="ssh-delete"
-              class="transport-action-link"
-              data-danger
-              type="button"
-              hidden
-              >删除记录</button
-            >
             <button id="ssh-back" class="transport-action-link" type="button"
               >返回</button
             >
@@ -1042,6 +1076,7 @@
             <button type="submit" class="primary">连接 SSH</button>
           </div>
         </form>
+        <p id="ssh-record-error" class="muted" role="alert"></p>
       </section>
       <section
         id="wsl-connection"

@@ -8,7 +8,7 @@ const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
 const form = document.querySelector('form');
 const link = document.getElementById('link');
 const hostPicker = document.getElementById('host-picker');
-const webHosts = mountPicker(hostPicker);
+const webHosts = mountPicker(hostPicker, removeWebHost);
 const message = document.getElementById('message');
 const localWebStatus = document.getElementById('local-web-status');
 const localPair = document.getElementById('local-pair');
@@ -110,28 +110,50 @@ const recent = invoke('connection_history', { legacy: legacyHosts() })
   })
   .catch(legacyHosts);
 
-recent.then((saved) => {
-  if (!saved.length) return;
+let selected = '';
+function renderWebHosts(saved) {
   hostPicker.replaceChildren(
     new Option('取消选择', ''),
     ...saved.map((address) => new Option(address, address)),
   );
-  document.getElementById('saved').hidden = false;
-  let selected = '';
-  hostPicker.addEventListener('change', () => {
-    const address = hostPicker.value;
-    if ((address || link.value === selected) && link.value !== address) {
-      link.value = address;
-      link.dispatchEvent(new Event('input'));
-    }
-    selected = address;
-  });
-  link.addEventListener('input', () => {
-    if (!hostPicker.value || hostPicker.value === link.value) return;
-    selected = hostPicker.value = '';
-    webHosts.sync();
-  });
+  hostPicker.value = selected;
+  document.getElementById('saved').hidden = !saved.length;
+}
+
+recent.then(renderWebHosts);
+hostPicker.addEventListener('change', () => {
+  const address = hostPicker.value;
+  if ((address || link.value === selected) && link.value !== address) {
+    link.value = address;
+    link.dispatchEvent(new Event('input'));
+  }
+  selected = address;
 });
+link.addEventListener('input', () => {
+  if (!hostPicker.value || hostPicker.value === link.value) return;
+  selected = hostPicker.value = '';
+  webHosts.sync();
+});
+
+async function removeWebHost(origin) {
+  if (connectionBusy) return;
+  connectionBusy = true;
+  report('');
+  try {
+    const hosts = await invoke('delete_web_history', { origin });
+    if (selected === origin) {
+      selected = '';
+      if (link.value === origin) link.value = '';
+      if (!selectedHost) clearLogin();
+    }
+    renderWebHosts(hosts);
+    if (!hosts.length) link.focus();
+  } catch (error) {
+    report(error);
+  } finally {
+    connectionBusy = false;
+  }
+}
 if (address) {
   const current = document.getElementById('current');
   current.textContent = '当前主机 · ' + address;

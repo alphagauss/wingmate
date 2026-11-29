@@ -1,5 +1,5 @@
 //! 枚举 WSL 发行版并在所选实例中接入 Wingmate 的回环网关。
-use super::{connection_panel, remote, remote_install, remote_relay::BoxStream, Desktop};
+use super::{remote, remote_install, remote_relay::BoxStream, Desktop};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -50,8 +50,9 @@ fn decode(output: &[u8]) -> String {
 pub(super) async fn list_wsl(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
+    instance: Option<String>,
 ) -> Result<Vec<String>, String> {
-    connection_panel::local_panel(&webview, &desktop)?;
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
     if !cfg!(windows) {
         return Ok(Vec::new());
     }
@@ -318,9 +319,11 @@ pub(super) async fn connect_wsl(
     mut executable: Option<String>,
     approved: Option<remote_install::Offer>,
     progress_id: Option<u32>,
+    instance: Option<String>,
 ) -> Result<Reply, String> {
-    let (attempt, job) = remote::Attempt::transport(&webview, &desktop, progress_id)?;
-    let progress = remote_install::Progress::new(&webview, desktop.page.connections(), progress_id);
+    let (attempt, job) =
+        remote::Attempt::transport(&webview, &desktop, progress_id, instance.as_deref())?;
+    let progress = remote_install::Progress::new(&webview, progress_id, instance.is_some())?;
     progress.stage(remote_install::Stage::Check);
     async {
         ensure!(cfg!(windows), "WSL 连接需要 Windows");
@@ -389,12 +392,13 @@ pub(super) async fn connect_wsl(
         executable,
     };
     let address = distro.clone();
-    remote::open_tunnel(attempt, gateway, address, "wsl", move || {
+    let (relay, url) = remote::prepare_tunnel(&attempt, gateway, move || {
         let distro = distro.clone();
         let process = process.clone();
         async move { process.dial(&distro).await }
     })
     .await?;
+    remote::open_workbench(attempt, url, address, "wsl".into(), Some(relay))?;
     super::remote_profiles::remember_wsl(&desktop, profile).await;
     Ok(Reply::Connected)
 }
