@@ -536,9 +536,12 @@ pub(super) async fn connect_ssh(
     };
     progress.stage(remote_install::Stage::Connect);
     let address = target.display_address();
-    let (relay, url) = remote::prepare_tunnel(&attempt, pairing, dial).await?;
+    let (relay, url, identity) = remote::prepare_tunnel(&attempt, pairing, dial).await?;
     attempt.verify()?;
-    remote_profiles::remember_ssh(
+    if let Some(id) = &profile_id {
+        remote::check_saved_transport(&desktop.home, id, &identity)?;
+    }
+    let profile_id = remote_profiles::remember_ssh(
         &desktop,
         target,
         profile_id,
@@ -547,7 +550,16 @@ pub(super) async fn connect_ssh(
         approved.is_some(),
     )
     .await?;
-    remote::open_workbench(attempt, url, address, "ssh".into(), Some(relay))?;
+    remote::open_workbench(attempt, url, address.clone(), "ssh".into(), Some(relay))?;
+    remote::remember_host(
+        &desktop,
+        identity,
+        remote::HostRoute::Ssh {
+            profile_id,
+            address,
+        },
+    )
+    .await?;
     Ok(Reply::Connected)
 }
 

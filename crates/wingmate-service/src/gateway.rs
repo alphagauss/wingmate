@@ -53,7 +53,7 @@ pub enum Command {
         instance: String,
     },
     Revoke {
-        id: Uuid,
+        device_id: Uuid,
     },
     TunnelConfigure {
         hostname: String,
@@ -87,7 +87,10 @@ enum WebShareCommand {
         command: QuickTunnelCommand,
     },
     Revoke {
-        id: Uuid,
+        device_id: Uuid,
+    },
+    LinkDevice {
+        code: Option<Uuid>,
     },
 }
 
@@ -101,6 +104,8 @@ pub enum QuickTunnelCommand {
 
 #[derive(Serialize, Deserialize)]
 pub struct ShareStatus {
+    pub host_id: Uuid,
+    pub host_name: String,
     pub address: Option<SocketAddrV4>,
     pub local_address: Option<SocketAddrV4>,
     pub web_error: Option<String>,
@@ -157,7 +162,7 @@ impl ShareStatus {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
     Local,
@@ -174,22 +179,56 @@ impl Access {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Device {
-    pub id: Uuid,
+    pub device_id: Uuid,
     pub paired_at: u64,
     pub expires_at: u64,
+    pub access: Vec<Access>,
+    pub kind: DeviceKind,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceKind {
+    #[default]
+    Browser,
+    Desktop,
+    Android,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Grant {
+    #[serde(alias = "id")]
+    device_id: Uuid,
+    paired_at: u64,
+    expires_at: u64,
     #[serde(default)]
-    pub access: Access,
+    access: Access,
+    #[serde(default)]
+    kind: DeviceKind,
+}
+
+#[derive(Clone, Copy)]
+struct Binding {
+    proof: Uuid,
+    kind: DeviceKind,
+}
+
+impl Binding {
+    fn id(self, host_id: Uuid) -> Uuid {
+        host::paired_device_id(host_id, self.proof)
+    }
 }
 
 #[derive(Clone)]
 struct Session {
-    device: Device,
+    key: String,
+    grant: Grant,
     revoked: CancellationToken,
 }
 
 impl Session {
     fn active(&self) -> bool {
-        self.device.expires_at > now() && !self.revoked.is_cancelled()
+        self.grant.expires_at > now() && !self.revoked.is_cancelled()
     }
 
     async fn ended(&self) {
@@ -198,7 +237,7 @@ impl Session {
         }
         tokio::select! {
             _ = self.revoked.cancelled() => {},
-            _ = tokio::time::sleep(Duration::from_secs(self.device.expires_at.saturating_sub(now()))) => {},
+            _ = tokio::time::sleep(Duration::from_secs(self.grant.expires_at.saturating_sub(now()))) => {},
         }
     }
 }
@@ -221,6 +260,17 @@ fn session_key(token: Uuid, public_origin: Option<&str>) -> String {
     }
 }
 
+fn request_cookie(headers: &header::HeaderMap, name: &str) -> Option<Uuid> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| Uuid::parse_str(value).ok())
+}
+
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
@@ -237,6 +287,13 @@ struct Auth {
     named_invite: Option<NamedInvite>,
     password: Option<password::Password>,
     attempts: HashMap<IpAddr, (Instant, u8)>,
+    device_links: HashMap<Uuid, DeviceLink>,
+}
+
+struct DeviceLink {
+    binding: Binding,
+    source: String,
+    deadline: Instant,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -250,10 +307,10 @@ struct NamedInvite {
 #[serde(untagged)]
 enum SavedAuth {
     Current {
-        devices: HashMap<String, Device>,
+        devices: HashMap<String, Grant>,
         named_invite: Option<NamedInvite>,
     },
-    Devices(HashMap<String, Device>),
+    Devices(HashMap<String, Grant>),
 }
 
 struct DesktopTicket {
@@ -262,18 +319,6 @@ struct DesktopTicket {
 }
 
 impl Auth {
-    fn revoke(&mut self, home: &Path, id: Uuid) -> Result<()> {
-        self.save(home, Some(id), None)?;
-        self.sessions.retain(|_, session| {
-            if session.device.id != id {
-                return true;
-            }
-            session.revoked.cancel();
-            false
-        });
-        Ok(())
-    }
-
     fn load(home: &Path) -> Result<Self> {
         let (devices, named_invite) = match read(&home.join("share-devices.json"))? {
             Some(SavedAuth::Current {
@@ -287,12 +332,13 @@ impl Auth {
             named_invite: named_invite.filter(|invite| invite.expires_at > now()),
             sessions: devices
                 .into_iter()
-                .filter(|(_, device)| device.expires_at > now())
-                .map(|(key, device)| {
+                .filter(|(_, grant)| grant.expires_at > now())
+                .map(|(key, grant)| {
                     (
-                        key,
+                        key.clone(),
                         Session {
-                            device,
+                            key,
+                            grant,
                             revoked: CancellationToken::new(),
                         },
                     )
@@ -302,31 +348,42 @@ impl Auth {
         })
     }
 
-    fn save(
-        &self,
-        home: &Path,
-        revoked: Option<Uuid>,
-        added: Option<(&str, &Device)>,
-    ) -> Result<()> {
-        self.persist(home, revoked, added, self.named_invite.as_ref())
+    fn devices(&self, include_local: bool) -> Vec<Device> {
+        let mut devices = HashMap::new();
+        for session in self.sessions.values().filter(|session| session.active()) {
+            let grant = &session.grant;
+            if !include_local && grant.access == Access::Local {
+                continue;
+            }
+            let device = devices.entry(grant.device_id).or_insert_with(|| Device {
+                device_id: grant.device_id,
+                paired_at: grant.paired_at,
+                expires_at: grant.expires_at,
+                access: Vec::new(),
+                kind: grant.kind,
+            });
+            device.paired_at = device.paired_at.min(grant.paired_at);
+            device.expires_at = device.expires_at.max(grant.expires_at);
+            if !device.access.contains(&grant.access) {
+                device.access.push(grant.access);
+                device.access.sort_unstable();
+            }
+        }
+        let mut devices: Vec<_> = devices.into_values().collect();
+        devices.sort_by_key(|device| (device.paired_at, device.device_id));
+        devices
     }
 
     fn persist(
-        &self,
         home: &Path,
-        revoked: Option<Uuid>,
-        added: Option<(&str, &Device)>,
+        sessions: &HashMap<String, Session>,
         invite: Option<&NamedInvite>,
     ) -> Result<()> {
-        let mut devices: HashMap<_, _> = self
-            .sessions
+        let devices: HashMap<_, _> = sessions
             .iter()
-            .filter(|(_, session)| {
-                Some(session.device.id) != revoked && session.device.expires_at > now()
-            })
-            .map(|(key, session)| (key.as_str(), &session.device))
+            .filter(|(_, session)| session.active())
+            .map(|(key, session)| (key.as_str(), &session.grant))
             .collect();
-        devices.extend(added);
         host::publish(
             &home.join("share-devices.json"),
             &serde_json::json!({
@@ -335,8 +392,59 @@ impl Auth {
         )
     }
 
+    fn update_sessions(
+        &mut self,
+        home: &Path,
+        consume_invite: bool,
+        update: impl FnOnce(&mut HashMap<String, Session>),
+    ) -> Result<()> {
+        let mut sessions = self.sessions.clone();
+        sessions.retain(|_, session| session.active());
+        update(&mut sessions);
+        Self::persist(
+            home,
+            &sessions,
+            self.named_invite.as_ref().filter(|_| !consume_invite),
+        )?;
+        for (key, session) in &self.sessions {
+            if !sessions.contains_key(key) {
+                session.revoked.cancel();
+            }
+        }
+        self.sessions = sessions;
+        if consume_invite {
+            self.named_invite = None;
+        }
+        Ok(())
+    }
+
+    fn revoke(&mut self, home: &Path, remove: impl Fn(&Session) -> bool) -> Result<()> {
+        self.update_sessions(home, false, |sessions| {
+            sessions.retain(|_, session| !remove(session));
+        })
+    }
+
+    fn bind(&mut self, home: &Path, session: &Session, id: Uuid, kind: DeviceKind) -> Result<bool> {
+        let Some(current) = self
+            .sessions
+            .get(&session.key)
+            .filter(|session| session.active())
+        else {
+            return Ok(false);
+        };
+        if current.grant.device_id != id {
+            self.update_sessions(home, false, |sessions| {
+                if let Some(current) = sessions.get_mut(&session.key) {
+                    current.grant.device_id = id;
+                    current.grant.kind = kind;
+                }
+            })?;
+        }
+        Ok(true)
+    }
+
     fn publish_invite(&mut self, home: &Path, invite: Option<NamedInvite>) -> Result<()> {
-        self.persist(home, None, None, invite.as_ref())?;
+        Self::persist(home, &self.sessions, invite.as_ref())?;
         self.named_invite = invite;
         Ok(())
     }
@@ -347,6 +455,7 @@ impl Auth {
         access: Access,
         provided: Uuid,
         public_origin: Option<&str>,
+        device: (Uuid, DeviceKind),
     ) -> Result<Option<Uuid>> {
         if access == Access::Public
             && self.named_invite.as_ref().is_some_and(|invite| {
@@ -356,7 +465,7 @@ impl Auth {
             })
         {
             return self
-                .issue_session(home, access, public_origin, true)
+                .issue_session(home, access, public_origin, device, true)
                 .map(Some);
         }
         if !self
@@ -366,18 +475,9 @@ impl Auth {
         {
             return Ok(None);
         }
-        let token = self.create_session(home, access, public_origin)?;
+        let token = self.issue_session(home, access, public_origin, device, false)?;
         self.pairing.remove(&access);
         Ok(Some(token))
-    }
-
-    fn create_session(
-        &mut self,
-        home: &Path,
-        access: Access,
-        public_origin: Option<&str>,
-    ) -> Result<Uuid> {
-        self.issue_session(home, access, public_origin, false)
     }
 
     fn issue_session(
@@ -385,35 +485,29 @@ impl Auth {
         home: &Path,
         access: Access,
         public_origin: Option<&str>,
+        (device_id, kind): (Uuid, DeviceKind),
         consume_invite: bool,
     ) -> Result<Uuid> {
         let token = Uuid::new_v4();
         let key = session_key(token, public_origin);
         let paired_at = now();
-        let device = Device {
-            id: Uuid::new_v4(),
+        let grant = Grant {
+            device_id,
             paired_at,
             expires_at: paired_at + SESSION_AGE,
             access,
+            kind,
         };
-        self.persist(
-            home,
-            None,
-            Some((&key, &device)),
-            self.named_invite.as_ref().filter(|_| !consume_invite),
-        )?;
-        if consume_invite {
-            self.named_invite = None;
-        }
-        self.sessions
-            .retain(|_, session| session.device.expires_at > paired_at);
-        self.sessions.insert(
-            key,
-            Session {
-                device,
-                revoked: CancellationToken::new(),
-            },
-        );
+        self.update_sessions(home, consume_invite, |sessions| {
+            sessions.insert(
+                key.clone(),
+                Session {
+                    key,
+                    grant,
+                    revoked: CancellationToken::new(),
+                },
+            );
+        })?;
         Ok(token)
     }
 }
@@ -973,18 +1067,29 @@ impl Control {
                     local.origin
                 ));
             }
-            Command::Revoke { id } => {
+            Command::Revoke { device_id } => {
                 let mut auth = self.auth.lock().unwrap();
-                if let Some((session, _)) = web_session {
+                let include_local =
+                    web_session.is_none_or(|(session, _)| session.grant.access == Access::Local);
+                if !include_local
+                    && auth.sessions.values().any(|session| {
+                        session.grant.device_id == device_id
+                            && session.grant.access == Access::Local
+                    })
+                {
                     anyhow::ensure!(
-                        session.device.access == Access::Local
-                            || !auth.sessions.values().any(|target| {
-                                target.device.id == id && target.device.access == Access::Local
-                            }),
+                        auth.sessions
+                            .values()
+                            .any(|session| session.grant.device_id == device_id
+                                && session.grant.access != Access::Local
+                                && session.active()),
                         "本机设备请在主机上管理"
                     );
                 }
-                auth.revoke(home, id)?;
+                auth.revoke(home, |session| {
+                    session.grant.device_id == device_id
+                        && (include_local || session.grant.access != Access::Local)
+                })?;
             }
             Command::TunnelConfigure { hostname, token } => {
                 let mut config = tunnel::Config::load(home)?;
@@ -1068,13 +1173,8 @@ impl Control {
             Command::TunnelRevoke => self.auth.lock().unwrap().publish_invite(home, None)?,
         }
         let auth = self.auth.lock().unwrap();
-        let mut devices: Vec<_> = auth
-            .sessions
-            .values()
-            .filter(|session| session.device.expires_at > now())
-            .map(|session| session.device.clone())
-            .collect();
-        devices.sort_by_key(|device| (device.paired_at, device.id));
+        let devices = auth
+            .devices(web_session.is_none_or(|(session, _)| session.grant.access == Access::Local));
         let lan_addresses: Vec<_> = web
             .lan
             .as_ref()
@@ -1093,6 +1193,8 @@ impl Control {
                 .map(|(code, _)| digest(&code.to_string()))
         };
         let mut status = ShareStatus {
+            host_id: self.manager.host_id,
+            host_name: self.host_name.to_string(),
             address: lan_addresses.first().copied(),
             local_address: web.local_address(),
             web_error: web.error.clone(),
@@ -1212,6 +1314,12 @@ impl Gateway {
         }
         let path = request.uri().path();
         let query = request.uri().query();
+        if headers
+            .get("x-wingmate-host-id")
+            .is_some_and(|id| id != self.manager.host_id.to_string().as_str())
+        {
+            return response(StatusCode::CONFLICT, "主机身份已变化，请重新连接");
+        }
         let root_navigation = request.method() == Method::GET && path == "/";
         let pairing_link = root_navigation && query.is_some_and(|query| query.starts_with("auth="));
         let wants_html = headers.get(header::ACCEPT).is_some_and(|value| {
@@ -1238,38 +1346,60 @@ impl Gateway {
             );
         }
         if request.method() == Method::GET && path == "/_wingmate" {
-            if self.access == Access::Lan {
-                return json(serde_json::json!({
-                    "product": "wingmate", "transport": "lan", "name": self.host_name.as_ref(),
-                    "password": self.auth.lock().unwrap().password.is_some(),
-                }));
-            }
-            return json(serde_json::json!({"product": "wingmate", "transport": self.access}));
+            return json(serde_json::json!({
+                "product": "wingmate", "transport": self.access,
+                "host_id": self.manager.host_id, "name": self.host_name.as_ref(),
+                "password": self.access == Access::Lan && self.auth.lock().unwrap().password.is_some(),
+            }));
         }
-        let session = headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|value| value.split(';'))
-            .filter_map(|part| part.trim().split_once('='))
-            .find(|(name, _)| *name == self.cookie)
-            .and_then(|(_, value)| Uuid::parse_str(value).ok())
+        if request.method() == Method::GET && path == "/_wingmate/open" {
+            return html(
+                StatusCode::OK,
+                "<!doctype html><meta charset=utf-8><script>location.replace('/')</script>",
+            );
+        }
+        if request.method() == Method::GET
+            && matches!(path, "/_wingmate/hosts" | "/_wingmate/host-connect")
+        {
+            let mut reply = html(StatusCode::OK, include_str!("gateway/hosts.html"));
+            if path == "/_wingmate/hosts" {
+                reply.headers_mut().insert(
+                    header::REFERRER_POLICY,
+                    header::HeaderValue::from_static("origin"),
+                );
+            }
+            return reply;
+        }
+        if request.method() == Method::GET && path == "/_wingmate/hosts.js" {
+            return content(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(include_bytes!("gateway/hosts.js")),
+            );
+        }
+        let session = request_cookie(headers, &self.cookie)
             .and_then(|token| {
                 self.auth
                     .lock()
                     .unwrap()
                     .sessions
                     .get(&session_key(token, public.as_deref()))
-                    .filter(|session| session.device.access == self.access)
+                    .filter(|session| session.grant.access == self.access)
                     .cloned()
             })
             .filter(Session::active);
         if request.method() == Method::GET && path == "/_wingmate/session" {
             return if session.is_some() {
-                response(StatusCode::NO_CONTENT, "")
+                self.session_status()
             } else {
                 response(StatusCode::UNAUTHORIZED, "")
             };
+        }
+        if request.method() == Method::POST && path == "/_wingmate/session" {
+            let Some(session) = session else {
+                return response(StatusCode::UNAUTHORIZED, "");
+            };
+            return self.bind_native(headers, &session);
         }
         if request.method() == Method::POST && path == "/_wingmate/logout" {
             if headers.get(header::ORIGIN).is_none() {
@@ -1287,7 +1417,8 @@ impl Gateway {
             if session.is_some() {
                 return response(StatusCode::NO_CONTENT, "");
             }
-            return self.login(request.into_body(), peer).await;
+            let binding = self.browser_binding(headers);
+            return self.login(request.into_body(), peer, binding).await;
         }
         if request.method() == Method::GET
             && path == "/_wingmate/desktop"
@@ -1362,6 +1493,7 @@ impl Gateway {
         if request.headers().get(header::ORIGIN).is_none() {
             return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
         }
+        let binding = self.browser_binding(request.headers());
         let command = match bounded(request.into_body(), 1024).await {
             Some(body) => serde_json::from_slice::<WebShareCommand>(&body).ok(),
             None => None,
@@ -1378,49 +1510,47 @@ impl Gateway {
             Some(WebShareCommand::QuickTunnel { .. }) => {
                 return response(StatusCode::FORBIDDEN, "请从本机或局域网管理临时隧道");
             }
-            Some(WebShareCommand::Revoke { id }) if id != session.device.id => {
-                Command::Revoke { id }
+            Some(WebShareCommand::Revoke { device_id }) if device_id != session.grant.device_id => {
+                Command::Revoke { device_id }
+            }
+            Some(WebShareCommand::LinkDevice { code }) => {
+                return self.link_device(&session, binding, code);
             }
             _ => return response(StatusCode::BAD_REQUEST, "分享操作无效"),
         };
         let Some(control) = self.control.upgrade() else {
             return response(StatusCode::SERVICE_UNAVAILABLE, "管理服务正在退出");
         };
-        let current = session.device.id;
+        let current = session.grant.device_id;
         let closed = self.closed.clone();
         let result = tokio::task::spawn_blocking(move || {
             control.call_as(command, Some((&session, &closed)))
         })
         .await;
         match result {
-            Ok(Ok(mut status)) => {
-                if self.access != Access::Local {
-                    status
-                        .devices
-                        .retain(|device| device.access != Access::Local);
-                }
-                json(serde_json::json!({
-                    "address": status.address,
-                    "lan_addresses": status.lan_addresses,
-                    "pairings": status.pairings,
-                    "pairing_expires_at": status.pairing_expires_at,
-                    "lan_pairing_id": status.lan_pairing_id,
-                    "tunnel_pairing_id": status.tunnel_pairing_id,
-                    "tunnel_invite_expires_at": status.tunnel_invite_expires_at,
-                    "quick_tunnel_control": quick_tunnel_control,
-                    "tunnel": status.tunnel.map(|tunnel| {
-                        let quick = quick_tunnel_control && tunnel.mode != Some(tunnel::Mode::Named);
-                        serde_json::json!({
-                            "url": tunnel.url,
-                            "mode": tunnel.mode,
-                            "progress": if quick { tunnel.progress } else { None },
-                            "error": (quick && tunnel.error.is_some()).then_some("临时隧道启动失败，请重试"),
-                        })
-                    }),
-                    "devices": status.devices,
-                    "current_device": current,
-                }))
-            }
+            Ok(Ok(status)) => json(serde_json::json!({
+                "host_id": status.host_id,
+                "host_name": status.host_name,
+                "address": status.address,
+                "lan_addresses": status.lan_addresses,
+                "pairings": status.pairings,
+                "pairing_expires_at": status.pairing_expires_at,
+                "lan_pairing_id": status.lan_pairing_id,
+                "tunnel_pairing_id": status.tunnel_pairing_id,
+                "tunnel_invite_expires_at": status.tunnel_invite_expires_at,
+                "quick_tunnel_control": quick_tunnel_control,
+                "tunnel": status.tunnel.map(|tunnel| {
+                    let quick = quick_tunnel_control && tunnel.mode != Some(tunnel::Mode::Named);
+                    serde_json::json!({
+                        "url": tunnel.url,
+                        "mode": tunnel.mode,
+                        "progress": if quick { tunnel.progress } else { None },
+                        "error": (quick && tunnel.error.is_some()).then_some("临时隧道启动失败，请重试"),
+                    })
+                }),
+                "devices": status.devices,
+                "current_device_id": current,
+            })),
             Ok(Err(error)) => content(
                 StatusCode::CONFLICT,
                 "text/plain; charset=utf-8",
@@ -1428,6 +1558,67 @@ impl Gateway {
             ),
             Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "无法管理分享"),
         }
+    }
+
+    fn link_device(
+        &self,
+        session: &Session,
+        binding: Binding,
+        code: Option<Uuid>,
+    ) -> Response<Body> {
+        let mut auth = self.auth.lock().unwrap();
+        if self.closed.is_cancelled()
+            || !auth.sessions.get(&session.key).is_some_and(|current| {
+                current.active() && current.grant.kind == DeviceKind::Browser
+            })
+        {
+            return response(StatusCode::FORBIDDEN, "请在已配对的浏览器中关联设备");
+        }
+        let now = Instant::now();
+        auth.device_links.retain(|_, link| link.deadline > now);
+        let Some(code) = code else {
+            let id = binding.id(self.manager.host_id);
+            if !matches!(
+                auth.bind(&self.manager.home, session, id, binding.kind),
+                Ok(true)
+            ) {
+                return response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存配对设备");
+            }
+            auth.device_links
+                .retain(|_, link| link.source != session.key);
+            let code = Uuid::new_v4();
+            auth.device_links.insert(
+                code,
+                DeviceLink {
+                    binding,
+                    source: session.key.clone(),
+                    deadline: now + PAIR_AGE,
+                },
+            );
+            let mut reply = json(serde_json::json!({"code": code}));
+            self.set_binding_cookie(&mut reply, binding);
+            return reply;
+        };
+        let Some(link) = auth.device_links.get(&code) else {
+            return response(StatusCode::BAD_REQUEST, "关联码已失效");
+        };
+        let binding = link.binding;
+        let id = binding.id(self.manager.host_id);
+        if !auth.sessions.get(&link.source).is_some_and(|source| {
+            source.active() && source.grant.device_id == id && source.key != session.key
+        }) {
+            return response(StatusCode::BAD_REQUEST, "关联码已失效");
+        }
+        if !matches!(
+            auth.bind(&self.manager.home, session, id, binding.kind),
+            Ok(true)
+        ) {
+            return response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存配对设备");
+        }
+        auth.device_links.remove(&code);
+        let mut reply = json(serde_json::json!({"device_id": id}));
+        self.set_binding_cookie(&mut reply, binding);
+        reply
     }
 
     async fn logout(&self, session: Option<Session>) -> Response<Body> {
@@ -1441,7 +1632,7 @@ impl Gateway {
                     .auth
                     .lock()
                     .unwrap()
-                    .revoke(&control.manager.home, session.device.id)
+                    .revoke(&control.manager.home, |target| target.key == session.key)
             })
             .await;
             if !matches!(result, Ok(Ok(()))) {
@@ -1490,7 +1681,7 @@ impl Gateway {
         }
     }
 
-    async fn login(&self, body: Incoming, peer: IpAddr) -> Response<Body> {
+    async fn login(&self, body: Incoming, peer: IpAddr, binding: Binding) -> Response<Body> {
         let Some(bytes) = bounded(body, password::MAX_BYTES)
             .await
             .filter(|body| !body.is_empty())
@@ -1539,11 +1730,18 @@ impl Gateway {
         {
             return response(StatusCode::UNAUTHORIZED, "密码错误，请重试");
         }
-        match auth.create_session(&self.manager.home, Access::Lan, None) {
+        match auth.issue_session(
+            &self.manager.home,
+            Access::Lan,
+            None,
+            (binding.id(self.manager.host_id), binding.kind),
+            false,
+        ) {
             Ok(token) => {
                 auth.attempts.remove(&peer);
                 let mut reply = response(StatusCode::NO_CONTENT, "");
                 self.set_cookie(&mut reply, token);
+                self.set_binding_cookie(&mut reply, binding);
                 reply
             }
             Err(error) => {
@@ -1561,6 +1759,9 @@ impl Gateway {
         if request.headers().get(header::ORIGIN).is_none() {
             return response(StatusCode::FORBIDDEN, "");
         }
+        let binding = self
+            .native_binding(request.headers())
+            .unwrap_or_else(|| self.browser_binding(request.headers()));
         let Some(bytes) = bounded(request.into_body(), 36).await else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
@@ -1575,12 +1776,21 @@ impl Gateway {
             if self.closed.is_cancelled() {
                 return response(StatusCode::SERVICE_UNAVAILABLE, "分享入口已关闭");
             }
-            auth.exchange(&self.manager.home, self.access, code, public_origin)
+            auth.exchange(
+                &self.manager.home,
+                self.access,
+                code,
+                public_origin,
+                (binding.id(self.manager.host_id), binding.kind),
+            )
         };
         match token {
             Ok(Some(token)) => {
                 let mut reply = response(StatusCode::NO_CONTENT, "");
                 self.set_cookie(&mut reply, token);
+                if binding.kind == DeviceKind::Browser {
+                    self.set_binding_cookie(&mut reply, binding);
+                }
                 reply
             }
             Ok(None) => response(StatusCode::UNAUTHORIZED, "配对链接已失效，请从主机重新获取"),
@@ -1622,10 +1832,24 @@ impl Gateway {
             StatusCode::OK,
             "<!doctype html><meta charset=utf-8><script>location.replace('/')</script>",
         );
-        if session.is_some_and(|session| session.active()) {
-            return reply;
+        let Ok(device_id) = host::desktop_device_id(&self.manager.home, self.manager.host_id)
+        else {
+            return response(StatusCode::INTERNAL_SERVER_ERROR, "无法读取桌面客户端身份");
+        };
+        if let Some(session) = session {
+            match auth.bind(&self.manager.home, &session, device_id, DeviceKind::Desktop) {
+                Ok(true) => return reply,
+                Ok(false) => {}
+                Err(_) => return response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存客户端身份"),
+            }
         }
-        match auth.create_session(&self.manager.home, Access::Local, None) {
+        match auth.issue_session(
+            &self.manager.home,
+            Access::Local,
+            None,
+            (device_id, DeviceKind::Desktop),
+            false,
+        ) {
             Ok(token) => {
                 self.set_cookie(&mut reply, token);
                 reply
@@ -1639,6 +1863,88 @@ impl Gateway {
 
     fn set_cookie(&self, reply: &mut Response<Body>, token: Uuid) {
         self.session_cookie(reply, &token.to_string(), SESSION_AGE);
+    }
+
+    fn binding_cookie(&self) -> String {
+        format!("wingmate_device_{}", self.manager.host_id.simple())
+    }
+
+    fn browser_binding(&self, headers: &header::HeaderMap) -> Binding {
+        Binding {
+            proof: request_cookie(headers, &self.binding_cookie()).unwrap_or_else(Uuid::new_v4),
+            kind: DeviceKind::Browser,
+        }
+    }
+
+    fn set_binding_cookie(&self, reply: &mut Response<Body>, binding: Binding) {
+        let secure = if self.access == Access::Public {
+            "; Secure"
+        } else {
+            ""
+        };
+        reply.headers_mut().append(
+            header::SET_COOKIE,
+            format!(
+                "{}={}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict{secure}",
+                self.binding_cookie(),
+                binding.proof,
+            )
+            .parse()
+            .unwrap(),
+        );
+    }
+
+    fn session_status(&self) -> Response<Body> {
+        let mut reply = response(StatusCode::NO_CONTENT, "");
+        reply.headers_mut().insert(
+            "x-wingmate-host-id",
+            self.manager.host_id.to_string().parse().unwrap(),
+        );
+        reply
+    }
+
+    fn native_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
+        let host_id = headers
+            .get("x-wingmate-host-id")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| Uuid::parse_str(value).ok());
+        let binding = headers
+            .get("x-wingmate-device")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(':'))
+            .and_then(|(kind, proof)| {
+                Some(Binding {
+                    proof: Uuid::parse_str(proof).ok()?,
+                    kind: match kind {
+                        "desktop" => DeviceKind::Desktop,
+                        "android" => DeviceKind::Android,
+                        _ => return None,
+                    },
+                })
+            });
+        binding.filter(|_| {
+            headers.contains_key(header::ORIGIN) && host_id == Some(self.manager.host_id)
+        })
+    }
+
+    fn bind_native(&self, headers: &header::HeaderMap, session: &Session) -> Response<Body> {
+        let Some(binding) = self.native_binding(headers) else {
+            return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+        };
+        let mut auth = self.auth.lock().unwrap();
+        if self.closed.is_cancelled() {
+            return response(StatusCode::SERVICE_UNAVAILABLE, "分享入口已关闭");
+        }
+        match auth.bind(
+            &self.manager.home,
+            session,
+            binding.id(self.manager.host_id),
+            binding.kind,
+        ) {
+            Ok(true) => self.session_status(),
+            Ok(false) => response(StatusCode::UNAUTHORIZED, ""),
+            Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存客户端身份"),
+        }
     }
 
     fn session_cookie(&self, reply: &mut Response<Body>, token: &str, age: u64) {
@@ -1737,6 +2043,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_an_active_legacy_session_until_it_is_bound() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = Uuid::new_v4();
+        let key = session_key(Uuid::new_v4(), None);
+        host::publish(
+            &home.path().join("share-devices.json"),
+            &serde_json::json!({
+                "devices": {key.clone(): {
+                    "id": id, "paired_at": now(), "expires_at": now() + 60, "access": "lan"
+                }},
+                "named_invite": null
+            }),
+        )?;
+        let mut auth = Auth::load(home.path())?;
+        assert_eq!(auth.devices(false)[0].device_id, id);
+        let session = auth.sessions[&key].clone();
+        let new_id = Uuid::new_v4();
+        assert!(auth.bind(home.path(), &session, new_id, DeviceKind::Android)?);
+        assert!(session.active());
+        let restored = Auth::load(home.path())?;
+        assert_eq!(restored.sessions[&key].grant.device_id, new_id);
+        Ok(())
+    }
+
+    #[test]
     fn expired_pairing_does_not_create_a_device() -> Result<()> {
         let code = Uuid::new_v4();
         let mut auth = Auth {
@@ -1745,7 +2076,13 @@ mod tests {
         };
         let home = tempfile::tempdir()?;
         assert!(auth
-            .exchange(home.path(), Access::Lan, code, None)?
+            .exchange(
+                home.path(),
+                Access::Lan,
+                code,
+                None,
+                (Uuid::new_v4(), DeviceKind::Browser)
+            )?
             .is_none());
         assert!(auth.sessions.is_empty());
         Ok(())

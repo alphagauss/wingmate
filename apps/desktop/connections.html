@@ -853,6 +853,14 @@
     </div>
     <section id="connect" role="tabpanel" aria-labelledby="connect-tab">
       <p id="current" class="muted" hidden></p>
+      <div id="saved" hidden>
+        <label for="host-picker">我的主机</label>
+        <select id="host-picker" data-placeholder="选择主机" hidden></select>
+        <details id="host-routes" hidden>
+          <summary>主机详情与连接入口</summary>
+          <div id="host-route-options"></div>
+        </details>
+      </div>
       <div id="methods" role="tablist" aria-label="连接方式">
         <button
           id="web-method"
@@ -903,14 +911,6 @@
           </div>
         </form>
         <div id="manual-auth"></div>
-        <div id="saved" hidden>
-          <label for="host-picker">最近网页连接</label>
-          <select
-            id="host-picker"
-            data-placeholder="选择网页地址"
-            hidden
-          ></select>
-        </div>
         <section id="lan-search" aria-label="局域网主机">
           <div class="row"
             ><span>局域网主机</span
@@ -964,13 +964,13 @@
       >
         <div id="ssh-hosts" class="ssh-hosts" hidden>
           <div class="row">
-            <label for="ssh-saved">已保存的 SSH 主机</label>
+            <label for="ssh-saved">已保存的 SSH 配置</label>
             <button id="ssh-new" type="button">新建连接</button>
           </div>
           <div class="row">
             <select
               id="ssh-saved"
-              data-placeholder="选择 SSH 主机"
+              data-placeholder="选择 SSH 配置"
               hidden
             ></select>
             <button id="ssh-edit" type="button" disabled>编辑</button>

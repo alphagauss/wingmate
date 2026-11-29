@@ -4,11 +4,18 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.AtomicFile
 import android.webkit.CookieManager
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Proxy
 import java.net.URI
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
@@ -69,54 +76,132 @@ internal data class ConnectionTarget(val origin: String, val link: String) {
     }
 }
 
-internal data class SavedConnection(val origin: String, val name: String = "") {
+internal data class SavedConnection(
+    val origin: String,
+    val name: String = "",
+    val hostId: String? = null,
+    val hostName: String = "",
+    val origins: List<String> = listOf(origin),
+) {
+    val key: String
+        get() = hostId ?: origin
+
     val label: String
-        get() = name.ifEmpty { URI(origin).rawAuthority }
+        get() = name.ifBlank { hostName.ifBlank { URI(origin).rawAuthority } }
 }
 
 internal class ConnectionStore(context: Context) {
     private val preferences = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
+    private val installation = AtomicFile(File(context.noBackupFilesDir, "connection-identity"))
 
     fun entries(): List<SavedConnection> =
         synchronized(preferences) {
             val saved = JSONArray(preferences.getString("history", "[]"))
             List(saved.length()) { index ->
                 val entry = saved.getJSONObject(index)
-                SavedConnection(entry.getString("origin"), entry.optString("name"))
+                val origin = entry.getString("origin")
+                val alternatives = entry.optJSONArray("origins")
+                SavedConnection(
+                    origin,
+                    entry.optString("name"),
+                    entry.optString("host_id").ifEmpty { null },
+                    entry.optString("host_name"),
+                    (listOf(origin) +
+                            alternatives
+                                ?.let { values ->
+                                    List(values.length()) { values.getString(it) }
+                                }
+                                .orEmpty())
+                        .distinct(),
+                )
             }
         }
 
-    fun remember(origin: String, previousOrigin: String) = update { entries ->
-        val entry =
-            entries.firstOrNull { it.origin == previousOrigin && it.name.isNotBlank() }
-                ?: entries.firstOrNull { it.origin == origin }
-        listOf(SavedConnection(origin, entry?.name.orEmpty())) +
-            entries.filterNot { it.origin == origin || it.origin == previousOrigin }
+    fun remember(origin: String, identity: HostIdentity) = update { entries ->
+        rememberConnection(entries, origin, identity)
     }
 
-    fun rename(origin: String, name: String) = update { entries ->
-        entries.map { if (it.origin == origin) it.copy(name = name.trim()) else it }
+    fun rename(key: String, name: String) = update { entries ->
+        entries.map { if (it.key == key) it.copy(name = name.trim()) else it }
     }
 
-    fun forget(origin: String) = update { entries -> entries.filterNot { it.origin == origin } }
+    fun forget(key: String) = update { entries -> entries.filterNot { it.key == key } }
+
+    fun deviceProof(hostId: String): UUID =
+        synchronized(preferences) {
+            val secret =
+                try {
+                    installation.readFully().toString(Charsets.UTF_8)
+                } catch (_: FileNotFoundException) {
+                    val id = UUID.randomUUID().toString()
+                    val output = installation.startWrite()
+                    try {
+                        output.write(id.toByteArray(Charsets.UTF_8))
+                        installation.finishWrite(output)
+                    } catch (error: IOException) {
+                        installation.failWrite(output)
+                        throw error
+                    }
+                    id
+                }
+            val bytes =
+                MessageDigest.getInstance("SHA-256").digest("$secret\n$hostId".toByteArray())
+            val digest = ByteBuffer.wrap(bytes)
+            UUID(digest.long, digest.long)
+        }
 
     private fun update(change: (List<SavedConnection>) -> List<SavedConnection>) =
         synchronized(preferences) {
             val updated = JSONArray()
             change(entries()).take(20).forEach {
-                updated.put(JSONObject().put("origin", it.origin).put("name", it.name))
+                updated.put(
+                    JSONObject()
+                        .put("origin", it.origin)
+                        .put("name", it.name)
+                        .put("host_id", it.hostId)
+                        .put("host_name", it.hostName)
+                        .put("origins", JSONArray(it.origins)),
+                )
             }
             preferences.edit().putString("history", updated.toString()).apply()
         }
 }
 
-internal data class HostIdentity(val name: String, val password: Boolean)
+internal data class HostIdentity(val name: String, val password: Boolean, val id: String?)
+
+internal fun rememberConnection(
+    entries: List<SavedConnection>,
+    origin: String,
+    identity: HostIdentity,
+): List<SavedConnection> {
+    val (matched, remaining) =
+        entries.partition {
+            (identity.id != null && it.hostId == identity.id) ||
+                (it.hostId == null && origin in it.origins)
+        }
+    return listOf(
+        SavedConnection(
+            origin,
+            matched.firstOrNull { it.name.isNotBlank() }?.name.orEmpty(),
+            identity.id,
+            identity.name,
+            (listOf(origin) + matched.flatMap { it.origins }).distinct(),
+        ),
+    ) +
+        remaining.mapNotNull { host ->
+            val addresses = host.origins - origin
+            addresses.firstOrNull()?.let { host.copy(origin = it, origins = addresses) }
+        }
+}
 
 internal data class DiscoveredHost(
     val origin: String,
     val identity: HostIdentity,
     val previousOrigin: String = origin,
 ) {
+    val key: String
+        get() = identity.id ?: origin
+
     val target: ConnectionTarget
         get() = ConnectionTarget(origin, "$origin/")
 }
@@ -150,24 +235,29 @@ internal fun inspectConnection(origin: String, timeout: Int = 3000): HostIdentit
                 identity.optString("transport") != (if (lan) "lan" else "public")
         )
             return null
-        HostIdentity(identity.optString("name"), lan && identity.optBoolean("password"))
+        val id =
+            identity
+                .optString("host_id")
+                .takeIf { it.length == 36 }
+                ?.let { runCatching { UUID.fromString(it).toString() }.getOrNull() }
+        HostIdentity(identity.optString("name"), lan && identity.optBoolean("password"), id)
     } finally {
         connection.disconnect()
     }
 }
     .getOrNull()
 
-internal fun probeConnection(origin: String, timeout: Int = 3000) =
-    inspectConnection(origin, timeout) != null
-
 internal fun resolveConnection(
     context: Context,
     target: ConnectionTarget,
     timeout: Int = 3000,
+    expected: String? = null,
 ): DiscoveredHost? {
-    inspectConnection(target.origin, timeout)?.let {
-        return DiscoveredHost(target.origin, it)
-    }
+    inspectConnection(target.origin, timeout)
+        ?.takeIf { expected == null || it.id == expected }
+        ?.let {
+            return DiscoveredHost(target.origin, it)
+        }
     if (target.link != "${target.origin}/") return null
     val uri = URI(target.origin)
     if (uri.scheme != "http" || !privateIpv4(uri.host)) return null
@@ -175,19 +265,40 @@ internal fun resolveConnection(
     for (port in lanPorts(debug)) {
         if (port == uri.port) continue
         val origin = "http://${uri.host}:$port"
-        inspectConnection(origin, 650)?.let {
-            return DiscoveredHost(origin, it, target.origin)
-        }
+        inspectConnection(origin, 650)
+            ?.takeIf { expected == null || it.id == expected }
+            ?.let {
+                return DiscoveredHost(origin, it, target.origin)
+            }
     }
     return null
 }
 
-private fun lanRequest(origin: String, path: String): HttpURLConnection =
-    (URI(origin).resolve(path).toURL().openConnection(Proxy.NO_PROXY) as HttpURLConnection).apply {
-        instanceFollowRedirects = false
-        connectTimeout = 3500
-        readTimeout = 4500
+internal fun resolveSavedConnection(context: Context, entry: SavedConnection): DiscoveredHost? {
+    var reachable: DiscoveredHost? = null
+    for (origin in entry.origins) {
+        val target = ConnectionTarget.parse(origin) ?: continue
+        val host = resolveConnection(context, target, expected = entry.hostId) ?: continue
+        if (hasSession(host)) return host
+        if (reachable == null) reachable = host
     }
+    return reachable
+}
+
+private fun gatewayRequest(origin: String, path: String): HttpURLConnection =
+    URI(origin)
+        .resolve(path)
+        .toURL()
+        .let { url ->
+            (if (url.protocol == "http") url.openConnection(Proxy.NO_PROXY)
+            else url.openConnection())
+                as HttpURLConnection
+        }
+        .apply {
+            instanceFollowRedirects = false
+            connectTimeout = 3500
+            readTimeout = 4500
+        }
 
 internal fun sessionCookieName(origin: String): String {
     val uri = URI(origin)
@@ -195,29 +306,63 @@ internal fun sessionCookieName(origin: String): String {
     else "wingmate_share_${uri.port.takeIf { it > 0 } ?: 80}"
 }
 
-internal fun hasLanSession(origin: String): Boolean {
+private fun sessionRequest(origin: String): HttpURLConnection? {
     val expected = "${sessionCookieName(origin)}="
     val cookie =
         CookieManager.getInstance().getCookie(origin)?.split(';')?.map(String::trim)?.firstOrNull {
             it.startsWith(expected)
-        } ?: return false
-    val connection = lanRequest(origin, "/_wingmate/session")
+        } ?: return null
+    return gatewayRequest(origin, "/_wingmate/session").apply {
+        setRequestProperty("Cookie", cookie)
+    }
+}
+
+internal fun hasSession(host: DiscoveredHost): Boolean = runCatching {
+    val connection = sessionRequest(host.origin) ?: return false
     return try {
-        connection.setRequestProperty("Cookie", cookie)
-        connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
+        connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT &&
+            (host.identity.id == null ||
+                connection.getHeaderField("X-Wingmate-Host-Id") == host.identity.id)
     } finally {
         connection.disconnect()
     }
 }
+    .getOrDefault(false)
+
+internal fun confirmConnection(store: ConnectionStore, host: DiscoveredHost): Boolean {
+    if (!hasSession(host)) return false
+    val hostId = host.identity.id
+    if (hostId != null) {
+        val connection = sessionRequest(host.origin) ?: return false
+        try {
+            connection.requestMethod = "POST"
+            connection.setRequestProperty("Origin", host.origin)
+            connection.setRequestProperty("X-Wingmate-Host-Id", hostId)
+            connection.setRequestProperty(
+                "X-Wingmate-Device",
+                "android:" + store.deviceProof(hostId),
+            )
+            if (connection.responseCode != HttpURLConnection.HTTP_NO_CONTENT) return false
+        } finally {
+            connection.disconnect()
+        }
+    }
+    return true
+}
 
 internal data class PasswordReply(val status: Int, val cookie: String?)
 
-internal fun submitLanPassword(origin: String, password: String): PasswordReply {
-    val connection = lanRequest(origin, "/_wingmate/login")
+internal fun submitLanPassword(host: DiscoveredHost, password: String): PasswordReply {
+    val origin = host.origin
+    val expectedHostId = host.identity.id
+    if (expectedHostId != null && inspectConnection(origin)?.id != expectedHostId)
+        return PasswordReply(HttpURLConnection.HTTP_CONFLICT, null)
+    val connection = gatewayRequest(origin, "/_wingmate/login")
     return try {
         val body = password.toByteArray(Charsets.UTF_8)
         connection.requestMethod = "POST"
         connection.setRequestProperty("Origin", origin)
+        expectedHostId?.let { connection.setRequestProperty("X-Wingmate-Host-Id", it) }
         connection.doOutput = true
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { it.write(body) }
@@ -268,13 +413,13 @@ internal fun discoverConnections(
     onFound: (DiscoveredHost) -> Unit = {},
 ): List<DiscoveredHost> {
     if (historyOnly) {
-        val target = history.firstOrNull()?.origin?.let { ConnectionTarget.parse(it) }
-        return listOfNotNull(target?.let { resolveConnection(context, it) })
+        return listOfNotNull(history.firstOrNull()?.let { resolveSavedConnection(context, it) })
     }
     val parallel = 40
     val workers = Executors.newFixedThreadPool(parallel)
     try {
-        val historyAddresses = history.map { it.origin }.filter { URI(it).scheme == "http" }.toSet()
+        val historyAddresses =
+            history.flatMap { it.origins }.filter { URI(it).scheme == "http" }.toSet()
         val known =
             workers.invokeAll(
                 historyAddresses.map { origin ->

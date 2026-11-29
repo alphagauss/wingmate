@@ -8,7 +8,7 @@ const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
 const form = document.querySelector('form');
 const link = document.getElementById('link');
 const hostPicker = document.getElementById('host-picker');
-const webHosts = mountPicker(hostPicker, removeWebHost);
+mountPicker(hostPicker, forgetHost);
 const message = document.getElementById('message');
 const localWebStatus = document.getElementById('local-web-status');
 const localPair = document.getElementById('local-pair');
@@ -24,7 +24,6 @@ const shareAddressPicker = document.getElementById('share-address-picker');
 const shareAddressTrigger = shareAddressPicker.querySelector('summary');
 const shareAddressValue = document.getElementById('share-address-value');
 const shareAddressOptions = document.getElementById('share-address-options');
-const key = 'wingmate-remote-hosts';
 
 document.documentElement.dataset.theme = theme;
 document.documentElement.style.setProperty('--anchor-top', `${anchor.top}px`);
@@ -88,65 +87,105 @@ document.addEventListener('pointerdown', (event) => {
   }
 });
 
-function legacyHosts() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return Array.isArray(saved)
-      ? saved.filter((address) => typeof address === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
+const recent = invoke('connection_history').catch((error) => {
+  report(error);
+  return [];
+});
 
-const recent = invoke('connection_history', { legacy: legacyHosts() })
-  .then((hosts) => {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // The shared history remains available without WebView storage.
-    }
-    return hosts;
-  })
-  .catch(legacyHosts);
+let savedHosts = [];
+const hostRoutes = document.getElementById('host-routes');
+const hostRouteOptions = document.getElementById('host-route-options');
+const keyFor = (host) => host.host_id || routeKey(host.routes[0]);
+const routeKey = (route) => route.origin || route.profile_id || route.distro;
+const routeLabel = (route) =>
+  ({
+    web: route.origin?.startsWith('https:') ? '公网' : '局域网',
+    ssh: 'SSH',
+    wsl: 'WSL',
+  })[route.kind];
 
-let selected = '';
-function renderWebHosts(saved) {
+function renderSavedHosts(saved) {
+  savedHosts = saved;
+  const selected = hostPicker.value;
   hostPicker.replaceChildren(
     new Option('取消选择', ''),
-    ...saved.map((address) => new Option(address, address)),
+    ...saved.map((host) => {
+      const [preferred] = host.routes;
+      const address = preferred.origin || preferred.address || preferred.distro;
+      const option = new Option(host.name || address, keyFor(host));
+      option.dataset.detail = [...new Set(host.routes.map(routeLabel))].join(
+        ' · ',
+      );
+      return option;
+    }),
   );
-  hostPicker.value = selected;
+  hostPicker.value = saved.some((host) => keyFor(host) === selected)
+    ? selected
+    : '';
   document.getElementById('saved').hidden = !saved.length;
+  showHostRoutes();
 }
 
-recent.then(renderWebHosts);
-hostPicker.addEventListener('change', () => {
-  const address = hostPicker.value;
-  if ((address || link.value === selected) && link.value !== address) {
-    link.value = address;
-    link.dispatchEvent(new Event('input'));
+function showHostRoutes() {
+  const host = savedHosts.find((item) => keyFor(item) === hostPicker.value);
+  hostRoutes.hidden = !host;
+  hostRouteOptions.replaceChildren();
+  if (!host) return;
+  if (host.host_id) {
+    const id = document.createElement('code');
+    id.textContent = host.host_id;
+    id.style.userSelect = 'all';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.textContent = '复制主机 ID';
+    copy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(host.host_id);
+        report('已复制主机 ID');
+      } catch {
+        getSelection()?.selectAllChildren(id);
+      }
+    });
+    hostRouteOptions.append(id, copy);
   }
-  selected = address;
-});
-link.addEventListener('input', () => {
-  if (!hostPicker.value || hostPicker.value === link.value) return;
-  selected = hostPicker.value = '';
-  webHosts.sync();
+  for (const route of host.routes) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent =
+      routeLabel(route) +
+      ' · ' +
+      (route.origin || route.address || route.distro);
+    button.addEventListener('click', () => selectRoute(route));
+    hostRouteOptions.append(button);
+  }
+}
+
+function selectRoute(route) {
+  if (connectionBusy) return;
+  if (route.kind !== 'web') {
+    transports.selectRoute(route);
+    return;
+  }
+  document.getElementById('web-method').click();
+  link.value = route.origin;
+  clearLogin();
+  connectRemote(route.origin);
+}
+
+recent.then(renderSavedHosts);
+hostPicker.addEventListener('change', () => {
+  showHostRoutes();
+  const host = savedHosts.find((item) => keyFor(item) === hostPicker.value);
+  if (host) selectRoute(host.routes[0]);
 });
 
-async function removeWebHost(origin) {
+async function forgetHost(key) {
   if (connectionBusy) return;
   connectionBusy = true;
   report('');
   try {
-    const hosts = await invoke('delete_web_history', { origin });
-    if (selected === origin) {
-      selected = '';
-      if (link.value === origin) link.value = '';
-      if (!selectedHost) clearLogin();
-    }
-    renderWebHosts(hosts);
+    const hosts = await invoke('forget_host', { key });
+    renderSavedHosts(hosts);
     if (!hosts.length) link.focus();
   } catch (error) {
     report(error);
@@ -154,11 +193,10 @@ async function removeWebHost(origin) {
     connectionBusy = false;
   }
 }
-if (address) {
-  const current = document.getElementById('current');
-  current.textContent = '当前主机 · ' + address;
-  current.hidden = false;
-}
+
+const current = document.getElementById('current');
+current.textContent = '当前主机 · ' + (address || '本机');
+current.hidden = false;
 
 async function act(button, operation) {
   if (button.disabled) return;
@@ -217,6 +255,7 @@ async function connectRemote(
   row,
   errorStatus = message,
   requestedAddress = address,
+  expectedHostId,
 ) {
   if (connectionBusy) return;
   connectionBusy = true;
@@ -227,6 +266,7 @@ async function connectRemote(
       link: address,
       password,
       requested: requestedAddress,
+      expectedHostId,
     });
     if (result.needs_password || result.needs_pairing) {
       clearLogin();
@@ -254,6 +294,7 @@ async function connectRemote(
             row,
             error,
             requestedAddress,
+            result.host_id,
           );
           button.disabled = false;
         });
@@ -319,7 +360,15 @@ window.wingmateLanHost = (id, host) => {
     if (connectionBusy) return;
     const toggle = row === selectedHost;
     clearLogin();
-    if (!toggle) connectRemote(host.origin, undefined, row);
+    if (!toggle)
+      connectRemote(
+        host.origin,
+        undefined,
+        row,
+        message,
+        host.origin,
+        host.host_id,
+      );
   });
   lanHosts.append(row);
 };

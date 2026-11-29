@@ -27,6 +27,8 @@ pub fn connect_info(home: &Path, pair: bool) -> Result<Value> {
         "host": address.ip(),
         "port": address.port(),
         "url": format!("http://{address}"),
+        "host_id": status.host_id,
+        "name": status.host_name,
     });
     if pair {
         info["pairing_url"] = json!(status.pairing_url.context("管理服务未返回配对链接")?);

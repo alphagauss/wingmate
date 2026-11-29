@@ -392,13 +392,24 @@ pub(super) async fn connect_wsl(
         executable,
     };
     let address = distro.clone();
-    let (relay, url) = remote::prepare_tunnel(&attempt, gateway, move || {
+    let (relay, url, identity) = remote::prepare_tunnel(&attempt, gateway, move || {
         let distro = distro.clone();
         let process = process.clone();
         async move { process.dial(&distro).await }
     })
     .await?;
-    remote::open_workbench(attempt, url, address, "wsl".into(), Some(relay))?;
+    remote::check_saved_transport(&desktop.home, &address, &identity)?;
+    let executable = profile.executable.clone();
+    remote::open_workbench(attempt, url, address.clone(), "wsl".into(), Some(relay))?;
     super::remote_profiles::remember_wsl(&desktop, profile).await;
+    remote::remember_host(
+        &desktop,
+        identity,
+        remote::HostRoute::Wsl {
+            distro: address,
+            executable,
+        },
+    )
+    .await?;
     Ok(Reply::Connected)
 }

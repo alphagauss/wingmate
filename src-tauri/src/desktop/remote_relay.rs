@@ -8,7 +8,12 @@ use hyper::{
     Method, Request, Response, StatusCode,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{convert::Infallible, future::Future, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    future::Future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tauri::Url;
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -26,6 +31,7 @@ type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 
 pub(super) struct Relay {
     cancel: CancellationToken,
+    device: Arc<OnceLock<(String, Uuid)>>,
 }
 
 impl Drop for Relay {
@@ -40,6 +46,7 @@ struct Route {
     upstream: String,
     cookie: String,
     local_cookie: String,
+    device: Arc<OnceLock<(String, Uuid)>>,
     cancel: CancellationToken,
 }
 
@@ -55,11 +62,13 @@ impl Relay {
         let mut url = Url::parse(&format!("http://{local}/"))?;
         url.set_query(pairing.query());
         let cancel = CancellationToken::new();
+        let device = Arc::new(OnceLock::new());
         let route = Route {
             local,
             upstream: format!("127.0.0.1:{port}"),
             cookie: format!("wingmate_share_{port}"),
             local_cookie: format!("wingmate_relay_{}", Uuid::new_v4().simple()),
+            device: device.clone(),
             cancel: cancel.clone(),
         };
         let dial = Arc::new(dial);
@@ -99,7 +108,11 @@ impl Relay {
                 });
             }
         });
-        Ok((Self { cancel }, url))
+        Ok((Self { cancel, device }, url))
+    }
+
+    pub(super) fn bind_device(&self, host_id: String, proof: Uuid) {
+        let _ = self.device.set((host_id, proof));
     }
 }
 
@@ -251,6 +264,21 @@ where
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"));
     let downstream = websocket.then(|| hyper::upgrade::on(&mut request));
     rewrite_request(request.headers_mut(), route, websocket)?;
+    request.headers_mut().remove("x-wingmate-device");
+    request.headers_mut().remove("x-wingmate-host-id");
+    if request.method() == Method::POST
+        && request.uri().path() == "/"
+        && request.uri().query() == Some("auth")
+    {
+        if let Some((host_id, proof)) = route.device.get() {
+            request
+                .headers_mut()
+                .insert("x-wingmate-host-id", host_id.parse()?);
+            request
+                .headers_mut()
+                .insert("x-wingmate-device", format!("desktop:{proof}").parse()?);
+        }
+    }
     let stream = tokio::time::timeout(Duration::from_secs(8), dial()).await??;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
@@ -302,6 +330,7 @@ mod tests {
             upstream: "127.0.0.1:8746".into(),
             cookie: "wingmate_share_8746".into(),
             local_cookie: "wingmate_relay_test".into(),
+            device: Arc::default(),
             cancel: CancellationToken::new(),
         }
     }

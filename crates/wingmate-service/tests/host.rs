@@ -79,6 +79,129 @@ fn tunnel_ready(endpoint: &host::Endpoint) -> Result<String> {
 }
 
 #[test]
+fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<()> {
+    use host::ShareCommand::{Enable, Pair, PairLocal, Status};
+    use serde_json::{json, Value};
+    let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());
+    let home = tempfile::tempdir()?;
+    let child = spawn(home.path())?;
+    let mut guard = Host { child, home };
+    let endpoint = wait(guard.home.path())?;
+    let share = |command| host::share(&endpoint, &command);
+    let status = share(Status)?;
+    let host_id = status.host_id.to_string();
+    let address = status
+        .suggested_address
+        .context("缺少测试用内网 IPv4 地址")?;
+    let enabled = share(Enable {
+        address: Some(address),
+    })?;
+    let local = format!("http://{}", enabled.local_address.unwrap());
+    let lan = format!("http://{}", enabled.address.unwrap());
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    for origin in [&local, &lan] {
+        let identity: Value = client.get(format!("{origin}/_wingmate")).send()?.json()?;
+        assert_eq!(identity["host_id"], host_id);
+    }
+    let selector = client.get(format!("{local}/_wingmate/hosts")).send()?;
+    assert_eq!(selector.status(), 200);
+    assert_eq!(selector.headers()["referrer-policy"], "origin");
+    let target = client.get(format!("{lan}/_wingmate/host-connect")).send()?;
+    assert_eq!(target.status(), 200);
+    assert_eq!(target.headers()["referrer-policy"], "no-referrer");
+    let pair = |origin: &str, command| -> Result<String> {
+        let link = share(command)?.pairing_url.context("缺少配对链接")?;
+        let code = link.split_once("?auth=").context("配对链接格式错误")?.1;
+        let reply = client
+            .post(format!("{origin}/?auth"))
+            .header("Origin", origin)
+            .body(code.to_owned())
+            .send()?
+            .error_for_status()?;
+        reply
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .map(|value| Ok(value.to_str()?.split(';').next().unwrap().to_owned()))
+            .collect::<Result<Vec<String>>>()
+            .map(|cookies| cookies.join("; "))
+    };
+    let web_share = |origin: &str, cookie: &str, command: Value| {
+        client
+            .post(format!("{origin}/_wingmate/share"))
+            .header("Origin", origin)
+            .header("Cookie", cookie)
+            .json(&command)
+            .send()
+    };
+    let session = |origin: &str, cookie: &str| {
+        client
+            .get(format!("{origin}/_wingmate/session"))
+            .header("Cookie", cookie)
+            .send()
+    };
+    let local_cookie = pair(&local, PairLocal)?;
+    let lan_cookie = pair(&lan, Pair)?;
+    assert_eq!(share(Status)?.devices.len(), 2);
+    let code: Value = web_share(&local, &local_cookie, json!({"action":"link_device"}))?
+        .error_for_status()?
+        .json()?;
+    let join = json!({"action":"link_device", "code": code["code"]});
+    let linked: Value = web_share(&lan, &lan_cookie, join.clone())?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(web_share(&lan, &lan_cookie, join)?.status(), 400);
+    let devices = share(Status)?.devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(linked["device_id"], devices[0].device_id.to_string());
+    assert_eq!(devices[0].access.len(), 2);
+    let visible: Value = web_share(&lan, &lan_cookie, json!({"action":"status"}))?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(visible["devices"][0]["access"], json!(["lan"]));
+    let logout = client
+        .post(format!("{lan}/_wingmate/logout"))
+        .header("Origin", &lan)
+        .header("Cookie", &lan_cookie)
+        .send()?;
+    assert_eq!(logout.status(), 204);
+    assert_eq!(session(&lan, &lan_cookie)?.status(), 401);
+    assert_eq!(session(&local, &local_cookie)?.status(), 204);
+
+    let proof = format!("desktop:{}", uuid::Uuid::new_v4());
+    let lan_cookie = pair(&lan, Pair)?;
+    for (origin, cookie) in [(&local, &local_cookie), (&lan, &lan_cookie)] {
+        let bound = client
+            .post(format!("{origin}/_wingmate/session"))
+            .header("Origin", origin)
+            .header("Cookie", cookie)
+            .header("X-Wingmate-Host-Id", &host_id)
+            .header("X-Wingmate-Device", &proof)
+            .send()?;
+        assert_eq!(bound.status(), 204);
+    }
+    let devices = share(Status)?.devices;
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].access.len(), 2);
+    let device = devices[0].device_id;
+    host::call(&endpoint, "shutdown", None)?;
+    assert!(guard.child.wait()?.success());
+    guard.child = spawn(guard.home.path())?;
+    let endpoint = wait(guard.home.path())?;
+    let restored = host::share(&endpoint, &Status)?;
+    assert_eq!(restored.host_id.to_string(), host_id);
+    assert_eq!(restored.devices[0].device_id, device);
+    host::share(&endpoint, &host::ShareCommand::Revoke { device_id: device })?;
+    assert_eq!(session(&local, &local_cookie)?.status(), 401);
+    assert_eq!(session(&lan, &lan_cookie)?.status(), 401);
+    Ok(())
+}
+
+#[test]
 fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     use host::{ShareCommand as Share, TunnelMode};
     use serde_json::{json, Value};
@@ -552,7 +675,7 @@ fn lan_password_issues_a_revocable_session_and_is_limited_to_lan() -> Result<()>
     host::share(
         &endpoint,
         &Share::Revoke {
-            id: status.devices[0].id,
+            device_id: status.devices[0].device_id,
         },
     )?;
     assert_eq!(session()?.status(), 401);
@@ -821,23 +944,23 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     let status: Value = share_from_lan(json!({"action": "status"}))?
         .error_for_status()?
         .json()?;
-    let current = &status["current_device"];
+    let current = &status["current_device_id"];
     let current_id = uuid::Uuid::parse_str(current.as_str().unwrap())?;
     let local_device = share(Status)?
         .devices
         .into_iter()
-        .find(|device| device.id != current_id)
+        .find(|device| device.device_id != current_id)
         .unwrap();
     assert_eq!(status["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(*current, status["devices"][0]["id"]);
+    assert_eq!(*current, status["devices"][0]["device_id"]);
     assert!(status.get("local_address").is_none());
     assert!(status["tunnel"].get("named_service").is_none());
     assert_eq!(
-        share_from_lan(json!({"action": "revoke", "id": current}))?.status(),
+        share_from_lan(json!({"action": "revoke", "device_id": current}))?.status(),
         400
     );
     assert_eq!(
-        share_from_lan(json!({"action": "revoke", "id": local_device.id}))?.status(),
+        share_from_lan(json!({"action": "revoke", "device_id": local_device.device_id}))?.status(),
         409
     );
 
@@ -868,8 +991,8 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     assert_eq!(devices.len(), 2);
     let invited_id = &devices
         .iter()
-        .find(|device| &device["id"] != current)
-        .unwrap()["id"];
+        .find(|device| &device["device_id"] != current)
+        .unwrap()["device_id"];
     assert_eq!(
         client
             .get(url("/"))
@@ -978,7 +1101,7 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
         assert_ne!(socket.read_line(&mut line)?, 0);
     }
     assert_eq!(
-        share_from_lan(json!({"action": "revoke", "id": invited_id}))?.status(),
+        share_from_lan(json!({"action": "revoke", "device_id": invited_id}))?.status(),
         200
     );
     assert_eq!(socket.read_line(&mut line)?, 0);

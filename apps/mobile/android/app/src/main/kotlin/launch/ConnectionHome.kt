@@ -177,10 +177,11 @@ internal class ConnectionHome(
                 val worker = Thread.currentThread()
                 val result = runCatching {
                     val history = connections.store.entries()
-                    val saved = history.associateBy { it.origin }
+                    val saved = history.associateBy { it.key }
                     fun label(host: DiscoveredHost) =
                         host to
-                            (saved[host.previousOrigin]?.name?.takeIf { it.isNotBlank() }
+                            (saved[host.key]?.name?.takeIf { it.isNotBlank() }
+                                ?: saved[host.previousOrigin]?.name?.takeIf { it.isNotBlank() }
                                 ?: host.identity.name)
                     discoverConnections(activity, history, recentOnly) { partial.add(label(it)) }
                         .map(::label)
@@ -233,7 +234,7 @@ internal class ConnectionHome(
         )
         var selected: DiscoveredHost? = null
         var opened: LinearLayout? = null
-        for ((host, name) in hosts) {
+        for ((host, name) in hosts.distinctBy { it.first.key }) {
             val row =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL

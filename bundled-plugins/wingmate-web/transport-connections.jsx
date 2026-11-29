@@ -489,9 +489,11 @@ export function createTransportConnections(
     );
   }
 
-  function SshConnections({ bridge, onBusy, busy }) {
+  function SshConnections({ bridge, onBusy, busy, initialProfile }) {
     const [profiles, setProfiles] = useState(null);
-    const [selection, setSelection] = useState(null);
+    const [selection, setSelection] = useState(
+      initialProfile ? { mode: 'saved', id: initialProfile } : null,
+    );
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
     const loading = useRef(0);
@@ -577,6 +579,11 @@ export function createTransportConnections(
         {error && (
           <span role="alert" style={alertStyle}>
             {error}
+          </span>
+        )}
+        {selection?.id && profiles && !selected && (
+          <span role="status" style={detailStyle}>
+            所选 SSH 配置已删除，请重新选择。
           </span>
         )}
         {(selected || selection?.mode === 'new') && (
@@ -667,11 +674,16 @@ export function createTransportConnections(
     );
   }
 
-  function WslConnections({ bridge, onBusy }) {
+  function WslConnections({
+    bridge,
+    onBusy,
+    initialDistro,
+    initialExecutable,
+  }) {
     const [distros, setDistros] = useState([]);
     const [stored, setStored] = useState(null);
-    const [distro, setDistro] = useState('');
-    const [executable, setExecutable] = useState('');
+    const [distro, setDistro] = useState(initialDistro ?? '');
+    const [executable, setExecutable] = useState(initialExecutable ?? '');
     const [status, setStatus] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(true);
@@ -690,13 +702,30 @@ export function createTransportConnections(
           const preferred = items.includes(wsl?.distro)
             ? wsl.distro
             : (items[0] ?? '');
-          const next = items.includes(distro) ? distro : preferred;
+          const requested = distro || initialDistro;
+          const next = requested
+            ? items.includes(requested)
+              ? requested
+              : ''
+            : preferred;
           setDistros(items);
           setStored(wsl);
           setDistro(next);
           if (next !== distro)
-            setExecutable(next === wsl?.distro ? (wsl.executable ?? '') : '');
-          setStatus(items.length ? '' : '请先在 Windows 中安装 WSL 发行版。');
+            setExecutable(
+              next === initialDistro
+                ? (initialExecutable ?? '')
+                : next === wsl?.distro
+                  ? (wsl.executable ?? '')
+                  : '',
+            );
+          setStatus(
+            !items.length
+              ? '请先在 Windows 中安装 WSL 发行版。'
+              : requested && !next
+                ? '所选发行版已不可用，请重新选择。'
+                : '',
+          );
         })
         .catch((reason) => {
           if (current) {
@@ -711,7 +740,7 @@ export function createTransportConnections(
       return () => {
         current = false;
       };
-    }, [bridge, loading, distro]);
+    }, [bridge, loading, distro, initialDistro, initialExecutable]);
 
     async function submit(event) {
       event.preventDefault();
@@ -750,7 +779,11 @@ export function createTransportConnections(
                   const name = event.target.value;
                   setDistro(name);
                   setExecutable(
-                    name === stored?.distro ? (stored.executable ?? '') : '',
+                    name === initialDistro
+                      ? (initialExecutable ?? '')
+                      : name === stored?.distro
+                        ? (stored.executable ?? '')
+                        : '',
                   );
                 }}
               >

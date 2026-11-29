@@ -112,6 +112,21 @@ pub fn share(endpoint: &Endpoint, command: &ShareCommand) -> Result<ShareStatus>
     call_local(endpoint, "/share", command)
 }
 
+pub fn desktop_ticket(endpoint: &Endpoint, instance: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Ticket {
+        pairing_url: Option<String>,
+    }
+    let reply: Ticket = call_local(
+        endpoint,
+        "/share",
+        &ShareCommand::DesktopSession {
+            instance: instance.into(),
+        },
+    )?;
+    reply.pairing_url.context("管理服务未提供桌面连接凭据")
+}
+
 fn call_local<T: serde::de::DeserializeOwned>(
     endpoint: &Endpoint,
     path: &str,
@@ -159,8 +174,52 @@ pub fn publish(path: &Path, value: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+fn persistent_id(home: &Path, name: &str) -> Result<uuid::Uuid> {
+    use std::io::{ErrorKind, Write};
+    let path = home.join(name);
+    match fs::read(&path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let id = uuid::Uuid::new_v4();
+            let mut file = tempfile::NamedTempFile::new_in(home)?;
+            file.write_all(&serde_json::to_vec(&id)?)?;
+            match file.persist_noclobber(&path) {
+                Ok(_) => Ok(id),
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                    Ok(serde_json::from_slice(&fs::read(&path)?)?)
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A desktop installation presents a different proof to each managed host.
+pub fn desktop_device_proof(home: &Path, host_id: uuid::Uuid) -> Result<uuid::Uuid> {
+    let secret = persistent_id(home, "desktop-identity.json").context("无法读取桌面客户端身份")?;
+    let digest = Sha256::digest(format!("{secret}\n{host_id}"));
+    Ok(uuid::Builder::from_random_bytes(digest[..16].try_into().unwrap()).into_uuid())
+}
+
+pub(super) fn paired_device_id(host_id: uuid::Uuid, proof: uuid::Uuid) -> uuid::Uuid {
+    let mut hash = Sha256::new();
+    hash.update(host_id.as_bytes());
+    hash.update(proof.as_bytes());
+    let hash = hash.finalize();
+    uuid::Builder::from_random_bytes(hash[..16].try_into().unwrap()).into_uuid()
+}
+
+pub fn desktop_device_id(home: &Path, host_id: uuid::Uuid) -> Result<uuid::Uuid> {
+    Ok(paired_device_id(
+        host_id,
+        desktop_device_proof(home, host_id)?,
+    ))
+}
+
 pub(super) struct Manager {
     pub(super) home: PathBuf,
+    pub(super) host_id: uuid::Uuid,
     endpoint: Endpoint,
     stopping: AtomicBool,
     mutations: Mutex<()>,
@@ -217,6 +276,7 @@ impl Manager {
 pub fn run(home: &Path, ports: &'static [u16]) -> Result<()> {
     fs::create_dir_all(home)?;
     let _owner = try_lock(home)?.context("管理服务已经运行")?;
+    let host_id = persistent_id(home, "host-id.json").context("无法读取主机 ID")?;
     let server =
         Arc::new(tiny_http::Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?);
     let endpoint = Endpoint {
@@ -230,6 +290,7 @@ pub fn run(home: &Path, ports: &'static [u16]) -> Result<()> {
     };
     let manager = Arc::new(Manager {
         home: home.to_owned(),
+        host_id,
         endpoint,
         stopping: AtomicBool::new(false),
         mutations: Mutex::new(()),

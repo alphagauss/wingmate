@@ -31,7 +31,10 @@ import androidx.webkit.WebViewFeature
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.localEngineSettings
 import dev.wingmate.mobile.remote.ConnectionFlow
+import dev.wingmate.mobile.remote.DiscoveredHost
 import dev.wingmate.mobile.remote.addManagementButton
+import dev.wingmate.mobile.remote.confirmConnection
+import dev.wingmate.mobile.remote.inspectConnection
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.AppSettings
 import dev.wingmate.mobile.settings.LocalEngineSettings
@@ -56,6 +59,8 @@ class WorkbenchActivity : AppCompatActivity() {
     private lateinit var workbench: FrameLayout
     private lateinit var root: FrameLayout
     private var loadFailed = false
+    private var confirmingHost = false
+    private var confirmedHost = false
     private var paused = true
     private var localToken: String? = null
     private val notifications =
@@ -212,7 +217,10 @@ class WorkbenchActivity : AppCompatActivity() {
             appSettings::open,
         )
         if (fromStartup) loading.enter()
-        webView.loadUrl(link)
+        val verifiedGateway = !localCurrent && intent.getStringExtra("hostId") != null
+        webView.loadUrl(
+            if (verifiedGateway && origin.query == null) "$activeOrigin/_wingmate/open" else link,
+        )
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -361,6 +369,13 @@ class WorkbenchActivity : AppCompatActivity() {
                 val current = Uri.parse(url)
                 if (!sameOrigin(current)) return
                 bridge.finished()
+                if (
+                    !intent.getBooleanExtra("localAgent", false) &&
+                        current.path == "/" &&
+                        current.query == null
+                ) {
+                    confirmRemoteHost()
+                }
                 if (clearPairingHistory && current.getQueryParameter(pairingParameter) == null) {
                     view.clearHistory()
                     CookieManager.getInstance().flush()
@@ -405,6 +420,29 @@ class WorkbenchActivity : AppCompatActivity() {
             appSettings.refresh()
             applyNotificationFocus()
         }
+    }
+
+    private fun confirmRemoteHost() {
+        if (confirmingHost || confirmedHost) return
+        confirmingHost = true
+        val origin = activeOrigin
+        val expected = intent.getStringExtra("hostId")
+        Thread {
+            val identity =
+                inspectConnection(origin)?.takeIf { expected == null || it.id == expected }
+            val confirmed = identity?.takeIf {
+                runCatching { confirmConnection(connections.store, DiscoveredHost(origin, it)) }
+                    .getOrDefault(false)
+            }
+            runOnUiThread {
+                confirmingHost = false
+                if (isFinishing || isDestroyed || origin != activeOrigin || confirmed == null)
+                    return@runOnUiThread
+                connections.store.remember(origin, confirmed)
+                confirmedHost = true
+            }
+        }
+            .start()
     }
 
     override fun onPause() {

@@ -827,7 +827,7 @@ try {
     } = await cli('share-status');
     await Promise.all([
       once(socket, 'close', { signal: AbortSignal.timeout(8000) }),
-      cli('share-revoke', true, device.id),
+      cli('share-revoke', true, device.device_id),
     ]);
   } finally {
     socket.terminate();

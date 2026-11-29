@@ -175,6 +175,7 @@ pub(super) async fn save_ssh_profile(
             label.chars().count() <= 60 && !label.chars().any(char::is_control),
             "请输入有效的备注"
         );
+        let mut destination_changed = false;
         update(&home, SSH, |records: &mut Vec<SshProfile>| {
             ensure!(
                 !records
@@ -191,10 +192,15 @@ pub(super) async fn save_ssh_profile(
                     remove_credential(&home, id)?;
                 }
             }
+            destination_changed = !record.target.same_account(&target)
+                || record.target.executable != target.executable;
             record.label = label;
             record.target = target;
             Ok(())
         })?;
+        if destination_changed {
+            remote::remove_transport(&home, &id)?;
+        }
         Profiles::read(&home)
     })
     .await?;
@@ -221,6 +227,7 @@ pub(super) async fn delete_ssh_profile(
             }
             Ok(())
         })?;
+        remote::remove_transport(&home, &id)?;
         Profiles::read(&home)
     })
     .await?;
@@ -238,6 +245,7 @@ fn record_ssh(
 ) -> Result<Vec<SshProfile>> {
     let mut created = None;
     let mut obsolete = Vec::new();
+    let mut evicted = Vec::new();
     let requested_executable = if installed {
         target.executable.clone()
     } else {
@@ -291,17 +299,21 @@ fn record_ssh(
         }
         records.insert(0, record);
         if records.len() > MAX_SSH {
-            obsolete.extend(
-                records
-                    .drain(MAX_SSH..)
-                    .filter_map(|record| record.credential),
-            );
+            for record in records.drain(MAX_SSH..) {
+                obsolete.extend(record.credential);
+                evicted.push(record.id);
+            }
         }
         Ok(())
     });
     if result.is_ok() {
         for id in obsolete {
             clean_credential(home, id);
+        }
+        for id in evicted {
+            if let Err(error) = remote::remove_transport(home, &id) {
+                eprintln!("无法移除已淘汰的 SSH 入口：{error:#}");
+            }
         }
     } else if let Some(id) = created {
         clean_credential(home, id);
@@ -316,7 +328,7 @@ pub(super) async fn remember_ssh(
     secret: Option<String>,
     remember_secret: bool,
     installed: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let home = desktop.home.clone();
     blocking(move || {
         record_ssh(
@@ -327,7 +339,7 @@ pub(super) async fn remember_ssh(
             remember_secret,
             installed,
         )
-        .map(drop)
+        .map(|profiles| profiles[0].id.clone())
     })
     .await
 }

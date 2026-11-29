@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 pub use wingmate_service::host::{
-    ShareCommand, ShareStatus, Status as HostStatus, TunnelMode, DEV_WEB_PORTS, WEB_PORTS,
+    desktop_device_id, desktop_device_proof, ShareCommand, ShareStatus, Status as HostStatus,
+    TunnelMode, DEV_WEB_PORTS, WEB_PORTS,
 };
 use wingmate_service::{engine, host, runtime::Runtime};
 
@@ -89,14 +90,7 @@ pub fn desktop_session(home: &Path, service: &str, instance: &str) -> Result<Str
         endpoint.instance == service,
         "管理服务实例已更换，请重新连接"
     );
-    host::share(
-        &endpoint,
-        &ShareCommand::DesktopSession {
-            instance: instance.into(),
-        },
-    )?
-    .pairing_url
-    .context("管理服务未提供桌面连接凭据")
+    host::desktop_ticket(&endpoint, instance)
 }
 
 pub fn dsh_entry(home: &Path, state: &Snapshot) -> Result<std::path::PathBuf> {

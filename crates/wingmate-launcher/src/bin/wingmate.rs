@@ -76,7 +76,7 @@ fn run() -> Result<()> {
         }
         Some("share-password-disable") => Some(ShareCommand::LanPasswordDisable),
         Some("share-revoke") => Some(ShareCommand::Revoke {
-            id: args
+            device_id: args
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("缺少设备 ID"))?
                 .parse()?,

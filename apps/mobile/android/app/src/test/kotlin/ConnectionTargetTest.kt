@@ -6,6 +6,25 @@ import org.junit.Test
 
 class ConnectionTargetTest {
     @Test
+    fun reassignedAddressBelongsOnlyToItsNewHost() {
+        val lan = "http://192.168.1.8:8746"
+        val oldPublic = "https://old.example.org"
+        val newPublic = "https://new.example.org"
+        val history =
+            listOf(
+                SavedConnection(lan, "旧备注", "old", "旧主机", listOf(lan, oldPublic)),
+                SavedConnection(newPublic, "新备注", "new", "新主机"),
+            )
+        assertEquals(
+            listOf(
+                SavedConnection(lan, "新备注", "new", "新主机", listOf(lan, newPublic)),
+                SavedConnection(oldPublic, "旧备注", "old", "旧主机"),
+            ),
+            rememberConnection(history, lan, HostIdentity("新主机", true, "new")),
+        )
+    }
+
+    @Test
     fun scansThePrimaryAndBackupPortsForEachHost() {
         val release = lanCandidates("192.168.1.8", debug = false).toList()
         assertEquals(

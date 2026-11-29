@@ -1,5 +1,7 @@
 package dev.wingmate.mobile.remote
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.transition.AutoTransition
 import android.transition.TransitionManager
@@ -52,7 +54,7 @@ internal class RemoteHostSettings(
             if (localCurrent) labels["localAgent.workbench"]
             else
                 current?.let { origin ->
-                    (flow.store.entries().firstOrNull { it.origin == origin }
+                    (flow.store.entries().firstOrNull { origin in it.origins }
                             ?: SavedConnection(origin))
                         .label
                 }
@@ -81,7 +83,7 @@ internal class RemoteHostSettings(
     private fun render() {
         val body = content ?: return
         val entries = flow.store.entries()
-        val recent = entries.filterNot { it.origin == current }
+        val recent = entries.filterNot { current in it.origins }
         if (selected != null) flow.cancelConnection()
         selected = null
         openPassword = null
@@ -92,7 +94,7 @@ internal class RemoteHostSettings(
                 if (current != null) {
                     addView(
                         hostRow(
-                            entries.firstOrNull { it.origin == current }
+                            entries.firstOrNull { current in it.origins }
                                 ?: SavedConnection(current),
                         ),
                     )
@@ -164,8 +166,8 @@ internal class RemoteHostSettings(
     }
 
     private fun hostRow(entry: SavedConnection): View {
-        val active = entry.origin == current
-        val status = health[entry.origin]
+        val active = current in entry.origins
+        val status = health[(if (active) current else entry.key)]
         val connected = active && status != false
         val state =
             labels[
@@ -209,13 +211,13 @@ internal class RemoteHostSettings(
         TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
         openPassword?.removeAllViews()
         openPassword = null
-        if (selected == entry.origin) {
+        if (selected == entry.key) {
             selected = null
             return
         }
-        selected = entry.origin
+        selected = entry.key
         flow.select(entry) { message, host ->
-            if (selected != entry.origin || content !== list) return@select
+            if (selected != entry.key || content !== list) return@select
             TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
             openPassword = details
             if (message != null) details.addView(ui.text(message, 14f, ui.danger))
@@ -246,12 +248,18 @@ internal class RemoteHostSettings(
 
     private fun refresh() {
         if (checking) return
-        val origins = (flow.store.entries().map { it.origin } + listOfNotNull(current)).distinct()
-        if (origins.isEmpty()) return
+        val entries = flow.store.entries().associate { it.key to it.origins }.toMutableMap()
+        if (current != null) entries[current] = listOf(current)
+        if (entries.isEmpty()) return
         checking = true
-        val workers = Executors.newFixedThreadPool(minOf(origins.size, 5))
-        val results = origins.associateWith { origin ->
-            workers.submit<Boolean> { probeConnection(origin) }
+        val workers = Executors.newFixedThreadPool(minOf(entries.size, 5))
+        val results = entries.mapValues { (key, origins) ->
+            workers.submit<Boolean> {
+                val expected = key.takeUnless { it in origins }
+                origins.any { origin ->
+                    inspectConnection(origin)?.let { expected == null || it.id == expected } == true
+                }
+            }
         }
         workers.shutdown()
         Thread {
@@ -275,10 +283,16 @@ internal class RemoteHostSettings(
     private fun edit(entry: SavedConnection) {
         AlertDialog.Builder(activity)
             .setTitle(entry.label)
-            .setItems(arrayOf(labels["connection.rename"], labels["connection.delete"])) {
-                _,
-                selected ->
-                if (selected == 0) rename(entry) else delete(entry)
+            .setItems(
+                (listOf(labels["connection.rename"], labels["connection.delete"]) +
+                        listOfNotNull(entry.hostId?.let { labels["connection.hostDetails"] }))
+                    .toTypedArray(),
+            ) { _, selected ->
+                when (selected) {
+                    0 -> rename(entry)
+                    1 -> delete(entry)
+                    else -> details(entry)
+                }
             }
             .setNegativeButton(labels["common.cancel"], null)
             .show()
@@ -298,14 +312,28 @@ internal class RemoteHostSettings(
             .setNegativeButton(labels["common.cancel"], null)
             .setPositiveButton(labels["common.save"]) { _, _ ->
                 val name = input.text.toString().trim()
-                if (name.isNotEmpty()) flow.store.rename(entry.origin, name)
+                if (name.isNotEmpty()) flow.store.rename(entry.key, name)
                 render()
             }
             .show()
     }
 
+    private fun details(entry: SavedConnection) {
+        val id = entry.hostId ?: return
+        AlertDialog.Builder(activity)
+            .setTitle(entry.label)
+            .setMessage((listOf(id) + entry.origins).joinToString("\n"))
+            .setNegativeButton(labels["common.cancel"], null)
+            .setPositiveButton(labels["connection.copyHostId"]) { _, _ ->
+                activity
+                    .getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Wingmate", id))
+            }
+            .show()
+    }
+
     private fun delete(entry: SavedConnection) {
-        val active = entry.origin == current
+        val active = current in entry.origins
         AlertDialog.Builder(activity)
             .setTitle(labels["connection.delete"])
             .setMessage(
@@ -314,11 +342,13 @@ internal class RemoteHostSettings(
             )
             .setNegativeButton(labels["common.cancel"], null)
             .setPositiveButton(labels["connection.delete"]) { _, _ ->
-                flow.store.forget(entry.origin)
-                val secure = if (entry.origin.startsWith("https:")) "; Secure" else ""
+                flow.store.forget(entry.key)
                 val cookies = CookieManager.getInstance()
-                val name = sessionCookieName(entry.origin)
-                cookies.setCookie(entry.origin, "$name=; Path=/; Max-Age=0; HttpOnly$secure")
+                for (origin in entry.origins) {
+                    val secure = if (origin.startsWith("https:")) "; Secure" else ""
+                    val name = sessionCookieName(origin)
+                    cookies.setCookie(origin, "$name=; Path=/; Max-Age=0; HttpOnly$secure")
+                }
                 cookies.flush()
                 if (active) activity.finish() else render()
             }

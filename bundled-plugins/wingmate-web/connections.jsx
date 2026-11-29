@@ -111,7 +111,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 await navigator.clipboard.writeText(value);
                 setMessage('已复制');
               } catch {
-                setMessage('请手动复制链接');
+                setMessage('请手动复制');
               }
             }}
           >
@@ -121,9 +121,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             {message}
           </span>
         </div>
-        {message === '请手动复制链接' && (
-          <code style={valueStyle}>{value}</code>
-        )}
+        {message === '请手动复制' && <code style={valueStyle}>{value}</code>}
       </div>
     );
   }
@@ -642,39 +640,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     );
   }
 
-  function ConnectHost({ bridge }) {
-    const [history, setHistory] = useState([]);
+  function ConnectHost({ bridge, selection }) {
     const [address, setAddress] = useState('');
     const [hosts, setHosts] = useState([]);
     const [searching, setSearching] = useState(false);
     const [scanStatus, setScanStatus] = useState('');
     const [busy, setBusy] = useState(false);
-    const [removing, setRemoving] = useState(false);
     const [auth, setAuth] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const active = useRef(null);
     const addressInput = useRef(null);
-    const historyRead = useRef(0);
-    const restoreFocus = useRef(false);
-
     useEffect(() => {
-      let mounted = true;
-      const refresh = () => {
-        const id = ++historyRead.current;
-        return bridge
-          .connectionHistory()
-          .then((items) => {
-            if (mounted && id === historyRead.current) setHistory(items);
-          })
-          .catch((reason) => {
-            if (mounted && id === historyRead.current)
-              setError({ row: '', message: String(reason) });
-          });
-      };
-      refresh();
-      window.addEventListener('focus', refresh);
-      window.addEventListener('wingmate:connection-records', refresh);
       const reportHost = (id, host) => {
         if (active.current?.id !== id) return;
         active.current.count += 1;
@@ -682,9 +659,6 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       };
       window.wingmateLanHost = reportHost;
       return () => {
-        mounted = false;
-        window.removeEventListener('focus', refresh);
-        window.removeEventListener('wingmate:connection-records', refresh);
         delete window.wingmateLanHost;
         if (active.current) {
           bridge.cancelLanScan(active.current.id).catch(() => {});
@@ -694,28 +668,8 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }, [bridge]);
 
     useEffect(() => {
-      if (!removing && restoreFocus.current) {
-        restoreFocus.current = false;
-        addressInput.current?.focus();
-      }
-    }, [removing]);
-
-    async function remove(origin, row) {
-      if (busy || removing) return;
-      setRemoving(true);
-      try {
-        const items = await bridge.deleteWebHistory(origin);
-        historyRead.current++;
-        setHistory(items);
-        if (auth?.row === row) setAuth(null);
-        setError(null);
-        restoreFocus.current = true;
-      } catch (reason) {
-        setError({ row, message: String(reason) });
-      } finally {
-        setRemoving(false);
-      }
-    }
+      if (selection) connect(selection.route.origin, 'saved');
+    }, [selection]);
 
     function stopSearch() {
       if (!active.current) return;
@@ -756,8 +710,14 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       }
     }
 
-    async function connect(link, row, password, requested = link) {
-      if (busy || removing) return;
+    async function connect(
+      link,
+      row,
+      password,
+      requested = link,
+      expectedHostId,
+    ) {
+      if (busy) return;
       setBusy(true);
       setError(null);
       if (password === undefined) {
@@ -765,17 +725,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         setShowPassword(false);
       }
       try {
-        const result = await bridge.connectRemote(link, password, requested);
+        const result = await bridge.connectRemote(
+          link,
+          password,
+          requested,
+          expectedHostId,
+        );
         if (result.needs_password || result.needs_pairing) {
           setAuth({ ...result, row, requested });
         } else {
           setAddress('');
           setAuth(null);
           stopSearch();
-          bridge
-            .connectionHistory()
-            .then(setHistory)
-            .catch(() => {});
         }
       } catch (reason) {
         setError({ row, message: String(reason) });
@@ -803,7 +764,13 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   event.preventDefault();
                   const password =
                     event.currentTarget.elements.namedItem('password');
-                  connect(auth.origin, row, password.value, auth.requested);
+                  connect(
+                    auth.origin,
+                    row,
+                    password.value,
+                    auth.requested,
+                    auth.host_id,
+                  );
                   password.value = '';
                 }}
               >
@@ -846,7 +813,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       );
     }
 
-    function hostRow(origin, name, row, removable = false) {
+    function hostRow({ origin, name, host_id }, row) {
       return (
         <div key={row} data-row-key={origin}>
           <SettingRow
@@ -860,26 +827,19 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={busy || removing}
+                  disabled={busy}
                   aria-expanded={auth?.row === row}
                   onClick={() => {
                     if (auth?.row === row) {
                       setAuth(null);
                       setError(null);
                     } else {
-                      connect(origin, row);
+                      connect(origin, row, undefined, origin, host_id);
                     }
                   }}
                 >
                   连接
                 </Button>
-                {removable && bridge.deleteWebHistory && (
-                  <RemoveRecord
-                    name={origin}
-                    disabled={busy || removing}
-                    onClick={() => remove(origin, row)}
-                  />
-                )}
               </div>
             }
           >
@@ -912,7 +872,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 placeholder="http://192.168.1.10:8746 或 https://域名/"
                 style={{ width: '100%', minWidth: 0 }}
                 value={address}
-                disabled={busy || removing}
+                disabled={busy}
                 onChange={(event) => {
                   setAddress(event.target.value);
                   setAuth(null);
@@ -920,7 +880,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 }}
               />
             </div>
-            <Button type="submit" variant="primary" disabled={busy || removing}>
+            <Button type="submit" variant="primary" disabled={busy}>
               连接
             </Button>
           </div>
@@ -931,15 +891,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           )}
         </form>
         {authFor('')}
-        <section aria-label="最近连接" style={detailSection}>
-          <h2 style={detailHeading}>最近网页连接</h2>
-          <AnimatedRows rowKeys={history} style={{ position: 'relative' }}>
-            {history.map((origin) =>
-              hostRow(origin, null, `recent:${origin}`, true),
-            )}
-          </AnimatedRows>
-          {!history.length && <span style={detailStyle}>暂无最近连接</span>}
-        </section>
+        {authFor('saved')}
         <section aria-label="局域网主机" style={detailSection}>
           <SettingRow
             label="局域网主机"
@@ -960,17 +912,135 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               {scanStatus || '搜索同一网络中的 Wingmate 主机。'}
             </span>
           </SettingRow>
-          {hosts.map((host) =>
-            hostRow(host.origin, host.name, `scan:${host.origin}`),
-          )}
+          {hosts.map((host) => hostRow(host, `scan:${host.origin}`))}
         </section>
       </div>
+    );
+  }
+
+  function SavedHosts({ bridge, busy, select }) {
+    const [hosts, setHosts] = useState([]);
+    const [error, setError] = useState('');
+    const [removing, setRemoving] = useState(false);
+    const request = useRef(0);
+    useEffect(() => {
+      function refresh() {
+        const id = ++request.current;
+        bridge
+          .connectionHistory()
+          .then((items) => {
+            if (id === request.current) setHosts(items);
+          })
+          .catch((reason) => {
+            if (id === request.current) setError(String(reason));
+          });
+      }
+      refresh();
+      window.addEventListener('focus', refresh);
+      window.addEventListener('wingmate:connection-records', refresh);
+      return () => {
+        request.current++;
+        window.removeEventListener('focus', refresh);
+        window.removeEventListener('wingmate:connection-records', refresh);
+      };
+    }, [bridge]);
+    function keyFor(host) {
+      const [route] = host.routes;
+      return host.host_id || route.origin || route.profile_id || route.distro;
+    }
+    function routeName(route) {
+      return route.kind === 'web'
+        ? route.origin.startsWith('https:')
+          ? '公网'
+          : '局域网'
+        : route.kind.toUpperCase();
+    }
+    async function remove(key) {
+      setRemoving(true);
+      const id = ++request.current;
+      try {
+        const items = await bridge.forgetHost(key);
+        if (id === request.current) setHosts(items);
+        setError('');
+      } catch (reason) {
+        setError(String(reason));
+      } finally {
+        setRemoving(false);
+      }
+    }
+    return (
+      <section aria-label="我的主机" style={detailSection}>
+        <h2 style={detailHeading}>我的主机</h2>
+        {error && (
+          <span style={alertStyle} role="alert">
+            {error}
+          </span>
+        )}
+        <AnimatedRows rowKeys={hosts.map(keyFor)}>
+          {hosts.map((host) => {
+            const [primary] = host.routes;
+            const name =
+              host.name || primary.origin || primary.address || primary.distro;
+            return (
+              <div key={keyFor(host)} data-row-key={keyFor(host)}>
+                <SettingRow
+                  label={name}
+                  compact
+                  wrap
+                  control={
+                    <div style={actionsStyle}>
+                      <Button
+                        size="sm"
+                        disabled={busy || removing}
+                        onClick={() => select(primary)}
+                      >
+                        连接
+                      </Button>
+                      <RemoveRecord
+                        name={name}
+                        disabled={busy || removing}
+                        onClick={() => remove(keyFor(host))}
+                      />
+                    </div>
+                  }
+                >
+                  <details>
+                    <summary style={detailStyle}>
+                      {[...new Set(host.routes.map(routeName))].join(' · ')}
+                    </summary>
+                    {host.host_id && (
+                      <Copy value={host.host_id}>
+                        复制主机 ID · {host.host_id.slice(0, 8)}
+                      </Copy>
+                    )}
+                    <div style={actionsStyle}>
+                      {host.routes.map((route) => (
+                        <Button
+                          key={route.origin || route.profile_id || route.distro}
+                          size="sm"
+                          disabled={busy || removing}
+                          onClick={() => select(route)}
+                        >
+                          {routeName(route)} ·{' '}
+                          {route.origin || route.address || route.distro}
+                        </Button>
+                      ))}
+                    </div>
+                  </details>
+                </SettingRow>
+              </div>
+            );
+          })}
+        </AnimatedRows>
+      </section>
     );
   }
 
   function ConnectMethods({ bridge }) {
     const id = useId();
     const [method, setMethod] = useState('web');
+    const [selection, setSelection] = useState(null);
+    const selectionId = useRef(0);
     const [busy, setBusy] = useState(false);
     const tabs = [
       { value: 'web', label: '网页' },
@@ -982,15 +1052,25 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       panelId: id + '-' + item.value + '-panel',
       disabled: busy && item.value !== method,
     }));
-    if (!bridge.connectSsh) return <ConnectHost bridge={bridge} />;
     return (
       <div style={panels}>
+        <SavedHosts
+          bridge={bridge}
+          busy={busy}
+          select={(route) => {
+            setMethod(route.kind);
+            setSelection({ route, id: ++selectionId.current });
+          }}
+        />
         <div style={{ width: 'min(100%, 240px)' }}>
           <SegmentedTabs
             items={tabs}
             value={method}
             onChange={(value) => {
-              if (!busy) setMethod(value);
+              if (!busy) {
+                setSelection(null);
+                setMethod(value);
+              }
             }}
             label="连接方式"
             size="sm"
@@ -1006,11 +1086,23 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           >
             {method === value &&
               (value === 'web' ? (
-                <ConnectHost bridge={bridge} />
+                <ConnectHost bridge={bridge} selection={selection} />
               ) : value === 'ssh' ? (
-                <SshConnections bridge={bridge} onBusy={setBusy} busy={busy} />
+                <SshConnections
+                  key={selection?.id}
+                  bridge={bridge}
+                  onBusy={setBusy}
+                  busy={busy}
+                  initialProfile={selection?.route.profile_id}
+                />
               ) : (
-                <WslConnections bridge={bridge} onBusy={setBusy} />
+                <WslConnections
+                  key={selection?.id}
+                  bridge={bridge}
+                  onBusy={setBusy}
+                  initialDistro={selection?.route.distro}
+                  initialExecutable={selection?.route.executable}
+                />
               ))}
           </div>
         ))}
@@ -1030,11 +1122,27 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const [mode, setMode] = useState();
     const [expanded, setExpanded] = useState(0);
     const [confirmation, setConfirmation] = useState(null);
+    const [deviceLink, setDeviceLink] = useState('');
+    const [linkingDevice, setLinkingDevice] = useState(false);
     const updating = useRef(false);
     const sequence = useRef(0);
     const report = (reason) => setError(String(reason));
     const confirm = (label, description, command) =>
       setConfirmation({ label, description, command });
+
+    async function linkBrowser(code) {
+      setError('');
+      setLinkingDevice(true);
+      try {
+        const reply = await bridge.share({ action: 'link_device', code });
+        setDeviceLink(reply.code ?? '');
+        await run();
+      } catch (reason) {
+        report(reason);
+      } finally {
+        setLinkingDevice(false);
+      }
+    }
 
     async function run(command = { action: 'status' }) {
       if (updating.current) return;
@@ -1125,7 +1233,16 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }, []);
 
     const tabs = Object.entries(tabLabels)
-      .filter(([value]) => value !== 'connect' || bridge.connectRemote)
+      .filter(
+        ([value]) =>
+          value !== 'connect' ||
+          bridge.connectRemote ||
+          status?.devices.some(
+            (device) =>
+              device.device_id === status.current_device_id &&
+              device.kind === 'browser',
+          ),
+      )
       .map(([value, label]) => ({
         value,
         label,
@@ -1134,6 +1251,17 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       }));
     return (
       <div style={detailSection}>
+        {status?.host_id && (
+          <SettingRow
+            label={status.host_name || '当前主机'}
+            compact
+            control={
+              <Copy value={status.host_id}>
+                复制主机 ID · {status.host_id.slice(0, 8)}
+              </Copy>
+            }
+          />
+        )}
         <div style={{ width: 'min(100%, 390px)', marginBottom: 4 }}>
           <SegmentedTabs
             items={tabs}
@@ -1170,9 +1298,17 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 }}
               />
             )}
-            {value === 'connect' && tab === value && (
-              <ConnectMethods bridge={bridge} />
-            )}
+            {value === 'connect' &&
+              tab === value &&
+              (bridge.connectRemote ? (
+                <ConnectMethods bridge={bridge} />
+              ) : (
+                <Button
+                  onClick={() => window.location.assign('/_wingmate/hosts')}
+                >
+                  打开我的主机
+                </Button>
+              ))}
             {value === 'devices' && status && (
               <section aria-label="已配对设备" style={detailSection}>
                 <SettingRow
@@ -1195,39 +1331,99 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 )}
                 {status.devices.map((device, index) => (
                   <SettingRow
-                    key={device.id}
-                    label={device.id.slice(0, 8)}
+                    key={device.device_id}
+                    label={
+                      {
+                        desktop: 'Wingmate 桌面',
+                        android: 'Wingmate Android',
+                        browser: '浏览器',
+                      }[device.kind]
+                    }
                     last={index === status.devices.length - 1}
                     control={
-                      device.id === status.current_device ? undefined : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={pending}
-                          onClick={() =>
-                            confirm(
-                              '撤销设备',
-                              '该设备的连接会断开，再次访问时需重新配对。',
-                              { action: 'revoke', id: device.id },
-                            )
-                          }
-                        >
-                          撤销
-                        </Button>
-                      )
+                      <div style={actionsStyle}>
+                        <Copy value={device.device_id}>复制设备 ID</Copy>
+                        {device.device_id !== status.current_device_id && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={pending}
+                            onClick={() =>
+                              confirm(
+                                '撤销设备',
+                                '该设备的连接会断开，再次访问时需重新配对。',
+                                {
+                                  action: 'revoke',
+                                  device_id: device.device_id,
+                                },
+                              )
+                            }
+                          >
+                            撤销
+                          </Button>
+                        )}
+                      </div>
                     }
                   >
-                    <span style={detailStyle}>
-                      {
-                        { local: '本机', lan: '局域网', public: '公网' }[
-                          device.access
-                        ]
-                      }{' '}
+                    <span style={detailStyle} title={device.device_id}>
+                      {device.device_id.slice(0, 8)}
+                      {' · '}
+                      {device.access
+                        .map(
+                          (entry) =>
+                            ({ local: '本机', lan: '局域网', public: '公网' })[
+                              entry
+                            ],
+                        )
+                        .join('、')}{' '}
                       · {new Date(device.paired_at * 1000).toLocaleString()}
-                      {device.id === status.current_device && ' · 当前设备'}
+                      {device.device_id === status.current_device_id &&
+                        ' · 当前设备'}
                     </span>
                   </SettingRow>
                 ))}
+                {status.devices.some(
+                  (device) =>
+                    device.device_id === status.current_device_id &&
+                    device.kind === 'browser',
+                ) && (
+                  <details>
+                    <summary>关联到已有设备</summary>
+                    <p style={detailStyle}>
+                      在已配对的另一个入口生成关联码，再在这里输入。关联码五分钟内有效。
+                    </p>
+                    <div style={actionsStyle}>
+                      <Button
+                        size="sm"
+                        disabled={linkingDevice}
+                        onClick={() => linkBrowser()}
+                      >
+                        生成关联码
+                      </Button>
+                      {deviceLink && <Copy value={deviceLink}>复制关联码</Copy>}
+                    </div>
+                    <form
+                      style={actionsStyle}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        const input =
+                          event.currentTarget.elements.namedItem('code');
+                        linkBrowser(input.value.trim());
+                      }}
+                    >
+                      <Input
+                        name="code"
+                        aria-label="关联码"
+                        placeholder="关联码"
+                        autoComplete="off"
+                        required
+                      />
+                      <Button type="submit" size="sm" disabled={linkingDevice}>
+                        关联
+                      </Button>
+                    </form>
+                  </details>
+                )}
               </section>
             )}
           </div>

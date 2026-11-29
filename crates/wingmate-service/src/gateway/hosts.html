@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>我的主机 · Wingmate</title>
+  <style>
+  :root {
+    color-scheme: light dark;
+    font:
+      16px / 1.5 system-ui,
+      sans-serif;
+  }
+  body {
+    margin: 2rem 1rem;
+  }
+  main {
+    max-width: 36rem;
+    margin: auto;
+  }
+  form,
+  li,
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.5rem 0.75rem;
+  }
+  form input,
+  li > div {
+    flex: 1 1 12rem;
+    min-width: 0;
+  }
+  ul {
+    list-style: none;
+    padding: 0;
+  }
+  li {
+    border-bottom: 1px solid GrayText;
+    padding: 0.75rem 0;
+  }
+  button,
+  input {
+    font: inherit;
+    padding: 0.35rem 0.55rem;
+  }
+  code,
+  summary {
+    overflow-wrap: anywhere;
+  }
+  [hidden] {
+    display: none;
+  }
+  </style>
+  <main>
+    <h1 id="heading">我的主机</h1>
+    <p id="message" role="status" aria-live="polite"></p>
+    <section id="selector" hidden>
+      <p id="current-site" hidden><a href="/_wingmate/open">打开当前主机</a></p>
+      <label for="address">连接地址或配对链接</label>
+      <form id="add-host">
+        <input
+          id="address"
+          type="url"
+          autocomplete="off"
+          maxlength="2048"
+          required
+        >
+        <button>连接</button>
+      </form>
+      <ul id="hosts"></ul>
+    </section>
+    <section id="connect" hidden>
+      <form id="login" method="post" hidden>
+        <label for="password">局域网密码</label>
+        <input
+          id="password"
+          type="password"
+          autocomplete="current-password"
+          maxlength="256"
+          required
+        >
+        <button>连接</button>
+      </form>
+      <p><a id="back">返回我的主机</a></p>
+    </section>
+  </main>
+  <script src="/_wingmate/hosts.js" type="module"></script>
+</html>

@@ -104,7 +104,11 @@ pub(super) async fn scan(
 
     let publish = |url: Url, identity: Identity| -> Result<()> {
         authorized(webview, desktop, instance).map_err(anyhow::Error::msg)?;
-        let found = serde_json::json!({"origin": url.origin().ascii_serialization(), "name": identity.name});
+        let found = serde_json::json!({
+            "origin": url.origin().ascii_serialization(),
+            "name": identity.name,
+            "host_id": identity.host_id,
+        });
         webview.eval(format!("{guard}window.wingmateLanHost?.({scan}, {found})"))?;
         Ok(())
     };
@@ -113,11 +117,17 @@ pub(super) async fn scan(
         .filter_map(std::future::ready);
     let deadline = tokio::time::sleep(Duration::from_secs(16));
     tokio::pin!(deadline);
+    let mut published = HashSet::new();
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(true),
             next = probes.next() => match next {
-                Some((url, identity)) => publish(url, identity)?,
+                Some((url, identity)) => {
+                    let key = identity.host_id.clone().unwrap_or_else(|| url.origin().ascii_serialization());
+                    if published.insert(key) {
+                        publish(url, identity)?;
+                    }
+                }
                 None => return Ok(false),
             },
         }
