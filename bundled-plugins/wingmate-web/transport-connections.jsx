@@ -218,16 +218,13 @@ export function createTransportConnections(
     const editing = mode === 'edit';
     const saved = mode === 'saved';
     const target = profile?.target;
-    const [auth, setAuth] = useState(
-      editing && target.auth === 'agent' ? '' : (target?.auth ?? 'password'),
-    );
+    const [auth, setAuth] = useState(target?.auth ?? 'password');
     const [confirmation, setConfirmation] = useState(null);
     const [fingerprint, setFingerprint] = useState();
     const [secretVisible, setSecretVisible] = useState(false);
     const [enteringSecret, setEnteringSecret] = useState(false);
     const usingCredential = saved && profile.hasCredential && !enteringSecret;
-    const hasSecretField =
-      !editing && !usingCredential && (auth === 'password' || auth === 'key');
+    const hasSecretField = !editing && !usingCredential;
     const connection = useConnection(bridge, onBusy);
     const secret = useRef(null);
     const formElement = useRef(null);
@@ -372,9 +369,6 @@ export function createTransportConnections(
                   setSecretVisible(false);
                 }}
               >
-                <option value="" disabled>
-                  选择认证方式
-                </option>
                 <option value="password">密码</option>
                 <option value="key">私钥</option>
               </select>

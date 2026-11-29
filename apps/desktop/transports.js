@@ -251,9 +251,7 @@ export function setupTransports({
       sshHost.value = target.host;
       byId('ssh-port').value = target.port;
       byId('ssh-user').value = target.username;
-      sshAuth.value = target.auth === 'key' ? 'key' : 'password';
-      if (mode === 'edit' && target.auth === 'agent')
-        sshAuth.selectedIndex = -1;
+      sshAuth.value = target.auth;
       sshKey.value = target.identityFile ?? '';
       sshPath.value = target.executable ?? '';
       sshLabel.value = label;

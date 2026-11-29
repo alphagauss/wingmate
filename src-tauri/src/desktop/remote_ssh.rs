@@ -21,7 +21,6 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Auth {
-    Agent,
     Password,
     Key,
 }
@@ -195,68 +194,32 @@ impl client::Handler for VerifyHost {
 
 type Session = client::Handle<VerifyHost>;
 
-async fn agent_auth(
-    session: &mut Session,
-    username: &str,
-    mut agent: keys::agent::client::AgentClient<
-        impl keys::agent::client::AgentStream + Send + Unpin,
-    >,
-) -> Result<bool> {
-    let hash = session.best_supported_rsa_hash().await?.flatten();
-    for identity in agent.request_identities().await? {
-        if session
-            .authenticate_publickey_with(
-                username,
-                identity.public_key().into_owned(),
-                hash,
-                &mut agent,
-            )
-            .await?
-            .success()
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 async fn authenticate(session: &mut Session, target: &Target, secret: Option<&str>) -> Result<()> {
-    let authenticated = if let Some(path) = &target.identity_file {
-        let key = keys::load_secret_key(path, secret).context("无法读取 SSH 私钥")?;
-        let hash = session.best_supported_rsa_hash().await?.flatten();
-        session
-            .authenticate_publickey(
-                &target.username,
-                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-            )
-            .await?
-            .success()
-    } else if matches!(target.auth, Auth::Password) {
-        let secret = secret
-            .filter(|value| !value.is_empty())
-            .context("请输入 SSH 密码")?;
-        session
-            .authenticate_password(&target.username, secret)
-            .await?
-            .success()
-    } else {
-        #[cfg(unix)]
-        let agent = keys::agent::client::AgentClient::connect_env().await;
-        #[cfg(windows)]
-        let agent =
-            keys::agent::client::AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
-                .await;
-        #[cfg(any(unix, windows))]
-        {
-            agent_auth(
-                session,
-                &target.username,
-                agent.context("无法连接 SSH agent，可指定私钥或输入密码")?,
-            )
-            .await?
+    let authenticated = match target.auth {
+        Auth::Password => {
+            let secret = secret
+                .filter(|value| !value.is_empty())
+                .context("请输入 SSH 密码")?;
+            session
+                .authenticate_password(&target.username, secret)
+                .await?
+                .success()
         }
-        #[cfg(not(any(unix, windows)))]
-        bail!("请指定 SSH 私钥或输入密码");
+        Auth::Key => {
+            let path = target
+                .identity_file
+                .as_deref()
+                .context("请填写 SSH 私钥路径")?;
+            let key = keys::load_secret_key(path, secret).context("无法读取 SSH 私钥")?;
+            let hash = session.best_supported_rsa_hash().await?.flatten();
+            session
+                .authenticate_publickey(
+                    &target.username,
+                    PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+                )
+                .await?
+                .success()
+        }
     };
     ensure!(authenticated, "SSH 身份验证失败，请检查用户和凭据");
     Ok(())

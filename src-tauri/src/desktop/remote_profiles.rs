@@ -368,7 +368,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let target = |host: &str, user: &str, port: u16| -> Result<Target> {
             let mut target: Target = serde_json::from_value(serde_json::json!({
-                "host": host, "port": port, "username": user, "auth": "agent"
+                "host": host, "port": port, "username": user, "auth": "password"
             }))?;
             target.validate()?;
             Ok(target)
