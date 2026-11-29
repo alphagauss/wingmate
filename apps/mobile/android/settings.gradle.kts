@@ -24,3 +24,5 @@ include(":app")
 include(":local-agent")
 
 include(":phone-control")
+
+include(":remote-ssh")
