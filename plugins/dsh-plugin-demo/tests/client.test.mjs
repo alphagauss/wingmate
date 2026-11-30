@@ -31,8 +31,13 @@ test('实际客户端产物使用宿主 React，注册侧栏与两个页面并�
     };
   });
   const entries = new Map(),
-    disposers = [];
+    disposers = [],
+    effects = [];
   client.apply({
+    effect(install) {
+      const cleanup = install();
+      if (typeof cleanup === 'function') effects.push(cleanup);
+    },
     layout: { selectPanel() {} },
     get() {
       return { openBundle() {} };
@@ -62,7 +67,9 @@ test('实际客户端产物使用宿主 React，注册侧栏与两个页面并�
     /打开示例页面/,
   );
   for (const dispose of disposers.reverse()) dispose();
+  for (const cleanup of effects.reverse()) cleanup();
   assert.equal(entries.size, 0);
+  assert.equal(effects.length, 1);
 });
 
 test('宿主卸载时注销实际 HTTP 路由', async () => {

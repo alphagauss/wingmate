@@ -3,11 +3,13 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { App } from '../ui/App.tsx';
 import { StatisticsIcon } from '../ui/controls.tsx';
 import styles from '../ui/styles.css';
+import { createViewCache, ViewCacheProvider } from '../ui/view-cache.ts';
 import { pluginName } from '../types.ts';
 
 export const name = pluginName;
 export const inject = ['slots', 'layout'];
 type Context = {
+  effect?(install: () => void | (() => void)): void;
   layout: { selectPanel(id: string): void };
   get(name: 'pluginNavigation'): { openBundle(name: string): void } | undefined;
   slots: {
@@ -26,10 +28,13 @@ type Context = {
 };
 
 export function apply(ctx: Context) {
+  const viewCache = createViewCache();
+  ctx.effect?.(() => () => viewCache.clear());
+
   function Page() {
     const navigation = ctx.get('pluginNavigation');
     return (
-      <>
+      <ViewCacheProvider cache={viewCache}>
         <style>{styles}</style>
         <App
           Button={Button}
@@ -37,7 +42,7 @@ export function apply(ctx: Context) {
             navigation ? () => navigation.openBundle(name) : undefined
           }
         />
-      </>
+      </ViewCacheProvider>
     );
   }
   function Icon() {

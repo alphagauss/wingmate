@@ -3,6 +3,7 @@ import { statisticsPath } from '../types.ts';
 import type { Statistics } from '../types.ts';
 import { StatisticsIcon } from './controls.tsx';
 import type { ButtonComponent } from './controls.tsx';
+import { useCachedState } from './view-cache.ts';
 
 export function App({
   openDetails,
@@ -11,11 +12,17 @@ export function App({
   openDetails?: () => void;
   Button: ButtonComponent;
 }) {
-  const [text, setText] = useState('你好，Wingmate!\n让插件独立生长。');
-  const [result, setResult] = useState<{
-    statistics: Statistics;
-    text: string;
-  }>();
+  const [text, setText] = useCachedState(
+    'editor.text',
+    '你好，Wingmate!\n让插件独立生长。',
+  );
+  const [result, setResult] = useCachedState<
+    | {
+        statistics: Statistics;
+        text: string;
+      }
+    | undefined
+  >('editor.result', undefined);
   const [error, setError] = useState('');
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
