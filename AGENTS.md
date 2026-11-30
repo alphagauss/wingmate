@@ -13,6 +13,7 @@
 | 后台、进程管理、服务发现 | [服务模块](crates/wingmate-service/README.md) |
 | 桌面行为、本机权限、自有界面 | [桌面程序](src-tauri/README.md)、[桌面前端](apps/desktop/README.md) |
 | 验证范围和证据 | [验证约定](scripts/README.md)；涉及发行内容时再读运行时维护指南 |
+| 缓存与构建目录清理 | [缓存与构建目录清理](docs/runtime-debugging.md#缓存与构建目录清理) |
 
 ## 代码规范
 

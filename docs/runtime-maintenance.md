@@ -22,7 +22,7 @@
 
 新增组件需要明确它属于“随包提供”“使用系统安装”还是“用户按需安装/下载”，以及是否增加了使用前提。组件名称和版本放在实际依赖声明中，文档记录为什么加入，不维护第二份版本清单。
 
-生成内容统一放在 `work`。原始 npm 安装树位于 `work/cache/runtime-dependencies/<依赖指纹>`，npm 下载缓存位于 `work/cache/npm`。发行组件位于 `work/build/runtime`，开发组件位于 `work/dev/components`。Rust 二进制继续构建到 `target`，发行引导直接使用这些编译产物，不另建暂存副本。`runtime` 只保存受版本管理的声明、锁文件、补丁与控制代码。
+生成内容统一放在 `work`。原始 npm 安装树位于 `work/cache/runtime-dependencies/<依赖指纹>`，npm 下载缓存位于 `work/cache/npm`。发行组件位于 `work/build/runtime`，开发组件位于 `work/dev/components`。Rust 二进制继续构建到 `target`，发行引导直接使用这些编译产物，不另建暂存副本。`runtime` 只保存受版本管理的声明、锁文件、补丁与控制代码。工作副本的缓存保留与清理边界见[缓存与构建目录清理](runtime-debugging.md#缓存与构建目录清理)。
 
 `pnpm runtime:dev` 和 `pnpm runtime:prepare` 共用按依赖声明、锁文件、目标平台和安装规则确定的原始安装缓存。插件或补丁变化不触发 `npm ci`。两种模式分别准备 DSH 基础包、各预装插件、代码补丁和启动配置的归档及清单。开发归档保留完整依赖，发行归档按下方规则裁剪。生成目录由工具管理，修改通过源文件进入。
 

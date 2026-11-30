@@ -93,4 +93,20 @@ Linux 发行版的桌面进程及其 WebKit 子进程将标准输出和错误输
 
 关闭本次测试窗口、浏览器和 CDP 客户端，结束本次启动命令，并确认调试端口已释放。开发后台停机见[本地开发与构建](#本地开发与构建)。发行测试结束后，在保持隔离环境变量的终端对复制出来的 EXE 执行 `stop`。用同一个 EXE 确认 `status` 为 `stopped`，再执行 `service-stop` 并确认 `service-status` 为 `stopped`。
 
-记录需要保留的验证结论后，确认测试专用目录的实际路径和归属，再删除整个目录，包括 EXE 副本、释放的运行时、测试数据、浏览器资料、日志和临时脚本。失败现场可以保留到排查结束，随后同样清理。`work/dev`、`target`、构建缓存和日常用户数据属于可复用或用户目录，按各自规则维护。
+记录需要保留的验证结论后，确认测试专用目录的实际路径和归属，再删除整个目录，包括 EXE 副本、释放的运行时、测试数据、浏览器资料、日志和临时脚本。失败现场可以保留到排查结束，随后同样清理。`work/dev`、`target`、构建缓存和日常用户数据属于可复用或用户目录，按[缓存与构建目录清理](#缓存与构建目录清理)与各自数据边界维护。
+
+## 缓存与构建目录清理
+
+日常释放工作副本磁盘空间时，优先清理易膨胀的编译产物和一次性测试残留，保留复用成本高、下载慢的上游缓存。清理前先确认没有运行中的当前工作副本进程（如开发后台，可通过 `pnpm dev:stop` 停止），且不触碰正式版管理目录 `~/.wingmate`、DSH 用户数据以及 `plugins/` 下独立维护的插件源码。
+
+| 位置 | 清理策略 | 保留边界与说明 |
+| --- | --- | --- |
+| `work/cache/` | 默认保留，升级后清旧指纹 | 存放桌面与 Android 随包上游缓存（DSH 依赖树、Node、CLI 工具、Android Ubuntu/Python/PRoot 等）。升级 DSH 后可删除 `work/cache/runtime-dependencies/` 中较旧的指纹目录（仅留当前版本）以及 `work/cache/npm/`。 |
+| `work/build/` | 默认保留，缺空间时可清 | 存放桌面与 Android 的构建载荷归档。保留可加速增量打包；删除后只要 `work/cache/` 仍在，即可快速重新生成。 |
+| `work/dev/` | 保留数据与配置，运行态可清 | 保留 `work/dev/dsh/`（开发态会话与设置）和 `work/dev/wingmate/*.json`（配对与端口配置）。`work/dev/components/`、`work/dev/wingmate/runtimes/` 与 `work/dev/wingmate/webview/` 属于可自动重建的运行态，换版或空间紧张时可删除。 |
+| `work/` 其余目录与文件 | 直接清理 | 包括 `work/tests/`、临时调试目录、日志与截图等一次性测试残留。 |
+| `target/` | 定期 `cargo clean` | Rust 增量缓存与历史指纹产物会持续膨胀。需要留存刚编好的发行单文件（如 `target/release/wingmate.exe`）时，清理前先移出，完成后再移回原位。 |
+| `apps/mobile/android/` 构建目录 | 按需清理 | 各模块 `build/`、根 `build/`、`.gradle/` 和 `.kotlin/` 均可重建；近期不编 Android 时可直接删除。 |
+| `upstream/` 的 `node_modules` | 按需清理 | 参考仓库不参与正式构建，可只删除其中的 `node_modules/`，保留参考源码与 Git 历史。 |
+
+`runtime/` 只保存受版本管理的声明、锁文件、补丁与构建控制代码，不用于存放上游下载缓存。宿主机工具链自身的全局缓存（如 `~/.cargo`、`~/.gradle`、pnpm store）位于仓库之外，不受上述清理影响。
