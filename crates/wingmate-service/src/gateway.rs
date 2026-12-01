@@ -1,6 +1,7 @@
 //! Serve the managed DSH Web through local, LAN and public listeners.
 mod password;
 mod proxy;
+mod routes;
 
 use crate::{engine, host, tunnel};
 use anyhow::{Context, Result};
@@ -573,6 +574,7 @@ pub(super) struct Control {
     weak: Weak<Self>,
     ports: &'static [u16],
     web: Mutex<Web>,
+    routes: routes::Catalog,
     public: PublicGateway,
     auth: Arc<Mutex<Auth>>,
     runtime: tokio::runtime::Handle,
@@ -623,6 +625,7 @@ impl Control {
             weak: weak.clone(),
             ports,
             web: Mutex::default(),
+            routes: routes::Catalog::new(),
             public: Arc::default(),
             auth: Arc::new(Mutex::new(auth)),
             host_name: hostname::get()
@@ -810,6 +813,14 @@ impl Control {
             let public = (gateway.access == Access::Local).then(|| self.public.clone());
             self.runtime.spawn(gateway.serve(listener, public));
         }
+        self.routes.update(|routes| {
+            routes.lan = web
+                .lan
+                .iter()
+                .flat_map(|lan| &lan.gateways)
+                .map(|gateway| gateway.origin.clone())
+                .collect();
+        });
         if switched {
             self.auth.lock().unwrap().pairing.remove(&Access::Local);
             self.restore_tunnel(web);
@@ -873,15 +884,17 @@ impl Control {
         let address = web
             .local_address()
             .context("本机 Web 入口不可用，无法启动公网隧道")?;
+        let catalog = self.routes.clone();
         let state = tunnel::starting();
         let gateway = self.gateway(address, Access::Public, Some(state.clone()))?;
-        web.tunnel.start(
+        web.tunnel = tunnel::Tunnel::start(
             self.manager.home.clone(),
             config,
             mode,
             state,
             address,
             gateway.closed.clone(),
+            move |url| catalog.update(|routes| routes.tunnel = url.map(|origin| (mode, origin))),
         );
         *self.public.lock().unwrap() = Some(gateway);
         Ok(())
@@ -1008,6 +1021,7 @@ impl Control {
                 let mut auth = self.auth.lock().unwrap();
                 if let Some(share) = web.lan.take() {
                     share.close();
+                    self.routes.update(|routes| routes.lan.clear());
                 }
                 if web.local.is_some() {
                     web.error = None;
@@ -1449,6 +1463,15 @@ impl Gateway {
         if (path == "/_wingmate" || path.starts_with("/_wingmate/")) && path != "/_wingmate/status"
         {
             return match (request.method(), path) {
+                (&Method::GET, "/_wingmate/routes") => match self.control.upgrade() {
+                    Some(control) => {
+                        control
+                            .routes
+                            .poll(self.manager.host_id, query, &session, &self.closed)
+                            .await
+                    }
+                    None => response(StatusCode::SERVICE_UNAVAILABLE, "管理服务正在退出"),
+                },
                 (&Method::GET, "/_wingmate/recovery") => recovery(),
                 (&Method::GET, "/_wingmate/home.js") => content(
                     StatusCode::OK,

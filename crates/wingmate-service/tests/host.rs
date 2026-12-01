@@ -195,7 +195,27 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
     let restored = host::share(&endpoint, &Status)?;
     assert_eq!(restored.host_id.to_string(), host_id);
     assert_eq!(restored.devices[0].device_id, device);
-    host::share(&endpoint, &host::ShareCommand::Revoke { device_id: device })?;
+    let routes_url = format!("{local}/_wingmate/routes");
+    let routes = || client.get(&routes_url).header("Cookie", &local_cookie);
+    assert_eq!(client.get(&routes_url).send()?.status(), 401);
+    assert_eq!(
+        routes()
+            .header("X-Wingmate-Host-Id", "different")
+            .send()?
+            .status(),
+        409
+    );
+    let initial: Value = routes().send()?.error_for_status()?.json()?;
+    assert_eq!(initial["host_id"], host_id);
+    assert_eq!(initial["routes"], json!([{"kind": "lan", "origin": lan}]));
+    let version = initial["version"].as_str().unwrap();
+    let pending = routes().query(&[("since", version)]);
+    std::thread::scope(|scope| -> Result<()> {
+        let waiter = scope.spawn(move || pending.send());
+        host::share(&endpoint, &host::ShareCommand::Revoke { device_id: device })?;
+        assert_eq!(waiter.join().unwrap()?.status(), 401);
+        Ok(())
+    })?;
     assert_eq!(session(&local, &local_cookie)?.status(), 401);
     assert_eq!(session(&lan, &lan_cookie)?.status(), 401);
     Ok(())
@@ -261,6 +281,16 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     };
     let local_cookie = pair(Share::PairLocal, &loopback)?;
     let lan_cookie = pair(Share::Pair, &lan)?;
+    let routes = |since: Option<&str>| -> Result<Value> {
+        let mut request = client
+            .get(format!("{lan}/_wingmate/routes"))
+            .header("Cookie", &lan_cookie);
+        if let Some(version) = since {
+            request = request.query(&[("since", version)]);
+        }
+        Ok(request.send()?.error_for_status()?.json()?)
+    };
+    let initial_routes = routes(None)?;
     let share_web = |origin: &str, cookie: &str, command: Value| {
         client
             .post(format!("{origin}/_wingmate/share"))
@@ -277,6 +307,11 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     assert_eq!(started["quick_tunnel_control"], true);
     assert_eq!(started["tunnel"]["mode"], "quick");
     let public = tunnel_ready(&endpoint)?;
+    let quick = routes(initial_routes["version"].as_str())?;
+    assert_eq!(
+        quick["routes"],
+        json!([{"kind": "lan", "origin": lan}, {"kind": "quick", "origin": public}])
+    );
     let authority = public.trim_start_matches("https://");
     assert_eq!(fs::read_to_string(&origin_path)?, loopback);
     let repeated: Value = share_web(&lan, &lan_cookie, start.clone())?
@@ -512,6 +547,11 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         .json()?;
     assert!(stopped["tunnel"]["url"].is_null());
     assert!(stopped["tunnel"]["mode"].is_null());
+    let stopped_routes = routes(None)?;
+    assert_eq!(
+        stopped_routes["routes"],
+        json!([{"kind": "lan", "origin": lan}])
+    );
     host::share(
         &endpoint,
         &Share::TunnelStart {
@@ -519,6 +559,10 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         },
     )?;
     assert_eq!(tunnel_ready(&endpoint)?, format!("https://{named}"));
+    assert_eq!(
+        routes(stopped_routes["version"].as_str())?["routes"][1],
+        json!({"kind": "named", "origin": format!("https://{named}")})
+    );
     assert_eq!(share_web(&lan, &lan_cookie, start)?.status(), 409);
     assert_eq!(share_web(&loopback, &local_cookie, stop)?.status(), 409);
     assert_eq!(
@@ -1271,7 +1315,22 @@ fn loopback_web_keeps_its_own_pairing_when_lan_is_disabled() -> Result<()> {
             .status(),
         401
     );
-    let disabled = share(Disable)?;
+    let routes = || {
+        client
+            .get(format!("{local}/_wingmate/routes"))
+            .header("Cookie", cookie)
+    };
+    let enabled_routes: serde_json::Value = routes().send()?.error_for_status()?.json()?;
+    let version = enabled_routes["version"].as_str().unwrap();
+    let pending = routes().query(&[("since", version)]);
+    let disabled = std::thread::scope(|scope| -> Result<_> {
+        let waiter = scope.spawn(move || pending.send());
+        let disabled = share(Disable)?;
+        let removed: serde_json::Value = waiter.join().unwrap()?.error_for_status()?.json()?;
+        assert_eq!(removed["routes"], serde_json::json!([]));
+        assert_ne!(removed["version"], version);
+        Ok(disabled)
+    })?;
     assert!(disabled.address.is_none());
     assert_eq!(disabled.local_address, Some(address));
     host::call(&endpoint, "start", None)?;

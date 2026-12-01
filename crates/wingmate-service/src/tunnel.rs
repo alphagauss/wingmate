@@ -183,18 +183,26 @@ impl Tunnel {
     }
 
     pub(crate) fn start(
-        &mut self,
         home: PathBuf,
         config: Config,
         mode: Mode,
         state: State,
         address: SocketAddrV4,
         closed: CancellationToken,
-    ) {
+        publish: impl Fn(Option<String>) + Send + 'static,
+    ) -> Self {
         let worker_state = state.clone();
         let worker_closed = closed.clone();
         let worker = thread::spawn(move || {
-            let result = run(&home, config, mode, &worker_state, &worker_closed, address);
+            let result = run(
+                &home,
+                config,
+                mode,
+                &worker_state,
+                &worker_closed,
+                address,
+                &publish,
+            );
             worker_closed.cancel();
             {
                 let mut status = worker_state.lock().unwrap();
@@ -202,12 +210,16 @@ impl Tunnel {
                 status.progress = None;
                 status.error = result.err().map(|error| format!("{error:#}"));
             }
+            publish(None);
         });
-        self.active = Some(Active {
-            state,
-            closed,
-            worker: Some(worker),
-        });
+        Self {
+            active: Some(Active {
+                state,
+                closed,
+                worker: Some(worker),
+            }),
+            error: None,
+        }
     }
 }
 
@@ -414,6 +426,7 @@ fn run(
     state: &State,
     closed: &CancellationToken,
     address: SocketAddrV4,
+    publish: impl Fn(Option<String>),
 ) -> Result<()> {
     let binary = resolve(home, state, closed)?;
     ensure!(!closed.is_cancelled(), "公网隧道已停止");
@@ -453,9 +466,12 @@ fn run(
             url = line.and_then(quick_url);
         }
         if let Some(url) = url.take_if(|_| pidfile.is_file()) {
-            let mut status = state.lock().unwrap();
-            status.url = Some(url);
-            status.progress = None;
+            {
+                let mut status = state.lock().unwrap();
+                status.url = Some(url.clone());
+                status.progress = None;
+            }
+            publish(Some(url));
             published = true;
         }
         Ok(())
