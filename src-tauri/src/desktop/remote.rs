@@ -1195,11 +1195,16 @@ pub(super) async fn open_workbench(
                     break;
                 }
                 attempt.verify()?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(750)).await;
             }
             Ok::<(), String>(())
         };
-        tokio::time::timeout(Duration::from_secs(20), wait)
+        let timeout = if url_for_cookie.scheme() == "https" {
+            90
+        } else {
+            20
+        };
+        tokio::time::timeout(Duration::from_secs(timeout), wait)
             .await
             .map_err(|_| "备用入口工作台未就绪")??;
         if let Some(checkpoint) = &attempt.checkpoint {

@@ -48,7 +48,7 @@
     },
     true,
   );
-  function checkpoint() {
+  function checkpoint(checkFocus = true) {
     if (
       document.readyState !== 'complete' ||
       location.search ||
@@ -56,24 +56,33 @@
       needsConfirmation ||
       [...edited].some(value) ||
       document.querySelector(
-        'dialog[open],[role=dialog],[aria-busy=true],progress,[data-chat-running]:not([aria-hidden=true]),[data-streaming=true]',
+        'dialog[open],[role=dialog]:not([data-shortcut-modal=sidebar]),[data-shortcut-modal=sidebar][aria-modal=true],[aria-busy=true],progress,[data-chat-running]:not([aria-hidden=true]),[data-streaming=true]',
       ) ||
       [...document.querySelectorAll(editors)].some(
-        (el) => el === document.activeElement || value(el),
+        (el) =>
+          value(el) ||
+          (checkFocus && el === document.activeElement && document.hasFocus()),
       )
     )
       return null;
     if (typeof window.renderWingmateHome === 'function') return 'recovery';
     // DSH exposes the selected session in its workspace tree and whether the chat follows its tail.
-    if (!document.querySelector('[data-chat-following-tail]')) return null;
-    return (
-      document.querySelector(rows + '[aria-selected=true]')?.dataset.rowKey ||
-      null
+    const key = document.querySelector(rows + '[aria-selected=true]')?.dataset
+      .rowKey;
+    if (!key) return null;
+    if (document.querySelector('[data-chat-following-tail]')) return key;
+    // An empty conversation has a composer and a session ID but no chat list.
+    const hero = document.querySelector(
+      '[data-conversation-content][data-content-phase=hero]',
     );
+    return hero?.dataset.conversationSession === key.slice('session:'.length)
+      ? key
+      : null;
   }
   let restoring;
   function restore(key) {
-    if (checkpoint() === key) return true;
+    // DSH can autofocus the empty composer in a newly opened destination.
+    if (checkpoint(false) === key) return true;
     if (key.startsWith('session:') && restoring !== key) {
       const row = [...document.querySelectorAll(rows)].find(
         (el) => el.dataset.rowKey === key,

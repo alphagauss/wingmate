@@ -167,7 +167,10 @@ class WorkbenchActivity : AppCompatActivity() {
         loading = WorkbenchLoading(this, ::retry) { appSettings.open() }
         workbench.addView(loading, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
-        if (switchId != null) root.postDelayed(switchTimeout, 20_000)
+        if (switchId != null) {
+            val publicRoute = intent.getStringExtra("link")?.startsWith("https://") == true
+            root.postDelayed(switchTimeout, if (publicRoute) 90_000 else 20_000)
+        }
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {

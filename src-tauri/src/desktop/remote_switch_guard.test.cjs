@@ -27,12 +27,17 @@ function page() {
   });
   const document = {
     readyState: 'complete',
+    hasFocus: () => true,
     addEventListener(type, listener) {
       listeners[type] = listener;
     },
     querySelector(selector) {
       if (selector.includes('dialog')) return state.busy ? {} : null;
       if (selector.includes('following-tail')) return state.tail ? {} : null;
+      if (selector.includes('data-content-phase=hero'))
+        return state.hero
+          ? { dataset: { conversationSession: state.hero } }
+          : null;
       if (selector.includes('aria-selected'))
         return state.selected ? row(state.selected) : null;
     },
@@ -48,7 +53,13 @@ function page() {
     window,
     location: { search: '', hash: '' },
   });
-  return { state, listeners, guard: window.__WINGMATE_ROUTE_PAGE__, window };
+  return {
+    state,
+    document,
+    listeners,
+    guard: window.__WINGMATE_ROUTE_PAGE__,
+    window,
+  };
 }
 
 test('idle chat restores the same selected session before swap', () => {
@@ -78,4 +89,26 @@ test('preserves unmounted drafts, file transfers and busy or unknown pages', () 
   assert.equal(guard.checkpoint(), 'recovery');
   listeners.drop({ dataTransfer: { files: [{}] } });
   assert.equal(guard.checkpoint(), null);
+});
+
+test('an empty conversation can switch only with its own selected session', () => {
+  const { state, guard } = page();
+  state.tail = false;
+  state.hero = 'a';
+  assert.equal(guard.checkpoint(), 'session:a');
+  state.selected = 'session:b';
+  assert.equal(guard.checkpoint(), null);
+});
+
+test('autofocus on a blank destination preserves the source editing guard', () => {
+  const { state, document, guard } = page();
+  const editor = { value: '' };
+  state.inputs.push(editor);
+  document.activeElement = editor;
+  assert.equal(guard.checkpoint(), null);
+  assert.equal(guard.restore('session:a'), true);
+  document.hasFocus = () => false;
+  assert.equal(guard.checkpoint(), 'session:a');
+  editor.value = 'draft';
+  assert.equal(guard.restore('session:a'), false);
 });
