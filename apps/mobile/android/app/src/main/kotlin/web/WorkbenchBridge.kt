@@ -96,11 +96,23 @@ internal class WorkbenchBridge(
         }
     }
 
-    fun restore(key: String, callback: (Boolean) -> Unit) {
+    enum class Restore {
+        READY,
+        CONFIRM,
+        WAIT,
+    }
+
+    fun restore(key: String, callback: (Restore) -> Unit) {
         view.evaluateJavascript(
-            "location.origin === ${JSONObject.quote(origin)} && window.__WINGMATE_ROUTE_PAGE__?.restore(${JSONObject.quote(key)}) === true",
+            "location.origin === ${JSONObject.quote(origin)} && window.__WINGMATE_ROUTE_PAGE__?.restore(${JSONObject.quote(key)})",
         ) {
-            callback(it == "true")
+            callback(
+                when (it) {
+                    "true" -> Restore.READY
+                    "\"confirm\"" -> Restore.CONFIRM
+                    else -> Restore.WAIT
+                },
+            )
         }
     }
 

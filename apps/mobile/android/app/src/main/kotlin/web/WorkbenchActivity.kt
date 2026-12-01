@@ -633,8 +633,11 @@ class WorkbenchActivity : AppCompatActivity() {
             bridge.restore(key) { restored ->
                 if (paused || isFinishing || isDestroyed || switches[id] !== transfer)
                     return@restore
-                if (restored) transfer.source.bridge.checkpoint(::commit)
-                else root.postDelayed(retryRestore, 300)
+                when (restored) {
+                    WorkbenchBridge.Restore.READY -> transfer.source.bridge.checkpoint(::commit)
+                    WorkbenchBridge.Restore.CONFIRM -> finish()
+                    WorkbenchBridge.Restore.WAIT -> root.postDelayed(retryRestore, 300)
+                }
             }
     }
 

@@ -51,12 +51,14 @@ function openPage({ pageOrigin = origin, framed = false, fetch } = {}) {
     querySelectorAll(query) {
       return query === selector ? rows : [];
     },
-    querySelector: (query) =>
-      query === '[data-sidebar-opener]' && {
+    querySelector(query) {
+      if (query !== '[data-sidebar-opener]') return null;
+      return {
         click() {
           sidebarOpens++;
         },
-      },
+      };
+    },
   });
   const window = {
     WingmateWorkbench: {

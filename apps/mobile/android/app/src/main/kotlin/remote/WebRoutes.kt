@@ -42,6 +42,10 @@ internal fun SavedConnection.confirmedRoutes(): List<WebRoute> =
         }
         .sortedBy { it.priority }
 
+internal fun SavedConnection.hasNewPairedLan(routes: List<WebRoute>): Boolean =
+    advertised != null &&
+        routes.any { it.kind == "lan" && it.origin in origins && it !in advertised }
+
 internal fun hasLanRoute(context: Context, origin: String): Boolean {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val network = manager.activeNetwork ?: return false

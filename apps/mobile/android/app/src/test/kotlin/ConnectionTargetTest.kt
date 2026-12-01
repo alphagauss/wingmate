@@ -42,6 +42,23 @@ class ConnectionTargetTest {
     }
 
     @Test
+    fun newlyAnnouncedPairedLanWakesTheReturnCheck() {
+        val lan = WebRoute("lan", "http://192.168.1.7:8746")
+        val quick = WebRoute("quick", "https://quick.example")
+        val saved = SavedConnection(quick.origin, origins = listOf(quick.origin, lan.origin))
+        val routes = listOf(lan, quick)
+        assertEquals(false, saved.hasNewPairedLan(routes))
+        assertEquals(true, saved.copy(advertised = listOf(quick)).hasNewPairedLan(routes))
+        assertEquals(false, saved.copy(advertised = routes.reversed()).hasNewPairedLan(routes))
+        assertEquals(
+            false,
+            saved
+                .copy(origins = listOf(quick.origin), advertised = listOf(quick))
+                .hasNewPairedLan(routes),
+        )
+    }
+
+    @Test
     fun picksConfirmedAdvertisedRoutesInLanAndRecencyOrder() {
         val old = "https://retired.example"
         val recent = WebRoute("lan", "http://192.168.2.1:8746")

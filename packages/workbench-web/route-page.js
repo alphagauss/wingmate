@@ -81,6 +81,13 @@
   }
   let restoring;
   function restore(key) {
+    if (
+      document.readyState === 'complete' &&
+      document.querySelector(
+        'dialog[open]:not([hidden]),[role=dialog][aria-modal=true]:not([aria-hidden=true]):not([hidden])',
+      )
+    )
+      return 'confirm';
     // DSH can autofocus the empty composer in a newly opened destination.
     if (checkpoint(false) === key) return true;
     if (key.startsWith('session:') && restoring !== key) {

@@ -32,7 +32,8 @@ function page() {
       listeners[type] = listener;
     },
     querySelector(selector) {
-      if (selector.includes('dialog')) return state.busy ? {} : null;
+      if (selector.includes('dialog') && state.dialog) return {};
+      if (selector.includes('aria-busy')) return state.busy ? {} : null;
       if (selector.includes('following-tail')) return state.tail ? {} : null;
       if (selector.includes('data-content-phase=hero'))
         return state.hero
@@ -98,6 +99,18 @@ test('an empty conversation can switch only with its own selected session', () =
   assert.equal(guard.checkpoint(), 'session:a');
   state.selected = 'session:b';
   assert.equal(guard.checkpoint(), null);
+});
+
+test('a destination dialog offers manual switching, while loading can still finish', () => {
+  const { state, guard } = page();
+  state.busy = true;
+  assert.equal(guard.restore('session:a'), false);
+  state.dialog = true;
+  assert.equal(guard.restore('session:b'), 'confirm');
+  assert.equal(state.clicks, 0);
+  assert.equal(guard.checkpoint(), null);
+  state.dialog = state.busy = false;
+  assert.equal(guard.restore('session:a'), true);
 });
 
 test('autofocus on a blank destination preserves the source editing guard', () => {

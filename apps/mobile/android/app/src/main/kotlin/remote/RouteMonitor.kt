@@ -51,10 +51,7 @@ internal class RouteMonitor(
                     val network = manager.activeNetwork
                     if (network != null && network != lastNetwork) {
                         lastNetwork = network
-                        preferLanAfter = 0
-                        lastCheck = 0
-                        main.removeCallbacks(check)
-                        queued = false
+                        wakeLanCheck()
                     }
                     generation++
                     schedule(failure = true)
@@ -90,6 +87,7 @@ internal class RouteMonitor(
                 denied = false
                 val entry = store.entries().find { it.hostId == hostId } ?: return
                 if (entry.advertised != routes) {
+                    if (entry.hasNewPairedLan(routes)) wakeLanCheck()
                     store.updateRoutes(hostId, routes)
                     generation++
                     changed()
@@ -107,6 +105,13 @@ internal class RouteMonitor(
         main.removeCallbacks(check)
         queued = false
         changed()
+    }
+
+    private fun wakeLanCheck() {
+        preferLanAfter = 0
+        lastCheck = 0
+        main.removeCallbacks(check)
+        queued = false
     }
 
     fun schedule(failure: Boolean = false) {

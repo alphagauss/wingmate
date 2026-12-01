@@ -1,7 +1,7 @@
 use super::*;
 use reqwest::{header, StatusCode};
 use std::time::Instant;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::desktop) struct Route {
@@ -30,6 +30,7 @@ impl Route {
 
 pub(in crate::desktop) struct Monitor {
     foreground: watch::Sender<bool>,
+    network: Arc<Notify>,
     pub(in crate::desktop) offer: Option<Route>,
     pub(in crate::desktop) notice: &'static str,
     pub(super) pending: Option<(String, watch::Receiver<bool>)>,
@@ -41,6 +42,7 @@ impl Monitor {
         let (foreground, receiver) = watch::channel(focused);
         Self {
             foreground,
+            network: Arc::default(),
             offer: None,
             notice: "",
             last_network_hint: None,
@@ -71,7 +73,7 @@ pub(in crate::desktop) fn remote_network_changed(
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
         {
             monitor.last_network_hint = Some(Instant::now());
-            monitor.foreground.send_replace(true);
+            monitor.network.notify_one();
         }
     }
     Ok(())
@@ -269,7 +271,7 @@ pub(super) fn candidates(saved: &SavedHost, origin: &str, healthy: bool) -> Vec<
     routes
 }
 
-async fn evaluate(view: &Webview, js: &str) -> Option<String> {
+pub(super) async fn evaluate(view: &Webview, js: &str) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = std::sync::Mutex::new(Some(tx));
     view.eval_with_callback(js, move |result| {
@@ -282,10 +284,6 @@ async fn evaluate(view: &Webview, js: &str) -> Option<String> {
         .await
         .ok()?
         .ok()
-}
-
-pub(super) async fn page_matches(view: &Webview, js: &str) -> bool {
-    evaluate(view, js).await.as_deref() == Some("true")
 }
 
 pub(super) async fn checkpoint(view: &Webview) -> Option<String> {
@@ -431,7 +429,6 @@ async fn recheck_gateway(http: &reqwest::Client, url: &Url, host: &str, cookie: 
     };
     match reply.status() {
         StatusCode::NO_CONTENT if check_session_host(&reply, &identity).is_ok() => {
-            tokio::time::sleep(Duration::from_secs(30)).await;
             Update::Unchanged
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Update::Stop("当前入口需要重新配对"),
@@ -492,12 +489,22 @@ fn apply_snapshot(view: &Webview, desktop: &Desktop, host: &str, routes: Vec<Rou
     }
 }
 
+// Interrupt the subscription, not a candidate WebView that is already restoring the session.
+async fn refresh_requested(network: &Notify, next_probe: Option<Instant>) {
+    if let Some(at) = next_probe {
+        let _ = tokio::time::timeout_at(at.into(), network.notified()).await;
+    } else {
+        network.notified().await;
+    }
+}
+
 pub(super) fn start(view: Webview, host: String, name: String, mut focused: watch::Receiver<bool>) {
     tauri::async_runtime::spawn(async move {
-        let Some((origin, pinned)) = with_current(&view, |remote| {
+        let Some((origin, pinned, network)) = with_current(&view, |remote| {
             (
                 remote.origin.clone(),
                 remote._relay.is_some() || remote.transport == "local",
+                remote.monitor.network.clone(),
             )
         }) else {
             return;
@@ -507,10 +514,10 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
             return;
         };
         let desktop = view.app_handle().state::<Arc<Desktop>>();
-        let promote_after = Instant::now() + Duration::from_secs(30);
+        let public = !pinned && url.scheme() == "https";
+        let mut next_probe = Instant::now() + Duration::from_secs(30);
         let mut version = None;
         let mut failures = 0u32;
-        let mut last_probe = None::<Instant>;
         loop {
             if focused.wait_for(|active| *active).await.is_err() {
                 return;
@@ -518,7 +525,15 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
             let cycle = async {
                 let cookie = cookie_for(&view, view.label(), url.clone(), name.clone()).await;
                 let mut update = match cookie.as_deref() {
-                    Some(cookie) => fetch(&http, &url, &host, cookie, version.as_deref()).await,
+                    Some(cookie) => tokio::select! {
+                        biased;
+                        _ = refresh_requested(&network, (public && version.is_some()).then_some(next_probe)), if !pinned => {
+                            version = None;
+                            next_probe = Instant::now();
+                            return true;
+                        }
+                        reply = fetch(&http, &url, &host, cookie, version.as_deref()) => reply,
+                    },
                     None if pinned && version.is_none() && failures < 4 => Update::Failed, // SSH/WSL pairs inside the new WebView.
                     None => Update::Stop("当前入口需要重新配对"),
                 };
@@ -526,12 +541,15 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     if let Some(cookie) = cookie.as_deref() {
                         update = recheck_gateway(&http, &url, &host, cookie).await;
                         if matches!(update, Update::Unchanged) {
+                            tokio::select! {
+                                _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+                                _ = network.notified(), if !pinned => { next_probe = Instant::now(); }
+                            }
                             version = None;
                         }
                     }
                 }
-                let changed = matches!(update, Update::Snapshot(_));
-                let announced_change = changed && version.is_some();
+                let announced_change = matches!(update, Update::Snapshot(_)) && version.is_some();
                 match update {
                     Update::Stop(message) => {
                         notice(&view, None, message);
@@ -547,14 +565,9 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                 }
                 if !pinned
                     && (failures > 0
-                        || (failures == 0
-                            && url.scheme() == "https"
-                            && (announced_change || Instant::now() >= promote_after)
-                            && (changed
-                                || last_probe
-                                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(300)))))
+                        || (public && (announced_change || Instant::now() >= next_probe)))
                 {
-                    last_probe = Some(Instant::now());
+                    next_probe = Instant::now() + Duration::from_secs(300);
                     let saved = read_history(&desktop.home)
                         .unwrap_or_default()
                         .into_iter()
@@ -586,10 +599,12 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     notice(&view, None, "");
                 }
                 if failures > 0 {
-                    tokio::time::sleep(Duration::from_secs(
-                        (2u64 << failures.min(6).saturating_sub(1)).min(60),
-                    ))
-                    .await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(
+                            (2u64 << failures.min(6).saturating_sub(1)).min(60),
+                        )) => {}
+                        _ = network.notified(), if !pinned => { next_probe = Instant::now(); }
+                    }
                     // Retry a failed long wait with an immediate snapshot.
                     version = None;
                 }
@@ -600,7 +615,7 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                 change = focused.changed() => {
                     if change.is_err() { return; }
                     version = None;
-                    last_probe = None;
+                    next_probe = Instant::now();
                 }
                 keep = cycle => { if !keep { return; } }
             }
@@ -611,6 +626,27 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn lan_recheck_wakes_on_deadline_or_network_change() {
+        let network = Notify::new();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), refresh_requested(&network, None))
+                .await
+                .is_err()
+        );
+        let limit = Duration::from_secs(1);
+        tokio::time::timeout(limit, refresh_requested(&network, Some(Instant::now())))
+            .await
+            .unwrap();
+        network.notify_one();
+        tokio::time::timeout(
+            limit,
+            refresh_requested(&network, Some(Instant::now() + Duration::from_secs(30))),
+        )
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn automatic_routes_require_both_a_saved_connection_and_a_current_announcement() {

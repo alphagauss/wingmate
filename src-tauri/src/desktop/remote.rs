@@ -1207,7 +1207,7 @@ pub(super) async fn open_workbench(
             .as_ref()
             .map(|key| {
                 format!(
-                    "window.__WINGMATE_ROUTE_PAGE__?.restore({}) === true",
+                    "window.__WINGMATE_ROUTE_PAGE__?.restore({})",
                     serde_json::json!(key)
                 )
             })
@@ -1217,8 +1217,10 @@ pub(super) async fn open_workbench(
         let ready = format!("location.origin === {} && location.pathname === '/' && !location.search && document.readyState === 'complete' && ({restored})", serde_json::json!(origin));
         let wait = async {
             loop {
-                if routes::page_matches(&view, &ready).await {
-                    break;
+                match routes::evaluate(&view, &ready).await.as_deref() {
+                    Some("true") => break,
+                    Some("\"confirm\"") => return Err("请在保存当前工作后切换".into()),
+                    _ => {}
                 }
                 attempt.verify()?;
                 tokio::time::sleep(Duration::from_millis(750)).await;
