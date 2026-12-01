@@ -923,9 +923,18 @@
           <div class="lan-fold"
             ><div
               ><div class="lan-auth">
-                <p class="pair-required muted" hidden
-                  >请从主机获取配对链接，再粘贴到上方连接。</p
-                >
+                <form class="pair-required" autocomplete="off" hidden>
+                  <label
+                    >此入口的配对链接<input
+                      name="invitation"
+                      type="url"
+                      required
+                      autocomplete="off"
+                    ></label
+                  >
+                  <button type="submit" class="primary">配对</button>
+                  <p class="input-error" role="alert"></p>
+                </form>
                 <form class="lan-login" autocomplete="off">
                   <label for="host-password">局域网密码</label>
                   <div class="row"

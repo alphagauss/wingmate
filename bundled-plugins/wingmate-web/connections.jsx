@@ -650,7 +650,6 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const active = useRef(null);
-    const addressInput = useRef(null);
     useEffect(() => {
       const reportHost = (id, host) => {
         if (active.current?.id !== id) return;
@@ -668,7 +667,15 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }, [bridge]);
 
     useEffect(() => {
-      if (selection) connect(selection.route.origin, 'saved');
+      if (selection)
+        connect(
+          selection.route.origin,
+          'saved',
+          undefined,
+          selection.route.origin,
+          selection.hostId,
+          selection.mode,
+        );
     }, [selection]);
 
     function stopSearch() {
@@ -716,6 +723,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       password,
       requested = link,
       expectedHostId,
+      mode,
     ) {
       if (busy) return;
       setBusy(true);
@@ -730,13 +738,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           password,
           requested,
           expectedHostId,
+          mode,
         );
         if (result.needs_password || result.needs_pairing) {
-          setAuth({ ...result, row, requested });
+          setAuth({ ...result, row, requested, mode });
         } else {
           setAddress('');
           setAuth(null);
           stopSearch();
+          if (mode === 'pair') {
+            setScanStatus('备用入口已配对');
+            window.dispatchEvent(new Event('wingmate:connection-records'));
+          }
         }
       } catch (reason) {
         setError({ row, message: String(reason) });
@@ -749,61 +762,83 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       return (
         <>
           {auth?.row === row &&
-            (auth.needs_pairing ? (
-              <div style={actionsStyle}>
-                <span style={detailStyle}>请从主机获取配对链接。</span>
-                <Button size="sm" onClick={() => addressInput.current?.focus()}>
-                  粘贴配对链接
-                </Button>
-              </div>
-            ) : (
+            (auth.needs_pairing || auth.mode === 'pair') && (
               <form
-                method="post"
-                style={inset}
+                style={actionsStyle}
                 onSubmit={(event) => {
                   event.preventDefault();
-                  const password =
-                    event.currentTarget.elements.namedItem('password');
                   connect(
-                    auth.origin,
+                    event.currentTarget.elements.invitation.value,
                     row,
-                    password.value,
-                    auth.requested,
+                    undefined,
+                    auth.origin,
                     auth.host_id,
+                    auth.mode === 'pair' ? 'pair' : 'exact',
                   );
-                  password.value = '';
                 }}
               >
-                <div style={actionsStyle}>
-                  <Input
-                    name="password"
-                    type={showPassword ? 'text' : 'password'}
-                    aria-label="局域网密码"
-                    placeholder="局域网密码"
-                    autoComplete="off"
-                    autoFocus
-                    required
-                    maxLength={256}
-                    disabled={busy}
-                  />
-                  <Button
-                    size="sm"
-                    aria-pressed={showPassword}
-                    onClick={() => setShowPassword(!showPassword)}
-                  >
-                    {showPassword ? '隐藏密码' : '显示密码'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    type="submit"
-                    variant="primary"
-                    disabled={busy}
-                  >
-                    连接
-                  </Button>
-                </div>
+                <Input
+                  name="invitation"
+                  type="url"
+                  required
+                  autoComplete="off"
+                  aria-label="此入口的配对链接"
+                  placeholder="此入口的配对链接"
+                />
+                <Button size="sm" type="submit" disabled={busy}>
+                  配对
+                </Button>
               </form>
-            ))}
+            )}
+          {auth?.row === row && auth.needs_password && (
+            <form
+              method="post"
+              style={inset}
+              onSubmit={(event) => {
+                event.preventDefault();
+                const password =
+                  event.currentTarget.elements.namedItem('password');
+                connect(
+                  auth.origin,
+                  row,
+                  password.value,
+                  auth.origin,
+                  auth.host_id,
+                  auth.mode === 'pair' ? 'pair' : 'exact',
+                );
+                password.value = '';
+              }}
+            >
+              <div style={actionsStyle}>
+                <Input
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  aria-label="局域网密码"
+                  placeholder="局域网密码"
+                  autoComplete="off"
+                  autoFocus
+                  required
+                  maxLength={256}
+                  disabled={busy}
+                />
+                <Button
+                  size="sm"
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? '隐藏密码' : '显示密码'}
+                </Button>
+                <Button
+                  size="sm"
+                  type="submit"
+                  variant="primary"
+                  disabled={busy}
+                >
+                  连接
+                </Button>
+              </div>
+            </form>
+          )}
           {error?.row === row && (
             <div style={alertStyle} role="alert">
               {error.message}
@@ -864,7 +899,6 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           <div style={actionsStyle}>
             <div style={{ flex: '1 1 220px', minWidth: 0, display: 'grid' }}>
               <Input
-                ref={addressInput}
                 aria-label="连接地址或配对链接"
                 type="url"
                 required
@@ -949,11 +983,17 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       return host.host_id || route.origin || route.profile_id || route.distro;
     }
     function routeName(route) {
-      return route.kind === 'web'
-        ? route.origin.startsWith('https:')
-          ? '公网'
-          : '局域网'
-        : route.kind.toUpperCase();
+      const label = { lan: '局域网', quick: '临时隧道', named: '具名隧道' }[
+        route.mode
+      ];
+      return (
+        label ||
+        (route.kind === 'web'
+          ? route.origin.startsWith('https:')
+            ? '公网'
+            : '局域网'
+          : route.kind.toUpperCase())
+      );
     }
     async function remove(key) {
       setRemoving(true);
@@ -979,6 +1019,21 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         <AnimatedRows rowKeys={hosts.map(keyFor)}>
           {hosts.map((host) => {
             const [primary] = host.routes;
+            const routes = host.routes.map((route) => ({
+              ...route,
+              mode: host.advertised?.find(
+                (item) => item.origin === route.origin,
+              )?.kind,
+            }));
+            for (const item of host.advertised || []) {
+              if (!routes.some((route) => route.origin === item.origin))
+                routes.push({
+                  kind: 'web',
+                  mode: item.kind,
+                  origin: item.origin,
+                  unpaired: true,
+                });
+            }
             const name =
               host.name || primary.origin || primary.address || primary.distro;
             return (
@@ -992,7 +1047,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                       <Button
                         size="sm"
                         disabled={busy || removing}
-                        onClick={() => select(primary)}
+                        onClick={() => select(primary, host.host_id, 'auto')}
                       >
                         连接
                       </Button>
@@ -1006,7 +1061,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 >
                   <details>
                     <summary style={detailStyle}>
-                      {[...new Set(host.routes.map(routeName))].join(' · ')}
+                      {[...new Set(routes.map(routeName))].join(' · ')}
                     </summary>
                     {host.host_id && (
                       <Copy value={host.host_id}>
@@ -1014,15 +1069,22 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                       </Copy>
                     )}
                     <div style={actionsStyle}>
-                      {host.routes.map((route) => (
+                      {routes.map((route) => (
                         <Button
                           key={route.origin || route.profile_id || route.distro}
                           size="sm"
                           disabled={busy || removing}
-                          onClick={() => select(route)}
+                          onClick={() =>
+                            select(
+                              route,
+                              host.host_id,
+                              route.unpaired ? 'pair' : 'exact',
+                            )
+                          }
                         >
                           {routeName(route)} ·{' '}
                           {route.origin || route.address || route.distro}
+                          {route.unpaired && ' · 需配对'}
                         </Button>
                       ))}
                     </div>
@@ -1057,9 +1119,9 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         <SavedHosts
           bridge={bridge}
           busy={busy}
-          select={(route) => {
+          select={(route, hostId, mode) => {
             setMethod(route.kind);
-            setSelection({ route, id: ++selectionId.current });
+            setSelection({ route, hostId, mode, id: ++selectionId.current });
           }}
         />
         <div style={{ width: 'min(100%, 240px)' }}>

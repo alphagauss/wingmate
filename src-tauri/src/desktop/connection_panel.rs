@@ -126,6 +126,21 @@ fn panel(app: &AppHandle) -> Option<Webview> {
         .find(|view| view.label().starts_with(PREFIX))
 }
 
+pub(super) fn is_open(app: &AppHandle) -> bool {
+    panel(app).is_some()
+}
+
+pub(super) fn refresh_records(app: &AppHandle, desktop: &Desktop) {
+    if let Some(panel) = panel(app) {
+        let _ = panel.eval("window.dispatchEvent(new Event('wingmate:connection-records'))");
+    }
+    if let Some(main) = app.get_webview(&desktop.window_label) {
+        if local_entry(&main, desktop).is_ok() {
+            let _ = main.eval("window.dispatchEvent(new Event('wingmate:connection-records'))");
+        }
+    }
+}
+
 fn close_panel(panel: &Webview, desktop: &Desktop) -> tauri::Result<()> {
     let closed = panel.close();
     super::remote::cancel_transport(desktop, panel.label(), None);
@@ -163,7 +178,7 @@ pub(super) fn open(
         return panel.set_focus().map_err(|error| error.to_string());
     }
 
-    let (theme, address) = {
+    let (theme, address, host_id, origin) = {
         let current = desktop.connection.lock().unwrap();
         (
             current.titlebar_theme,
@@ -171,6 +186,11 @@ pub(super) fn open(
                 .remote
                 .as_ref()
                 .map(|remote| remote.display_address().to_owned()),
+            current
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.host_id.clone()),
+            current.remote.as_ref().map(|remote| remote.origin.clone()),
         )
     };
     let owner = webview.window();
@@ -180,7 +200,7 @@ pub(super) fn open(
         top: 40.,
     });
     let args = serde_json::json!({
-        "theme": theme, "address": address, "anchor": anchor,
+        "theme": theme, "address": address, "hostId": host_id, "origin":origin, "anchor": anchor,
         "supportsWsl": cfg!(windows),
     });
     let url = desktop.page.connections();

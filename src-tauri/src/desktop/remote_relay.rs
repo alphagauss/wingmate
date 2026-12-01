@@ -30,6 +30,7 @@ pub(super) type BoxStream = Box<dyn Stream>;
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
 
 pub(super) struct Relay {
+    pub(super) cookie_name: String,
     cancel: CancellationToken,
     device: Arc<OnceLock<(String, Uuid)>>,
 }
@@ -71,6 +72,7 @@ impl Relay {
             device: device.clone(),
             cancel: cancel.clone(),
         };
+        let cookie_name = route.local_cookie.clone();
         let dial = Arc::new(dial);
         tokio::spawn(async move {
             let slots = Arc::new(Semaphore::new(64));
@@ -108,7 +110,14 @@ impl Relay {
                 });
             }
         });
-        Ok((Self { cancel, device }, url))
+        Ok((
+            Self {
+                cancel,
+                device,
+                cookie_name,
+            },
+            url,
+        ))
     }
 
     pub(super) fn bind_device(&self, host_id: String, proof: Uuid) {

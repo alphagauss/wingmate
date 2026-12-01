@@ -626,6 +626,8 @@ pub fn run(home: PathBuf) -> Result<()> {
             connection_panel::open_connections,
             connection_panel::close_connections,
             remote::connect_remote,
+            remote::routes::remote_network_changed,
+            remote::routes::switch_remote_route,
             remote_ssh::connect_ssh,
             remote_wsl::list_wsl,
             remote_wsl::connect_wsl,
@@ -727,6 +729,10 @@ pub fn run(home: PathBuf) -> Result<()> {
             let handle = app.handle().clone();
             let popup_app = handle.clone();
             window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Focused(focused) => {
+                    let desktop = popup_app.state::<Arc<Desktop>>();
+                    if let Some(remote) = &desktop.connection.lock().unwrap().remote { remote.monitor.focus(*focused); };
+                }
                 tauri::WindowEvent::Destroyed => {
                     popup::close_all(&popup_app);
                     connection_panel::dismiss(&popup_app);

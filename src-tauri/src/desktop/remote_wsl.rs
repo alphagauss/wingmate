@@ -400,7 +400,15 @@ pub(super) async fn connect_wsl(
     .await?;
     remote::check_saved_transport(&desktop.home, &address, &identity)?;
     let executable = profile.executable.clone();
-    remote::open_workbench(attempt, url, address.clone(), "wsl".into(), Some(relay))?;
+    remote::open_workbench(
+        attempt,
+        url,
+        address.clone(),
+        "wsl".into(),
+        identity.host_id.clone(),
+        Some(relay),
+    )
+    .await?;
     super::remote_profiles::remember_wsl(&desktop, profile).await;
     remote::remember_host(
         &desktop,
@@ -409,6 +417,7 @@ pub(super) async fn connect_wsl(
             distro: address,
             executable,
         },
+        true,
     )
     .await?;
     Ok(Reply::Connected)

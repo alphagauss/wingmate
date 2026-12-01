@@ -1,4 +1,4 @@
-([address, theme, platform, transport]) => {
+([address, theme, platform, transport, offer, notice]) => {
   let header = document.querySelector('[data-wingmate-remote-header]');
   if (!header) {
     header = document.createElement('div');
@@ -49,6 +49,33 @@
         window.__TAURI_INTERNALS__.invoke('open_connections').catch(report),
       );
     }
+    const switchButton = document.createElement('button');
+    switchButton.type = 'button';
+    switchButton.id = 'switch-route';
+    switchButton.addEventListener('click', async () => {
+      switchButton.disabled = true;
+      try {
+        await window.__TAURI_INTERNALS__.invoke('switch_remote_route', {
+          expected: switchButton.dataset.origin,
+        });
+      } catch (error) {
+        report(error);
+      } finally {
+        switchButton.disabled = false;
+      }
+    });
+    shadow.querySelector('header').append(switchButton);
+    if (!window.__wingmateRouteHints) {
+      const hint = () => {
+        if (document.querySelector('[data-wingmate-remote-header]'))
+          window.__TAURI_INTERNALS__
+            .invoke('remote_network_changed')
+            .catch(() => {});
+      };
+      window.addEventListener('online', hint);
+      navigator.connection?.addEventListener('change', hint);
+      window.__wingmateRouteHints = true;
+    }
     document.body.append(header);
   }
   header.dataset.theme = theme;
@@ -57,9 +84,22 @@
     local: '本机',
     lan: '局域网',
     public: '公网',
+    quick: '临时隧道',
+    named: '具名隧道',
     ssh: 'SSH',
     wsl: 'WSL',
   }[transport];
-  header.shadowRoot.querySelector('[role="status"]').textContent =
-    label + ' · ' + address;
+  header.shadowRoot.querySelector('[role="status"]').textContent = [
+    label || '远程',
+    address,
+    notice,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const button = header.shadowRoot.querySelector('#switch-route');
+  button.hidden = !offer;
+  button.style.display = offer ? '' : 'none';
+  button.dataset.origin = offer?.origin || '';
+  button.textContent = offer?.kind === 'lan' ? '切回局域网' : '切换到公网';
+  button.title = '将重新打开工作台，请先保存草稿和未完成的操作';
 };

@@ -123,7 +123,7 @@ pub(super) fn expose(
                 share: command => invoke('local_share', {{ command, instance }}),
                 connectionHistory: () => invoke('connection_history', {{ instance }}),
                 forgetHost: key => invoke('forget_host', {{ key, instance }}),
-                connectRemote: (link, password, requested, expectedHostId) => invoke('connect_remote', {{ link, password, requested, expectedHostId, instance }}),
+                connectRemote: (link, password, requested, expectedHostId, mode) => invoke('connect_remote', {{ link, password, requested, expectedHostId, mode, instance }}),
                 transportProfiles: () => invoke('transport_profiles', {{ instance }}),
                 saveSshProfile: (id, label, target) => invoke('save_ssh_profile', {{ id, label, target, instance }}),
                 deleteSshProfile: id => invoke('delete_ssh_profile', {{ id, instance }}),

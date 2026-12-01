@@ -1,0 +1,710 @@
+use super::*;
+use reqwest::{header, StatusCode};
+use std::time::Instant;
+use tokio::sync::watch;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(in crate::desktop) struct Route {
+    pub(in crate::desktop) kind: String,
+    pub(super) origin: String,
+}
+
+impl Route {
+    pub(super) fn url(&self) -> Option<Url> {
+        let url = target(&self.origin).ok()?;
+        if url.query().is_some() {
+            return None;
+        }
+        match self.kind.as_str() {
+            "lan"
+                if url.scheme() == "http"
+                    && url.host_str()?.parse::<Ipv4Addr>().ok()?.is_private() =>
+            {
+                Some(url)
+            }
+            "quick" | "named" if url.scheme() == "https" => Some(url),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::desktop) struct Monitor {
+    foreground: watch::Sender<bool>,
+    pub(in crate::desktop) offer: Option<Route>,
+    pub(in crate::desktop) notice: &'static str,
+    pub(super) pending: Option<(String, watch::Receiver<bool>)>,
+    last_network_hint: Option<Instant>,
+}
+
+impl Monitor {
+    pub(super) fn new(focused: bool, cookie: String) -> Self {
+        let (foreground, receiver) = watch::channel(focused);
+        Self {
+            foreground,
+            offer: None,
+            notice: "",
+            last_network_hint: None,
+            pending: Some((cookie, receiver)),
+        }
+    }
+
+    pub(in crate::desktop) fn focus(&self, focused: bool) {
+        self.foreground.send_if_modified(|previous| {
+            let changed = *previous != focused;
+            *previous = focused;
+            changed
+        });
+    }
+}
+
+#[tauri::command]
+pub(in crate::desktop) fn remote_network_changed(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+) -> Result<(), String> {
+    connection_panel::local_entry(&webview, &desktop)?;
+    if let Some(remote) = desktop.connection.lock().unwrap().remote.as_mut() {
+        let monitor = &mut remote.monitor;
+        if *monitor.foreground.borrow()
+            && monitor
+                .last_network_hint
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(3))
+        {
+            monitor.last_network_hint = Some(Instant::now());
+            monitor.foreground.send_replace(true);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn cookie_name(url: &Url) -> String {
+    if url.scheme() == "https" {
+        "wingmate_public".into()
+    } else {
+        format!(
+            "wingmate_share_{}",
+            url.port_or_known_default().unwrap_or(80)
+        )
+    }
+}
+
+async fn cookie_for(view: &Webview, store_label: &str, url: Url, name: String) -> Option<String> {
+    let host = url.host_str()?.to_owned();
+    with_cookie_store(view, store_label, move |store| {
+        Ok(store
+            .cookies_for_url(url)?
+            .into_iter()
+            .find(|cookie| {
+                cookie.name() == name
+                    && cookie.domain().is_none_or(|domain| {
+                        domain.trim_start_matches('.').eq_ignore_ascii_case(&host)
+                    })
+            })
+            .and_then(|cookie| uuid::Uuid::parse_str(cookie.value()).ok())
+            .map(|value| format!("{name}={value}")))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    host_id: String,
+    version: String,
+    routes: Vec<Route>,
+}
+
+enum Update {
+    Snapshot(Snapshot),
+    Unchanged,
+    Stop(&'static str),
+    Failed,
+}
+
+async fn fetch(
+    client: &reqwest::Client,
+    url: &Url,
+    host_id: &str,
+    cookie: &str,
+    version: Option<&str>,
+) -> Update {
+    let mut url = url.join("/_wingmate/routes").expect("gateway origin");
+    if let Some(version) = version {
+        url.query_pairs_mut().append_pair("since", version);
+    }
+    let request = client
+        .get(url)
+        .timeout(Duration::from_secs(if version.is_some() { 70 } else { 5 }))
+        .header("x-wingmate-host-id", host_id)
+        .header(header::COOKIE, cookie);
+    let started = Instant::now();
+    let Ok(mut reply) = request.send().await else {
+        return Update::Failed;
+    };
+    match reply.status() {
+        StatusCode::NO_CONTENT if version.is_some() => {
+            // Intermediaries occasionally finish a long wait immediately.
+            if started.elapsed() < Duration::from_secs(2) {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+            }
+            return Update::Unchanged;
+        }
+        StatusCode::NOT_FOUND => return Update::Stop(""),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            return Update::Stop("当前入口需要重新配对")
+        }
+        StatusCode::CONFLICT => return Update::Stop("主机身份已变化"),
+        StatusCode::OK => {}
+        _ => return Update::Failed,
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match reply.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 32768 => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return Update::Failed,
+        }
+    }
+    let Ok(mut snapshot) = serde_json::from_slice::<Snapshot>(&bytes) else {
+        return Update::Stop("");
+    };
+    if snapshot.host_id != host_id {
+        return Update::Stop("主机身份已变化");
+    }
+    if Some(snapshot.version.as_str()) == version
+        || snapshot.version.is_empty()
+        || snapshot.version.len() > 128
+    {
+        return Update::Stop("");
+    }
+    let mut seen = std::collections::HashSet::new();
+    snapshot.routes.truncate(64);
+    snapshot.routes.retain_mut(|route| {
+        let Some(url) = route.url() else { return false };
+        route.origin = url.origin().ascii_serialization();
+        seen.insert(route.origin.clone())
+    });
+    Update::Snapshot(snapshot)
+}
+
+fn with_current<T>(view: &Webview, update: impl FnOnce(&mut Workbench) -> T) -> Option<T> {
+    let desktop = view.app_handle().state::<Arc<Desktop>>();
+    let mut current = desktop.connection.lock().unwrap();
+    let remote = current
+        .remote
+        .as_mut()
+        .filter(|remote| remote.view.label() == view.label())?;
+    Some(update(remote))
+}
+
+fn notice(view: &Webview, offer: Option<Route>, notice: &'static str) {
+    let changed = with_current(view, |remote| {
+        let changed = remote.monitor.offer != offer || remote.monitor.notice != notice;
+        remote.monitor.offer = offer;
+        remote.monitor.notice = notice;
+        changed
+    });
+    if changed == Some(true) {
+        render_header(view.app_handle());
+    }
+}
+
+fn on_local_network(url: &Url) -> bool {
+    let Some(ip) = url
+        .host_str()
+        .and_then(|host| host.parse::<Ipv4Addr>().ok())
+    else {
+        return false;
+    };
+    if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .any(|interface| {
+            if !interface.is_oper_up() {
+                return false;
+            }
+            let if_addrs::IfAddr::V4(v4) = interface.addr else {
+                return false;
+            };
+            u32::from(v4.netmask) != 0
+                && (u32::from(v4.ip) ^ u32::from(ip)) & u32::from(v4.netmask) == 0
+        })
+}
+
+// Only a confirmed route may receive its own saved session. An announcement alone is insufficient.
+async fn verified(view: &Webview, host: &str, route: &Route) -> Option<(Url, Identity)> {
+    let url = route.url()?;
+    if route.kind == "lan" && !on_local_network(&url) {
+        return None;
+    }
+    let desktop = view.app_handle().state::<Arc<Desktop>>();
+    let cookie = cookie_for(view, &desktop.window_label, url.clone(), cookie_name(&url)).await?;
+    let http = client(url.scheme() == "http").ok()?;
+    let identity = probe(
+        &http,
+        &url,
+        Duration::from_millis(if route.kind == "lan" { 1200 } else { 4000 }),
+    )
+    .await?;
+    if identity.host_id.as_deref() != Some(host) {
+        return None;
+    }
+    let response = http
+        .get(url.join("/_wingmate/session").ok()?)
+        .header(header::COOKIE, cookie)
+        .header("x-wingmate-host-id", host)
+        .send()
+        .await
+        .ok()?;
+    (response.status() == StatusCode::NO_CONTENT
+        && check_session_host(&response, &identity).is_ok())
+    .then_some((url, identity))
+}
+
+pub(super) fn candidates(saved: &SavedHost, origin: &str, healthy: bool) -> Vec<Route> {
+    let mut routes = saved
+        .origins()
+        .filter(|other| *other != origin)
+        .filter_map(|other| {
+            saved
+                .advertised
+                .as_ref()?
+                .iter()
+                .find(|route| route.origin == other)
+                .cloned()
+        })
+        .filter(|route| !healthy || route.kind == "lan")
+        .collect::<Vec<_>>();
+    routes.sort_by_key(|route| route.kind != "lan");
+    routes
+}
+
+async fn evaluate(view: &Webview, js: &str) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = std::sync::Mutex::new(Some(tx));
+    view.eval_with_callback(js, move |result| {
+        if let Some(tx) = tx.lock().unwrap().take() {
+            let _ = tx.send(result);
+        }
+    })
+    .ok()?;
+    tokio::time::timeout(Duration::from_secs(1), rx)
+        .await
+        .ok()?
+        .ok()
+}
+
+pub(super) async fn page_matches(view: &Webview, js: &str) -> bool {
+    evaluate(view, js).await.as_deref() == Some("true")
+}
+
+pub(super) async fn checkpoint(view: &Webview) -> Option<String> {
+    let result = evaluate(view, "window.__WINGMATE_ROUTE_PAGE__?.checkpoint()").await?;
+    let key = serde_json::from_str::<String>(&result).ok()?;
+    (key == "recovery" || (key.starts_with("session:") && key.len() < 1024)).then_some(key)
+}
+
+fn handover_attempt<'a>(view: &'a Webview, desktop: &'a Desktop) -> Option<Attempt<'a>> {
+    let current = desktop.connection.lock().unwrap();
+    let remote = current.remote.as_ref()?;
+    if current.busy
+        || current.exit_pending
+        || remote.view.label() != view.label()
+        || !*remote.monitor.foreground.borrow()
+    {
+        return None;
+    }
+    Some(Attempt {
+        webview: view,
+        desktop,
+        instance: None,
+        revision: (current.revision, current.titlebar.navigation()),
+        cancellation: None,
+        from_workbench: true,
+        checkpoint: None,
+    })
+}
+
+async fn switch(
+    view: &Webview,
+    route: &Route,
+    host: &str,
+    confirmed: bool,
+    healthy: bool,
+) -> Result<(), String> {
+    let desktop = view.app_handle().state::<Arc<Desktop>>();
+    let mut attempt = handover_attempt(view, &desktop).ok_or("连接已变化")?;
+    if !read_history(&desktop.home)
+        .unwrap_or_default()
+        .iter()
+        .any(|saved| {
+            saved.host_id.as_deref() == Some(host)
+                && saved.origins().any(|origin| origin == route.origin)
+                && saved
+                    .advertised
+                    .as_ref()
+                    .is_some_and(|routes| routes.contains(route))
+        })
+    {
+        return Err("可切换的入口已变化".into());
+    }
+
+    let (mut url, identity) = verified(view, host, route)
+        .await
+        .ok_or("备用入口不可用或需要重新配对")?;
+    if !confirmed {
+        attempt.checkpoint = checkpoint(view).await;
+        if attempt.checkpoint.is_none() || connection_panel::is_open(view.app_handle()) {
+            notice(
+                view,
+                Some(route.clone()),
+                if healthy { "" } else { "当前连接中断" },
+            );
+            return Ok(());
+        }
+    }
+    attempt.verify()?;
+    let transport = identity.transport.clone();
+    url.set_path("/_wingmate/open");
+    if let Err(error) = open_workbench(
+        attempt,
+        url,
+        route.origin.clone(),
+        transport,
+        identity.host_id.clone(),
+        None,
+    )
+    .await
+    {
+        if !confirmed && (error == "请在保存当前工作后切换" || error == "备用入口工作台未就绪")
+        {
+            notice(
+                view,
+                Some(route.clone()),
+                if healthy { "" } else { "当前连接中断" },
+            );
+            return Ok(());
+        }
+        return Err(error);
+    }
+    // Replacing the old view cancels its watcher. Finish recording on the new connection's lifetime.
+    let desktop = Arc::clone(&desktop);
+    let route = HostRoute::Web {
+        origin: route.origin.clone(),
+    };
+    tauri::async_runtime::spawn(async move { remember_host(&desktop, identity, route, true).await })
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(in crate::desktop) async fn switch_remote_route(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    expected: String,
+) -> Result<(), String> {
+    connection_panel::local_entry(&webview, &desktop)?;
+    let (view, host, route) = {
+        let current = desktop.connection.lock().unwrap();
+        let remote = current.remote.as_ref().ok_or("远程工作台已关闭")?;
+        let route = remote
+            .monitor
+            .offer
+            .clone()
+            .filter(|route| route.origin == expected)
+            .ok_or("可切换的入口已变化")?;
+        (
+            remote.view.clone(),
+            remote.host_id.clone().ok_or("缺少主机身份")?,
+            route,
+        )
+    };
+    switch(&view, &route, &host, true, false).await
+}
+
+// A failed route subscription alone cannot establish that the active workbench was lost.
+async fn recheck_gateway(http: &reqwest::Client, url: &Url, host: &str, cookie: &str) -> Update {
+    let Some(identity) = probe(http, url, Duration::from_secs(3)).await else {
+        return Update::Failed;
+    };
+    if identity.host_id.as_deref() != Some(host) {
+        return Update::Stop("主机身份已变化");
+    }
+    let Ok(reply) = http
+        .get(url.join("/_wingmate/session").expect("gateway origin"))
+        .header(header::COOKIE, cookie)
+        .header("x-wingmate-host-id", host)
+        .send()
+        .await
+    else {
+        return Update::Failed;
+    };
+    match reply.status() {
+        StatusCode::NO_CONTENT if check_session_host(&reply, &identity).is_ok() => {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Update::Unchanged
+        }
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Update::Stop("当前入口需要重新配对"),
+        StatusCode::CONFLICT | StatusCode::NO_CONTENT => Update::Stop("主机身份已变化"),
+        _ => Update::Failed,
+    }
+}
+
+fn apply_snapshot(view: &Webview, desktop: &Desktop, host: &str, routes: Vec<Route>) {
+    let changed = with_current(view, |remote| {
+        let mut changed = false;
+        if !remote.monitor.notice.is_empty()
+            || remote
+                .monitor
+                .offer
+                .as_ref()
+                .is_some_and(|route| !routes.contains(route))
+        {
+            remote.monitor.offer = None;
+            remote.monitor.notice = "";
+            changed = true;
+        }
+        if let Some(route) = routes.iter().find(|route| {
+            route.origin == remote.origin && matches!(route.kind.as_str(), "quick" | "named")
+        }) {
+            changed |= remote.transport != route.kind;
+            remote.transport.clone_from(&route.kind);
+        }
+        changed
+    });
+    if changed.is_none() {
+        return;
+    }
+    if changed == Some(true) {
+        render_header(view.app_handle());
+    }
+    let records = read_history(&desktop.home).unwrap_or_default();
+    let Some(saved) = records
+        .iter()
+        .find(|entry| entry.host_id.as_deref() == Some(host))
+    else {
+        return;
+    };
+    if saved.advertised.as_ref() == Some(&routes) {
+        return;
+    }
+    if change_history(&desktop.home, |records| {
+        if let Some(entry) = records
+            .iter_mut()
+            .find(|entry| entry.host_id.as_deref() == Some(host))
+        {
+            entry.advertised = Some(routes);
+        }
+    })
+    .is_ok()
+    {
+        connection_panel::refresh_records(view.app_handle(), desktop);
+    }
+}
+
+pub(super) fn start(view: Webview, host: String, name: String, mut focused: watch::Receiver<bool>) {
+    tauri::async_runtime::spawn(async move {
+        let Some((origin, pinned)) = with_current(&view, |remote| {
+            (
+                remote.origin.clone(),
+                remote._relay.is_some() || remote.transport == "local",
+            )
+        }) else {
+            return;
+        };
+        let Ok(url) = Url::parse(&origin) else { return };
+        let Ok(http) = client(url.scheme() == "http") else {
+            return;
+        };
+        let desktop = view.app_handle().state::<Arc<Desktop>>();
+        let promote_after = Instant::now() + Duration::from_secs(30);
+        let mut version = None;
+        let mut failures = 0u32;
+        let mut last_probe = None::<Instant>;
+        loop {
+            if focused.wait_for(|active| *active).await.is_err() {
+                return;
+            }
+            let cycle = async {
+                let cookie = cookie_for(&view, view.label(), url.clone(), name.clone()).await;
+                let mut update = match cookie.as_deref() {
+                    Some(cookie) => fetch(&http, &url, &host, cookie, version.as_deref()).await,
+                    None if pinned && version.is_none() && failures < 4 => Update::Failed, // SSH/WSL pairs inside the new WebView.
+                    None => Update::Stop("当前入口需要重新配对"),
+                };
+                if matches!(update, Update::Failed) && failures > 0 {
+                    if let Some(cookie) = cookie.as_deref() {
+                        update = recheck_gateway(&http, &url, &host, cookie).await;
+                        if matches!(update, Update::Unchanged) {
+                            version = None;
+                        }
+                    }
+                }
+                let changed = matches!(update, Update::Snapshot(_));
+                match update {
+                    Update::Stop(message) => {
+                        notice(&view, None, message);
+                        return false;
+                    }
+                    Update::Snapshot(snapshot) => {
+                        failures = 0;
+                        version = Some(snapshot.version);
+                        apply_snapshot(&view, &desktop, &host, snapshot.routes);
+                    }
+                    Update::Unchanged => failures = 0,
+                    Update::Failed => failures = failures.saturating_add(1),
+                }
+                if !pinned
+                    && (failures >= 2
+                        || (failures == 0
+                            && url.scheme() == "https"
+                            && Instant::now() >= promote_after
+                            && (changed
+                                || last_probe
+                                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(300)))))
+                {
+                    last_probe = Some(Instant::now());
+                    let saved = read_history(&desktop.home)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|record| record.host_id.as_deref() == Some(&host));
+                    let mut found = false;
+                    if let Some(saved) = saved {
+                        for route in candidates(&saved, &origin, failures == 0) {
+                            if switch(&view, &route, &host, false, failures == 0)
+                                .await
+                                .is_ok()
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !found {
+                        notice(
+                            &view,
+                            None,
+                            if failures == 0 {
+                                ""
+                            } else {
+                                "连接中断，正在重试"
+                            },
+                        );
+                    }
+                } else if failures == 0 && url.scheme() == "http" {
+                    notice(&view, None, "");
+                }
+                if failures > 0 {
+                    tokio::time::sleep(Duration::from_secs(
+                        (2u64 << failures.min(6).saturating_sub(1)).min(60),
+                    ))
+                    .await;
+                    // Retry a failed long wait with an immediate snapshot.
+                    version = None;
+                }
+                true
+            };
+            tokio::select! {
+                biased;
+                change = focused.changed() => {
+                    if change.is_err() { return; }
+                    version = None;
+                    last_probe = None;
+                }
+                keep = cycle => { if !keep { return; } }
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_routes_require_both_a_saved_connection_and_a_current_announcement() {
+        let mut host: SavedHost = serde_json::from_value(serde_json::json!({
+            "host_id":"host", "routes":[
+                {"kind":"web","origin":"https://old.example"},
+                {"kind":"web","origin":"https://named.example"},
+                {"kind":"web","origin":"http://192.168.1.6:8746"},
+                {"kind":"web","origin":"http://192.168.1.5:8746"},
+                {"kind":"ssh","profile_id":"profile","address":"server"}
+            ],
+            "advertised":[
+                {"kind":"quick","origin":"https://new.example"},
+                {"kind":"named","origin":"https://named.example"},
+                {"kind":"lan","origin":"http://192.168.1.5:8746"},
+                {"kind":"lan","origin":"http://192.168.1.6:8746"}
+            ]
+        }))
+        .unwrap();
+        let origins = |routes: Vec<Route>| {
+            routes
+                .into_iter()
+                .map(|route| route.origin)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            origins(candidates(&host, "", false)),
+            [
+                "http://192.168.1.6:8746",
+                "http://192.168.1.5:8746",
+                "https://named.example"
+            ]
+        );
+        assert_eq!(
+            origins(candidates(&host, "http://192.168.1.6:8746", true)),
+            ["http://192.168.1.5:8746"]
+        );
+        host.advertised = None;
+        assert!(candidates(&host, "", false).is_empty());
+    }
+
+    #[test]
+    fn preparing_an_alternate_keeps_the_last_used_transport() {
+        let mut records: Vec<SavedHost> = serde_json::from_value(serde_json::json!([{
+            "host_id":"host", "routes":[{"kind":"ssh","profile_id":"profile","address":"server"}],
+            "advertised":[{"kind":"named","origin":"https://named.example"}]
+        }]))
+        .unwrap();
+        let identity = || Identity {
+            product: "wingmate".into(),
+            transport: "public".into(),
+            name: None,
+            host_id: Some("host".into()),
+            password: false,
+        };
+        let route = HostRoute::Web {
+            origin: "https://named.example".into(),
+        };
+        record_host(&mut records, identity(), route.clone(), false);
+        assert_eq!(records[0].routes[0].key(), "profile");
+        assert_eq!(records[0].routes[1].key(), route.key());
+        assert_eq!(records[0].advertised.as_ref().unwrap().len(), 1);
+        record_host(&mut records, identity(), route.clone(), true);
+        assert_eq!(records[0].routes[0].key(), route.key());
+        assert_eq!(records[0].routes.len(), 2);
+    }
+
+    #[test]
+    fn rejects_unknown_kinds_invites_and_loopback_from_announcements() {
+        for (kind, origin) in [
+            ("ssh", "https://remote.example"),
+            ("named", "https://named.example/?auth=private"),
+            ("lan", "http://127.0.0.1:8746"),
+            ("quick", "http://192.168.0.1"),
+            ("lan", "https://named.example"),
+        ] {
+            assert!(Route {
+                kind: kind.into(),
+                origin: origin.into()
+            }
+            .url()
+            .is_none());
+        }
+    }
+}

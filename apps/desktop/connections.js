@@ -2,7 +2,8 @@ import { mountPicker } from './picker.js';
 import { setupTransports } from './transports.js';
 
 const { invoke } = window.__TAURI_INTERNALS__;
-const { theme, address, anchor, supportsWsl } = window.wingmateConnections;
+const { theme, address, hostId, anchor, supportsWsl } =
+  window.wingmateConnections;
 const panel = document.querySelector('dialog');
 const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
 const form = document.querySelector('form');
@@ -102,11 +103,14 @@ const routeLabel = (route) =>
     web: route.origin?.startsWith('https:') ? '公网' : '局域网',
     ssh: 'SSH',
     wsl: 'WSL',
-  })[route.kind];
+    quick: '临时隧道',
+    named: '具名隧道',
+    lan: '局域网',
+  })[route.mode || route.kind] || '网页';
 
 function renderSavedHosts(saved) {
   savedHosts = saved;
-  const selected = hostPicker.value;
+  const selected = hostPicker.value || hostId;
   hostPicker.replaceChildren(
     new Option('取消选择', ''),
     ...saved.map((host) => {
@@ -148,19 +152,35 @@ function showHostRoutes() {
     });
     hostRouteOptions.append(id, copy);
   }
-  for (const route of host.routes) {
+  const routes = host.routes.map((route) => ({
+    ...route,
+    mode: host.advertised?.find((item) => item.origin === route.origin)?.kind,
+  }));
+  for (const route of host.advertised || []) {
+    if (!routes.some((item) => item.origin === route.origin))
+      routes.push({
+        kind: 'web',
+        mode: route.kind,
+        origin: route.origin,
+        unpaired: true,
+      });
+  }
+  for (const route of routes) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent =
       routeLabel(route) +
       ' · ' +
-      (route.origin || route.address || route.distro);
-    button.addEventListener('click', () => selectRoute(route));
+      (route.origin || route.address || route.distro) +
+      (route.unpaired ? ' · 需配对' : '');
+    button.addEventListener('click', () =>
+      selectRoute(route, host.host_id, false),
+    );
     hostRouteOptions.append(button);
   }
 }
 
-function selectRoute(route) {
+function selectRoute(route, expectedId, auto) {
   if (connectionBusy) return;
   if (route.kind !== 'web') {
     transports.selectRoute(route);
@@ -169,14 +189,25 @@ function selectRoute(route) {
   document.getElementById('web-method').click();
   link.value = route.origin;
   clearLogin();
-  connectRemote(route.origin);
+  connectRemote(
+    route.origin,
+    undefined,
+    undefined,
+    message,
+    route.origin,
+    expectedId,
+    auto ? 'auto' : route.unpaired ? 'pair' : 'exact',
+  );
 }
 
 recent.then(renderSavedHosts);
+window.addEventListener('wingmate:connection-records', () =>
+  invoke('connection_history').then(renderSavedHosts).catch(report),
+);
 hostPicker.addEventListener('change', () => {
   showHostRoutes();
   const host = savedHosts.find((item) => keyFor(item) === hostPicker.value);
-  if (host) selectRoute(host.routes[0]);
+  if (host) selectRoute(host.routes[0], host.host_id, true);
 });
 
 async function forgetHost(key) {
@@ -256,6 +287,7 @@ async function connectRemote(
   errorStatus = message,
   requestedAddress = address,
   expectedHostId,
+  mode,
 ) {
   if (connectionBusy) return;
   connectionBusy = true;
@@ -267,22 +299,48 @@ async function connectRemote(
       password,
       requested: requestedAddress,
       expectedHostId,
+      mode,
     });
     if (result.needs_password || result.needs_pairing) {
+      if (
+        hostId &&
+        result.host_id === hostId &&
+        result.origin !== window.wingmateConnections.origin &&
+        mode === 'exact'
+      )
+        mode = 'pair';
       clearLogin();
       const item = lanLoginTemplate.content.firstElementChild.cloneNode(true);
-      const login = item.querySelector('form');
+      const login = item.querySelector('.lan-login');
       const input = login.querySelector('input');
       const button = login.querySelector('[type="submit"]');
       const error = login.querySelector('.input-error');
       login.hidden = !result.needs_password;
-      item.querySelector('.pair-required').hidden = !result.needs_pairing;
+      const allowInvitation = result.needs_pairing || mode === 'pair';
+      item.querySelector('.pair-required').hidden = !allowInvitation;
       selectedHost = row;
       activeLogin = item;
       if (row) {
         row.setAttribute('aria-expanded', 'true');
         row.after(item);
       } else manualAuth.append(item);
+      if (allowInvitation) {
+        const pairing = item.querySelector('.pair-required');
+        const invitation = pairing.elements.invitation;
+        pairing.addEventListener('submit', (event) => {
+          event.preventDefault();
+          connectRemote(
+            invitation.value,
+            undefined,
+            row,
+            pairing.querySelector('.input-error'),
+            result.origin,
+            result.host_id,
+            mode === 'pair' ? 'pair' : 'exact',
+          );
+        });
+        invitation.focus();
+      }
       if (result.needs_password) {
         passwordEye(input);
         login.addEventListener('submit', async (event) => {
@@ -293,8 +351,9 @@ async function connectRemote(
             input.value,
             row,
             error,
-            requestedAddress,
+            result.origin,
             result.host_id,
+            mode === 'pair' ? 'pair' : 'exact',
           );
           button.disabled = false;
         });
@@ -302,7 +361,11 @@ async function connectRemote(
       }
       return;
     }
-    close();
+    if (mode === 'pair') {
+      clearLogin();
+      renderSavedHosts(await invoke('connection_history'));
+      report('备用入口已配对');
+    } else close();
   } catch (error) {
     errorStatus.textContent = String(error);
   } finally {

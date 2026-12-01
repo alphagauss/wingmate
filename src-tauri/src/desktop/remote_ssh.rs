@@ -513,7 +513,15 @@ pub(super) async fn connect_ssh(
         approved.is_some(),
     )
     .await?;
-    remote::open_workbench(attempt, url, address.clone(), "ssh".into(), Some(relay))?;
+    remote::open_workbench(
+        attempt,
+        url,
+        address.clone(),
+        "ssh".into(),
+        identity.host_id.clone(),
+        Some(relay),
+    )
+    .await?;
     remote::remember_host(
         &desktop,
         identity,
@@ -521,6 +529,7 @@ pub(super) async fn connect_ssh(
             profile_id,
             address,
         },
+        true,
     )
     .await?;
     Ok(Reply::Connected)

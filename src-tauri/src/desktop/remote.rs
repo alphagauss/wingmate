@@ -24,6 +24,8 @@ use wingmate_launcher::service::{self, ShareCommand, ShareStatus};
 
 #[path = "remote_lan.rs"]
 mod lan;
+#[path = "remote_routes.rs"]
+pub(super) mod routes;
 
 pub(super) struct LanScan {
     panel: String,
@@ -51,6 +53,7 @@ pub(super) struct SavedHost {
     host_id: Option<String>,
     name: Option<String>,
     routes: Vec<HostRoute>,
+    advertised: Option<Vec<routes::Route>>,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +64,8 @@ enum StoredHost {
         host_id: Option<String>,
         name: Option<String>,
         routes: Vec<HostRoute>,
+        #[serde(default)]
+        advertised: Option<Vec<routes::Route>>,
     },
 }
 
@@ -71,15 +76,18 @@ impl From<StoredHost> for SavedHost {
                 host_id: None,
                 name: None,
                 routes: vec![HostRoute::Web { origin }],
+                advertised: None,
             },
             StoredHost::Host {
                 host_id,
                 name,
                 routes,
+                advertised,
             } => Self {
                 host_id,
                 name,
                 routes,
+                advertised,
             },
         }
     }
@@ -278,6 +286,8 @@ pub(super) struct Workbench {
     transport: String,
     address: String,
     _relay: Option<Relay>,
+    pub(super) host_id: Option<String>,
+    pub(super) monitor: routes::Monitor,
 }
 
 impl Workbench {
@@ -303,7 +313,9 @@ pub(super) fn render_header(app: &tauri::AppHandle) {
             remote.display_address(),
             current.titlebar_theme,
             std::env::consts::OS,
-            remote.transport
+            remote.transport,
+            remote.monitor.offer,
+            remote.monitor.notice
         ])
     };
     let Some(main) = app.get_webview(&desktop.window_label) else {
@@ -323,7 +335,7 @@ pub(super) struct Identity {
     product: String,
     transport: String,
     name: Option<String>,
-    host_id: Option<String>,
+    pub(super) host_id: Option<String>,
     #[serde(default)]
     password: bool,
 }
@@ -379,6 +391,8 @@ pub(super) struct Attempt<'a> {
     instance: Option<&'a str>,
     revision: (u64, u32),
     cancellation: Option<CancellationToken>,
+    from_workbench: bool,
+    checkpoint: Option<String>,
 }
 
 pub(super) struct TransportCancellation {
@@ -452,6 +466,8 @@ impl<'a> Attempt<'a> {
             instance,
             revision: (current.revision, current.titlebar.navigation()),
             cancellation: None,
+            from_workbench: false,
+            checkpoint: None,
         })
     }
 
@@ -482,11 +498,26 @@ impl<'a> Attempt<'a> {
             .is_some_and(CancellationToken::is_cancelled)
     }
 
+    fn source_valid(&self) -> Result<(), String> {
+        if self.from_workbench {
+            let current = self.desktop.connection.lock().unwrap();
+            if current
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.view.label() == self.webview.label())
+            {
+                return Ok(());
+            }
+            return Err("远程工作台已关闭".into());
+        }
+        authorized(self.webview, self.desktop, self.instance)
+    }
+
     pub(super) fn verify(&self) -> Result<(), String> {
         if self.cancelled() {
             return Err("连接已取消".into());
         }
-        authorized(self.webview, self.desktop, self.instance)?;
+        self.source_valid()?;
         let current = self.desktop.connection.lock().unwrap();
         if (current.revision, current.titlebar.navigation()) != self.revision {
             return Err("连接已取消，请重试".into());
@@ -621,13 +652,13 @@ where
 
 async fn with_cookie_store<T: Send + 'static>(
     source: &Webview,
-    desktop: &Desktop,
+    store_label: &str,
     use_store: impl FnOnce(Webview) -> tauri::Result<T> + Send + 'static,
 ) -> Result<T> {
     let app = source.app_handle().clone();
     let handle = app.clone();
     let source_label = source.label().to_owned();
-    let main_label = desktop.window_label.clone();
+    let main_label = store_label.to_owned();
     let (reply, result) = tokio::sync::oneshot::channel();
     // Resolve the webviews on the UI thread so cookie access cannot race a destroyed source.
     app.run_on_main_thread(move || {
@@ -666,7 +697,7 @@ async fn web_session(
     };
     let cookie_url = url.clone();
     let name = cookie_name.clone();
-    let saved = with_cookie_store(webview, desktop, move |main| {
+    let saved = with_cookie_store(webview, &desktop.window_label, move |main| {
         Ok(main
             .cookies_for_url(cookie_url)?
             .into_iter()
@@ -738,7 +769,10 @@ async fn web_session(
             .same_site(cookie::SameSite::Strict)
             .max_age(cookie::time::Duration::days(30))
             .build();
-        with_cookie_store(webview, desktop, move |main| main.set_cookie(cookie)).await?;
+        with_cookie_store(webview, &desktop.window_label, move |main| {
+            main.set_cookie(cookie)
+        })
+        .await?;
         token = Some(confirmed);
     }
     if let Some(host_id) = &identity.host_id {
@@ -776,41 +810,74 @@ fn check_session_host(reply: &reqwest::Response, identity: &Identity) -> Result<
     Ok(())
 }
 
+fn record_host(
+    history: &mut Vec<SavedHost>,
+    identity: Identity,
+    route: HostRoute,
+    preferred: bool,
+) {
+    let mut record = SavedHost {
+        host_id: identity.host_id,
+        name: identity.name,
+        routes: if preferred {
+            vec![route.clone()]
+        } else {
+            vec![]
+        },
+        advertised: None,
+    };
+    history.retain_mut(|host| {
+        let same_id = record.host_id.is_some() && host.host_id == record.host_id;
+        let same_route = host.routes.iter().any(|saved| saved.key() == route.key());
+        if same_id || (host.host_id.is_none() && same_route) {
+            if same_id {
+                record.advertised = host.advertised.take();
+            }
+            for saved in &host.routes {
+                if !record.routes.iter().any(|entry| entry.key() == saved.key()) {
+                    record.routes.push(saved.clone());
+                }
+            }
+            return false;
+        }
+        if same_route {
+            host.routes.retain(|saved| saved.key() != route.key());
+        }
+        !host.routes.is_empty()
+    });
+    if !record.routes.iter().any(|saved| saved.key() == route.key()) {
+        record.routes.push(route);
+    }
+    history.insert(0, record);
+}
+
 pub(super) async fn remember_host(
     desktop: &Desktop,
     identity: Identity,
     route: HostRoute,
+    preferred: bool,
 ) -> Result<(), String> {
     let home = desktop.home.clone();
+    let host_id = identity.host_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
         change_history(&home, |history| {
-            let mut record = SavedHost {
-                host_id: identity.host_id,
-                name: identity.name,
-                routes: vec![route.clone()],
-            };
-            history.retain_mut(|host| {
-                let same_id = record.host_id.is_some() && host.host_id == record.host_id;
-                let same_route = host.routes.iter().any(|saved| saved.key() == route.key());
-                if same_id || (host.host_id.is_none() && same_route) {
-                    for saved in &host.routes {
-                        if !record.routes.iter().any(|entry| entry.key() == saved.key()) {
-                            record.routes.push(saved.clone());
-                        }
-                    }
-                    return false;
-                }
-                if same_route {
-                    host.routes.retain(|saved| saved.key() != route.key());
-                }
-                !host.routes.is_empty()
-            });
-            history.insert(0, record);
+            record_host(history, identity, route, preferred);
         })
     })
     .await
     .map_err(|error| error.to_string())?
     .map_err(|error| error.to_string())?;
+    let mut current = desktop.connection.lock().unwrap();
+    if let Some(remote) = current
+        .remote
+        .as_mut()
+        .filter(|remote| remote.host_id == host_id)
+    {
+        if let (Some(host_id), Some((cookie, receiver))) = (host_id, remote.monitor.pending.take())
+        {
+            routes::start(remote.view.clone(), host_id, cookie, receiver);
+        }
+    }
     Ok(())
 }
 
@@ -840,6 +907,14 @@ pub(super) fn check_saved_transport(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WebChoice {
+    Auto,
+    Exact,
+    Pair,
+}
+
 #[tauri::command]
 pub(super) async fn connect_remote(
     webview: Webview,
@@ -848,6 +923,7 @@ pub(super) async fn connect_remote(
     password: Option<String>,
     requested: Option<String>,
     expected_host_id: Option<String>,
+    mode: Option<WebChoice>,
     instance: Option<String>,
 ) -> Result<ConnectionReply, String> {
     let attempt = Attempt::start(&webview, &desktop, instance.as_deref())?;
@@ -858,11 +934,15 @@ pub(super) async fn connect_remote(
         .unwrap_or_else(|| url.clone())
         .origin()
         .ascii_serialization();
+    let exact = matches!(mode, Some(WebChoice::Exact | WebChoice::Pair));
+    if exact && url.origin().ascii_serialization() != requested_origin {
+        return Err("配对链接与所选入口不一致".into());
+    }
     let history = read_history(&desktop.home).map_err(|error| error.to_string())?;
-    let saved = history
+    let by_origin = history
         .iter()
         .find(|host| host.origins().any(|origin| origin == requested_origin));
-    let saved_id = saved.and_then(|host| host.host_id.as_deref());
+    let saved_id = by_origin.and_then(|host| host.host_id.as_deref());
     let selected_id = expected_host_id.as_deref();
     if saved_id
         .zip(selected_id)
@@ -871,26 +951,47 @@ pub(super) async fn connect_remote(
         return Err(HOST_CHANGED.into());
     }
     let mut expected = saved_id.or(selected_id).map(str::to_owned);
-    let can_fallback = password.is_none() && url.query().is_none();
+    let saved = by_origin.or_else(|| {
+        history
+            .iter()
+            .find(|host| expected.is_some() && host.host_id == expected)
+    });
+    let can_fallback = !exact && password.is_none() && url.query().is_none();
     let mut candidates = vec![url.clone()];
     if can_fallback {
-        if let Some(saved) = saved {
-            candidates.extend(
-                saved
-                    .origins()
-                    .filter_map(|origin| target(origin).ok())
-                    .filter(|other| other != &url),
-            );
-        }
-        if url.scheme() == "http" {
-            candidates.extend(lan::alternatives(&url));
+        if let Some(host) =
+            saved.filter(|host| mode == Some(WebChoice::Auto) && host.advertised.is_some())
+        {
+            candidates = routes::candidates(host, "", false)
+                .into_iter()
+                .filter_map(|route| route.url())
+                .collect();
+        } else {
+            if let Some(host) = saved {
+                candidates.extend(
+                    host.origins()
+                        .filter(|origin| {
+                            host.advertised.as_ref().is_none_or(|routes| {
+                                routes.iter().any(|route| route.origin == *origin)
+                            })
+                        })
+                        .filter_map(|origin| target(origin).ok())
+                        .filter(|other| other != &url),
+                );
+            }
+            if mode == Some(WebChoice::Auto) {
+                candidates.sort_by_key(|url| url.scheme() != "http");
+            }
+            if url.scheme() == "http" {
+                candidates.extend(lan::alternatives(&url));
+            }
         }
     }
     let mut auth = None;
     let mut different_host = false;
     for candidate in candidates {
         let client = client(candidate.scheme() == "http").map_err(|_| "无法初始化远程连接")?;
-        let timeout = if candidate == url {
+        let timeout = if candidate == url || candidate.scheme() == "https" {
             Duration::from_secs(4)
         } else {
             Duration::from_millis(950)
@@ -915,7 +1016,7 @@ pub(super) async fn connect_remote(
             return Err("此主机未启用局域网密码登录".into());
         }
         let origin = candidate.origin().ascii_serialization();
-        if !web_session(
+        let session = web_session(
             &webview,
             &desktop,
             &client,
@@ -923,9 +1024,22 @@ pub(super) async fn connect_remote(
             &identity,
             password.as_deref(),
         )
-        .await
-        .map_err(|error| error.to_string())?
+        .await;
+        if can_fallback
+            && session
+                .as_ref()
+                .err()
+                .and_then(|error| error.downcast_ref::<reqwest::Error>())
+                .is_some_and(|error| {
+                    error.is_timeout()
+                        || error.is_connect()
+                        || error.is_request()
+                        || error.is_body()
+                })
         {
+            continue;
+        }
+        if !session.map_err(|error| error.to_string())? {
             auth.get_or_insert(ConnectionReply {
                 origin,
                 host_id: identity.host_id,
@@ -943,13 +1057,17 @@ pub(super) async fn connect_remote(
         if identity.host_id.is_some() {
             workbench.set_path("/_wingmate/open");
         }
-        open_workbench(
-            attempt,
-            workbench,
-            origin.clone(),
-            identity.transport.clone(),
-            None,
-        )?;
+        if mode != Some(WebChoice::Pair) {
+            open_workbench(
+                attempt,
+                workbench,
+                origin.clone(),
+                identity.transport.clone(),
+                identity.host_id.clone(),
+                None,
+            )
+            .await?;
+        }
         let host_id = identity.host_id.clone();
         remember_host(
             &desktop,
@@ -957,6 +1075,7 @@ pub(super) async fn connect_remote(
             HostRoute::Web {
                 origin: origin.clone(),
             },
+            mode != Some(WebChoice::Pair),
         )
         .await?;
         return Ok(ConnectionReply {
@@ -977,14 +1096,26 @@ pub(super) async fn connect_remote(
     .into())
 }
 
-pub(super) fn open_workbench(
+// An interrupted handover must discard its unseen candidate without disturbing the old page.
+struct PendingView(Option<Webview>);
+impl Drop for PendingView {
+    fn drop(&mut self) {
+        if let Some(view) = self.0.take() {
+            let _ = view.close();
+        }
+    }
+}
+
+pub(super) async fn open_workbench(
     attempt: Attempt<'_>,
     url: Url,
     address: String,
     transport: String,
+    host_id: Option<String>,
     relay: Option<Relay>,
 ) -> Result<(), String> {
     attempt.verify()?;
+    let url_for_cookie = url.clone();
     let origin_guard = url.origin();
     let origin = origin_guard.ascii_serialization();
     let desktop = attempt.desktop;
@@ -1007,6 +1138,7 @@ pub(super) fn open_workbench(
     let connection_info = matches!(transport.as_str(), "ssh" | "wsl")
         .then(|| serde_json::json!({ "transport": transport, "address": address }));
     let connection_info = serde_json::json!(connection_info);
+    let switch_guard = include_str!("../../../packages/workbench-web/route-page.js");
     let popup_app = app.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .focused(false)
@@ -1016,6 +1148,7 @@ pub(super) fn open_workbench(
                 Object.defineProperty(window, '__WINGMATE_RETURN_LOCAL__', {{
                     value: () => window.__TAURI_INTERNALS__.invoke('return_local')
                 }});
+                {switch_guard}
                 const info = {connection_info};
                 if (info) Object.defineProperty(window, '__WINGMATE_TRANSPORT__', {{
                     value: Object.freeze(info)
@@ -1038,7 +1171,53 @@ pub(super) fn open_workbench(
         let _ = view.close();
         return Err(error.to_string());
     }
-    let source_valid = authorized(attempt.webview, desktop, attempt.instance).is_ok();
+    let mut pending = PendingView(Some(view.clone()));
+    let replaces_web =
+        host_id.is_some() && relay.is_none() && desktop.connection.lock().unwrap().remote.is_some();
+    if attempt.from_workbench || replaces_web {
+        view.hide().map_err(|error| error.to_string())?;
+        let restored = attempt
+            .checkpoint
+            .as_ref()
+            .map(|key| {
+                format!(
+                    "window.__WINGMATE_ROUTE_PAGE__?.restore({}) === true",
+                    serde_json::json!(key)
+                )
+            })
+            .unwrap_or_else(|| {
+                "!!(window.renderWingmateHome || document.querySelector('#root > *'))".into()
+            });
+        let ready = format!("location.origin === {} && location.pathname === '/' && !location.search && document.readyState === 'complete' && ({restored})", serde_json::json!(origin));
+        let wait = async {
+            loop {
+                if routes::page_matches(&view, &ready).await {
+                    break;
+                }
+                attempt.verify()?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok::<(), String>(())
+        };
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .map_err(|_| "备用入口工作台未就绪")??;
+        if let Some(checkpoint) = &attempt.checkpoint {
+            if routes::checkpoint(attempt.webview).await.as_ref() != Some(checkpoint)
+                || connection_panel::is_open(&app)
+            {
+                return Err("请在保存当前工作后切换".into());
+            }
+        }
+        attempt.verify()?;
+        view.show().map_err(|error| error.to_string())?;
+    }
+    let source_valid = attempt.source_valid().is_ok();
+    let cookie = relay
+        .as_ref()
+        .map(|relay| relay.cookie_name.clone())
+        .unwrap_or_else(|| routes::cookie_name(&url_for_cookie));
+    let monitor = routes::Monitor::new(parent.is_focused().unwrap_or(true), cookie);
     let previous = {
         let mut current = desktop.connection.lock().unwrap();
         if !source_valid
@@ -1046,7 +1225,6 @@ pub(super) fn open_workbench(
             || (current.revision, current.titlebar.navigation()) != attempt.revision
         {
             drop(current);
-            let _ = view.close();
             return Err("连接已取消，请重试".into());
         }
         current.revision += 1;
@@ -1056,8 +1234,11 @@ pub(super) fn open_workbench(
             transport,
             address,
             _relay: relay,
+            host_id: host_id.clone(),
+            monitor,
         })
     };
+    pending.0.take();
     if let Some(previous) = previous {
         let _ = previous.view.close();
     }
