@@ -535,7 +535,7 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     None if pinned && version.is_none() && failures < 4 => Update::Failed, // SSH/WSL pairs inside the new WebView.
                     None => Update::Stop("当前入口需要重新配对"),
                 };
-                if matches!(update, Update::Failed) && failures > 0 {
+                if matches!(update, Update::Failed) && (!pinned || failures > 0) {
                     if let Some(cookie) = cookie.as_deref() {
                         update = recheck_gateway(&http, &url, &host, cookie).await;
                         if matches!(update, Update::Unchanged) {
@@ -544,6 +544,7 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     }
                 }
                 let changed = matches!(update, Update::Snapshot(_));
+                let announced_change = changed && version.is_some();
                 match update {
                     Update::Stop(message) => {
                         notice(&view, None, message);
@@ -558,10 +559,10 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     Update::Failed => failures = failures.saturating_add(1),
                 }
                 if !pinned
-                    && (failures >= 2
+                    && (failures > 0
                         || (failures == 0
                             && url.scheme() == "https"
-                            && Instant::now() >= promote_after
+                            && (announced_change || Instant::now() >= promote_after)
                             && (changed
                                 || last_probe
                                     .is_none_or(|at| at.elapsed() >= Duration::from_secs(300)))))

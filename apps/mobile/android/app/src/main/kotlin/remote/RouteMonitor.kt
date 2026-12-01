@@ -18,12 +18,13 @@ internal class RouteMonitor(
     val hostId: String,
     private val origin: String,
     private val ssh: Boolean,
-    private val preferLanAfter: Long,
+    private var preferLanAfter: Long,
     private val changed: () -> Unit,
     private val propose: (WebRoute, () -> Boolean) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val manager = context.getSystemService(ConnectivityManager::class.java)
+    private var lastNetwork = manager.activeNetwork
     private var active = false
     private var denied = false
     private var busy = false
@@ -46,6 +47,15 @@ internal class RouteMonitor(
 
             private fun networkChanged() {
                 main.post {
+                    if (!active) return@post
+                    val network = manager.activeNetwork
+                    if (network != null && network != lastNetwork) {
+                        lastNetwork = network
+                        preferLanAfter = 0
+                        lastCheck = 0
+                        main.removeCallbacks(check)
+                        queued = false
+                    }
                     generation++
                     schedule(failure = true)
                 }
@@ -105,7 +115,7 @@ internal class RouteMonitor(
         if (busy || queued) return
         queued = true
         main.removeCallbacks(check)
-        main.postDelayed(check, maxOf(750L, lastCheck + 5000 - SystemClock.elapsedRealtime()))
+        main.postDelayed(check, maxOf(300L, lastCheck + 5000 - SystemClock.elapsedRealtime()))
     }
 
     private fun probe() {
@@ -161,7 +171,8 @@ internal class RouteMonitor(
                 if (upgrade)
                     main.postDelayed(
                         check,
-                        maxOf(120_000L, preferLanAfter - SystemClock.elapsedRealtime()),
+                        if (upgradeNow) 120_000L
+                        else (preferLanAfter - SystemClock.elapsedRealtime()).coerceAtLeast(0L),
                     )
             }
         }

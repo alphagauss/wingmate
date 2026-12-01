@@ -45,6 +45,7 @@ import dev.wingmate.mobile.remote.SshWorkbenches
 import dev.wingmate.mobile.remote.WebRoute
 import dev.wingmate.mobile.remote.addManagementButton
 import dev.wingmate.mobile.remote.confirmConnection
+import dev.wingmate.mobile.remote.hasSession
 import dev.wingmate.mobile.remote.inspectConnection
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.AppSettings
@@ -94,6 +95,7 @@ class WorkbenchActivity : AppCompatActivity() {
         get() = intent.getStringExtra("routeSwitch")
 
     private var verifiedRoute: HostIdentity? = null
+    private var routePageFinished = false
     private val retryRestore = Runnable { restoreRoute() }
     private val switchTimeout = Runnable { if (switchId != null) finish() }
     private val notifications =
@@ -442,7 +444,15 @@ class WorkbenchActivity : AppCompatActivity() {
                     clearPairingHistory = true
                 }
                 loadFailed = false
+                routePageFinished = false
                 bridge.started()
+                // A staged page can verify its existing grant while DSH downloads and renders.
+                if (
+                    switchId?.let { switches[it]?.checkpoint } != null &&
+                        current.path == "/" &&
+                        current.query == null
+                )
+                    confirmRemoteHost()
                 if (!loading.entering) loading.start()
             }
 
@@ -455,7 +465,9 @@ class WorkbenchActivity : AppCompatActivity() {
                         current.path == "/" &&
                         current.query == null
                 ) {
+                    routePageFinished = true
                     confirmRemoteHost()
+                    if (verifiedRoute != null) restoreRoute()
                 }
                 if (clearPairingHistory && current.getQueryParameter(pairingParameter) == null) {
                     view.clearHistory()
@@ -511,11 +523,16 @@ class WorkbenchActivity : AppCompatActivity() {
         confirmingHost = true
         val origin = activeOrigin
         val expected = intent.getStringExtra("hostId")
+        val switching = switchId != null
         Thread {
             val identity =
                 inspectConnection(origin)?.takeIf { expected == null || it.id == expected }
             val confirmed = identity?.takeIf {
-                runCatching { confirmConnection(connections.store, DiscoveredHost(origin, it)) }
+                val host = DiscoveredHost(origin, it)
+                runCatching {
+                        if (switching) hasSession(host)
+                        else confirmConnection(connections.store, host)
+                    }
                     .getOrDefault(false)
             }
             runOnUiThread {
@@ -591,7 +608,7 @@ class WorkbenchActivity : AppCompatActivity() {
         val id = switchId ?: return
         val transfer = switches[id] ?: return finish()
         val identity = verifiedRoute ?: return
-        if (paused || isFinishing || isDestroyed) return
+        if (!routePageFinished || paused || isFinishing || isDestroyed) return
         fun commit(original: String?) {
             if (paused || isFinishing || isDestroyed || switches[id] !== transfer) return
             val source = transfer.source
