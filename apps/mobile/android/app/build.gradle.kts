@@ -83,6 +83,7 @@ android {
     }
 
     androidResources.noCompress += "xz"
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("../../../packages/workbench-web"))
     packaging.jniLibs.apply {
         useLegacyPackaging = true
         keepDebugSymbols += listOf("**/libproot*.so", "**/libtalloc.so", "**/libandroid-shmem.so")

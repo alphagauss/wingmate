@@ -1,10 +1,73 @@
 package dev.wingmate.mobile.remote
 
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ConnectionTargetTest {
+    @Test
+    fun revokedOrReassignedSessionsNeverTriggerFailover() {
+        for (status in listOf(302, 401, 403, 409)) assertEquals(
+            GatewayState.DENIED,
+            classifySession(status, true),
+        )
+        assertEquals(GatewayState.DENIED, classifySession(204, false))
+        assertEquals(GatewayState.READY, classifySession(204, true))
+        assertEquals(GatewayState.OFFLINE, classifySession(503, false))
+    }
+
+    @Test
+    fun readsOnlyKnownKindsAndCanonicalOriginsWithoutCredentials() {
+        val routes =
+            parseRoutes(
+                JSONArray(
+                    """[
+            {"kind":"lan","origin":"http://192.168.3.7:8746"},
+            {"kind":"lan","origin":"http://127.0.0.1:8746"},
+            {"kind":"future","origin":"https://other.example"},
+            {"kind":"named","origin":"https://example.com/?auth=secret"},
+            {"kind":"quick","origin":"https://example.org"},
+            {"kind":"named","origin":"https://example.org"}
+        ]""",
+                ),
+            )
+        assertEquals(
+            listOf(
+                WebRoute("lan", "http://192.168.3.7:8746"),
+                WebRoute("quick", "https://example.org"),
+            ),
+            routes,
+        )
+    }
+
+    @Test
+    fun picksConfirmedAdvertisedRoutesInLanAndRecencyOrder() {
+        val old = "https://retired.example"
+        val recent = WebRoute("lan", "http://192.168.2.1:8746")
+        val other = WebRoute("lan", "http://192.168.1.1:8746")
+        val quick = WebRoute("quick", "https://quick.example")
+        val unpaired = WebRoute("named", "https://new.example")
+        val host =
+            SavedConnection(
+                quick.origin,
+                hostId = "host",
+                origins = listOf(quick.origin, recent.origin, other.origin, old),
+                advertised = listOf(quick, other, unpaired, recent),
+            )
+        assertEquals(listOf(recent, other, quick), host.confirmedRoutes())
+        assertEquals(emptyList<WebRoute>(), host.copy(advertised = emptyList()).confirmedRoutes())
+        assertEquals(
+            listOf(recent.origin, other.origin, quick.origin, old),
+            host.copy(advertised = null).confirmedRoutes().map { it.origin },
+        )
+        val reconnected =
+            rememberConnection(listOf(host), other.origin, HostIdentity("host", false, "host"))
+                .single()
+        assertEquals(other, reconnected.confirmedRoutes().first())
+        assertEquals(host.advertised, reconnected.advertised)
+    }
+
     @Test
     fun upgradesALegacySshEntryWhenHostIdentityBecomesAvailable() {
         val address = "https://host.example"

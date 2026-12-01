@@ -78,7 +78,7 @@ internal class ConnectionFlow(
     }
 
     fun select(host: DiscoveredHost, onResult: (String?) -> Unit) {
-        select({ host }) { message, _ -> onResult(message) }
+        select({ host }, { message, _ -> onResult(message) })
     }
 
     fun select(entry: SavedConnection, onResult: (String?, DiscoveredHost?) -> Unit) {
@@ -88,9 +88,33 @@ internal class ConnectionFlow(
         )
     }
 
+    fun selectRoute(
+        origin: String,
+        expected: String,
+        backup: ((String?) -> Unit)? = null,
+        onResult: (String?, DiscoveredHost?) -> Unit,
+    ) =
+        select(
+            { inspectRoute(origin, expected) },
+            onResult,
+            backup,
+        )
+
+    fun pairRoute(host: DiscoveredHost, manual: Boolean, notice: (String?) -> Unit) =
+        readPairingLink(manual) { raw ->
+            if (raw != null) {
+                val target = ConnectionTarget.parse(raw)
+                val code = target?.let { java.net.URI(it.link).query?.removePrefix("auth=") }
+                if (target?.origin == host.origin && !code.isNullOrEmpty()) {
+                    login(host, code, { notice(it) }, notice, invite = true)
+                } else notice(labels["connection.invalidRouteLink"])
+            }
+        }
+
     private fun select(
         resolve: () -> DiscoveredHost?,
         onResult: (String?, DiscoveredHost?) -> Unit,
+        backup: ((String?) -> Unit)? = null,
     ) {
         onConnectionRequested()
         val generation = ++attempt
@@ -104,7 +128,7 @@ internal class ConnectionFlow(
                 when {
                     host == null || session.isFailure ->
                         onResult(labels["connection.connectionFailed"], null)
-                    session.getOrDefault(false) -> launch(host.target, host.identity.id)
+                    session.getOrDefault(false) -> afterSession(host, generation, backup)
                     host.identity.password -> onResult(null, host)
                     else -> onResult(labels["connection.pairRequired"], host)
                 }
@@ -113,10 +137,16 @@ internal class ConnectionFlow(
             .start()
     }
 
-    fun login(host: DiscoveredHost, password: String, onError: (String) -> Unit) {
+    fun login(
+        host: DiscoveredHost,
+        password: String,
+        onError: (String) -> Unit,
+        backup: ((String?) -> Unit)? = null,
+        invite: Boolean = false,
+    ) {
         val generation = ++attempt
         Thread {
-            val reply = runCatching { submitLanPassword(host, password) }.getOrNull()
+            val reply = runCatching { submitPairing(host, password, invite) }.getOrNull()
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
                 val cookie = reply?.cookie
@@ -126,7 +156,7 @@ internal class ConnectionFlow(
                         if (!current(generation)) return@setCookie
                         if (stored) {
                             cookies.flush()
-                            launch(host.target, host.identity.id)
+                            afterSession(host, generation, backup)
                         } else onError(labels["connection.connectionFailed"])
                     }
                 } else
@@ -134,13 +164,29 @@ internal class ConnectionFlow(
                         labels[
                             when (reply?.status) {
                                 400,
-                                401 -> "connection.passwordIncorrect"
+                                401 ->
+                                    if (invite) "connection.pairRequired"
+                                    else "connection.passwordIncorrect"
                                 404 -> "connection.pairRequired"
                                 409 -> "connection.savedUnavailable"
                                 429 -> "connection.passwordRateLimited"
                                 else -> "connection.connectionFailed"
                             }],
                     )
+            }
+        }
+            .start()
+    }
+
+    private fun afterSession(host: DiscoveredHost, generation: Int, backup: ((String?) -> Unit)?) {
+        if (backup == null) return launch(host.target, host.identity.id)
+        val hostId = host.identity.id ?: return backup(labels["connection.savedUnavailable"])
+        Thread {
+            val confirmed = runCatching { confirmConnection(store, host) }.getOrDefault(false)
+            activity.runOnUiThread {
+                if (!current(generation)) return@runOnUiThread
+                if (confirmed) store.rememberBackup(host.origin, hostId)
+                backup(if (confirmed) null else labels["connection.savedUnavailable"])
             }
         }
             .start()

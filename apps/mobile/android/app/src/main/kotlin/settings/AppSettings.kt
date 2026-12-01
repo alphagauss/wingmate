@@ -37,6 +37,9 @@ internal class AppSettings(
     val view: View
         get() = overlay
 
+    val showing: Boolean
+        get() = overlay.showing
+
     private val remote =
         RemoteHostSettings(activity, flow, current, localCurrent, localEngine != null, ssh, ::close)
     private val general =
@@ -114,6 +117,11 @@ internal class AppSettings(
 
     fun refresh() {
         if (overlay.showing && !overlay.closing) render()
+    }
+
+    fun routesChanged() {
+        if (!overlay.showing || overlay.closing) return
+        if (page == Page.HOME) render() else if (page == Page.REMOTE) remote.routesChanged()
     }
 
     fun applyTheme(next: String) {
@@ -202,7 +210,9 @@ internal class AppSettings(
                 addView(
                     row(
                         labels["connection.currentConnection"],
-                        remote.currentName ?: labels["connection.noConnection"],
+                        remote.currentName?.let {
+                            listOfNotNull(it, remote.currentMethod).joinToString(" · ")
+                        } ?: labels["connection.noConnection"],
                         value = labels["settings.switchHost"],
                         icon = R.drawable.ic_settings_host,
                         action = { navigate(Page.REMOTE) },

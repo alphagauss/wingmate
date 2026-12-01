@@ -42,14 +42,6 @@ internal class RemoteHostSettings(
     private var selected: String? = null
     private var openPassword: LinearLayout? = null
     private var sshProfiles = emptyMap<String, SshProfile>()
-    private val refreshTimer =
-        object : Runnable {
-            override fun run() {
-                val view = content ?: return
-                refresh()
-                view.postDelayed(this, 15_000)
-            }
-        }
 
     val currentName: String?
         get() =
@@ -63,6 +55,24 @@ internal class RemoteHostSettings(
                             ?: SavedConnection(origin))
                         .label
                 }
+
+    val currentMethod: String?
+        get() =
+            if (ssh != null) "SSH"
+            else
+                current?.let { origin ->
+                    val route =
+                        flow.store.entries().firstOrNull(::isCurrent)?.advertised?.find {
+                            it.origin == origin
+                        }
+                    labels[
+                        "route." +
+                            (route?.kind ?: if (origin.startsWith("https://")) "public" else "lan")]
+                }
+
+    fun routesChanged() {
+        if (selected == null) render()
+    }
 
     private fun isCurrent(entry: SavedConnection): Boolean =
         if (ssh == null) current in entry.origins
@@ -82,11 +92,10 @@ internal class RemoteHostSettings(
                 .apply { orientation = LinearLayout.VERTICAL }
                 .also(parent::addView)
         render()
-        refreshTimer.run()
+        refresh()
     }
 
     fun stop() {
-        content?.removeCallbacks(refreshTimer)
         content = null
         if (selected != null) flow.cancelConnection()
         selected = null
@@ -109,9 +118,10 @@ internal class RemoteHostSettings(
             notice?.let { body.addView(text(it, 14f, danger)) }
             body.section(labels["connection.currentConnection"]) {
                 if (current != null || ssh != null) {
+                    val entry = entries.firstOrNull(::isCurrent)
                     addView(
                         hostRow(
-                            entries.firstOrNull(::isCurrent)
+                            entry
                                 ?: SavedConnection(
                                     current.orEmpty(),
                                     hostId = ssh?.connection?.identity?.id,
@@ -120,6 +130,27 @@ internal class RemoteHostSettings(
                                 ),
                         ),
                     )
+                    if (entry?.hostId != null) {
+                        for (route in entry.advertised.orEmpty().filter { it.origin != current }) {
+                            val saved = route.origin in entry.origins
+                            addView(
+                                row(
+                                    labels["route." + route.kind],
+                                    subtitle =
+                                        if (saved) route.origin + " · " + labels["route.saved"]
+                                        else route.origin,
+                                    value = labels[if (saved) "route.switch" else "route.pair"],
+                                    action = {
+                                        chooseRoute(
+                                            entry.hostId,
+                                            route,
+                                            saved,
+                                        )
+                                    },
+                                ),
+                            )
+                        }
+                    }
                 } else {
                     addView(
                         row(
@@ -212,7 +243,9 @@ internal class RemoteHostSettings(
         val row =
             ui.row(
                     entry.label,
-                    subtitle = state.takeIf { active },
+                    subtitle =
+                        if (active) listOfNotNull(state, currentMethod).joinToString(" · ")
+                        else null,
                     value = state.takeUnless { active },
                     icon = R.drawable.ic_settings_host,
                     valueColor = if (status == true) ui.success else ui.primaryText,
@@ -271,6 +304,49 @@ internal class RemoteHostSettings(
                         flow.login(host, password, onError)
                     },
                 )
+            }
+        }
+    }
+
+    private fun chooseRoute(hostId: String, route: WebRoute, saved: Boolean) {
+        flow.selectRoute(route.origin, hostId, if (saved) null else ::showNotice) { message, host ->
+            when {
+                host == null -> showNotice(message)
+                host.identity.password -> {
+                    val dialog =
+                        AlertDialog.Builder(activity)
+                            .setTitle(labels["route." + route.kind])
+                            .setNegativeButton(labels["common.cancel"], null)
+                            .create()
+                    dialog.setView(
+                        lanPasswordView(activity, ConnectionUi(activity, ui.dark)) {
+                            password,
+                            onError ->
+                            flow.login(
+                                host,
+                                password,
+                                onError,
+                                { error ->
+                                    if (error == null) dialog.dismiss()
+                                    showNotice(error)
+                                },
+                            )
+                        },
+                    )
+                    dialog.show()
+                }
+                else ->
+                    AlertDialog.Builder(activity)
+                        .setTitle(labels["route.pair"])
+                        .setMessage(message)
+                        .setPositiveButton(labels["scan.scanQr"]) { _, _ ->
+                            flow.pairRoute(host, false, ::showNotice)
+                        }
+                        .setNeutralButton(labels["scan.enterAddress"]) { _, _ ->
+                            flow.pairRoute(host, true, ::showNotice)
+                        }
+                        .setNegativeButton(labels["common.cancel"], null)
+                        .show()
             }
         }
     }

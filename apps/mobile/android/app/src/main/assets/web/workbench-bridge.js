@@ -31,6 +31,88 @@
   // while a task runs and its rows may never mount.
   const running = new Set();
   const waiting = new Set();
+  let routeWatch;
+  window.wingmateWatchRoutes = (hostId) => {
+    if (routeWatch?.hostId === hostId) return;
+    routeWatch?.abort();
+    routeWatch = undefined;
+    if (!hostId) return;
+    const watch = new AbortController();
+    watch.hostId = hostId;
+    routeWatch = watch;
+    (async () => {
+      let version;
+      let delay = 2000;
+      while (!watch.signal.aborted) {
+        try {
+          const response = await fetch(
+            '/_wingmate/routes' +
+              (version ? '?since=' + encodeURIComponent(version) : ''),
+            {
+              cache: 'no-store',
+              credentials: 'same-origin',
+              redirect: 'error',
+              headers: { 'X-Wingmate-Host-Id': hostId },
+              signal: AbortSignal.any([
+                watch.signal,
+                AbortSignal.timeout(70000),
+              ]),
+            },
+          );
+          if (watch.signal.aborted) return;
+          if (response.status === 204 && version) {
+            delay = 2000;
+            continue;
+          }
+          if ([401, 403, 409].includes(response.status)) {
+            send('routes-denied');
+            return;
+          }
+          if (response.status === 404) return;
+          if (!response.ok) throw new Error();
+          // Older gateways may serve the DSH HTML fallback for unknown paths.
+          if (
+            !response.headers.get('content-type')?.includes('application/json')
+          )
+            return;
+          const data = await response.json();
+          if (
+            watch.signal.aborted ||
+            data.host_id !== hostId ||
+            typeof data.version !== 'string' ||
+            !data.version ||
+            data.version.length > 128 ||
+            data.version === version ||
+            !Array.isArray(data.routes)
+          )
+            return;
+          version = data.version;
+          delay = 2000;
+          send('routes', { hostId, routes: data.routes.slice(0, 32) });
+        } catch {
+          if (watch.signal.aborted) return;
+          send('route-failure');
+          await new Promise((resolve) => {
+            const done = () => {
+              clearTimeout(timer);
+              watch.signal.removeEventListener('abort', done);
+              resolve();
+            };
+            const timer = setTimeout(done, delay);
+            watch.signal.addEventListener('abort', done, { once: true });
+          });
+          delay = Math.min(delay * 2, 60000);
+        }
+      }
+    })();
+  };
+
+  /* __WINGMATE_ROUTE_GUARD__ */
+  window.wingmateRouteCheckpoint = () =>
+    running.size || waiting.size
+      ? null
+      : window.__WINGMATE_ROUTE_PAGE__?.checkpoint();
+
   function readStatus(message) {
     if (typeof message.data !== 'string') return;
     let frame;
@@ -82,6 +164,7 @@
       ) {
         socket.addEventListener('message', readStatus);
         socket.addEventListener('close', () => {
+          if (routeWatch && !routeWatch.signal.aborted) send('route-failure');
           running.clear();
           waiting.clear();
         });

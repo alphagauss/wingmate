@@ -142,7 +142,9 @@ class GatewayRelay(
             }
         }
         val source = stream.input.buffered()
-        val response = withGatewayDeadline(stream, 45) { readResponse(source) }
+        val waitSeconds =
+            if (request[0] == "GET" && path.startsWith("/_wingmate/routes?since=")) 70L else 45L
+        val response = withGatewayDeadline(stream, waitSeconds) { readResponse(source) }
         val switched = response.status == 101
         if (
             switched &&

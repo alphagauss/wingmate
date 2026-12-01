@@ -10,6 +10,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.ValueCallback
@@ -31,13 +32,17 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebStorageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.google.android.material.snackbar.Snackbar
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.localEngineSettings
 import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.DiscoveredHost
+import dev.wingmate.mobile.remote.HostIdentity
+import dev.wingmate.mobile.remote.RouteMonitor
 import dev.wingmate.mobile.remote.SSH_WORKBENCH
 import dev.wingmate.mobile.remote.SshWorkbench
 import dev.wingmate.mobile.remote.SshWorkbenches
+import dev.wingmate.mobile.remote.WebRoute
 import dev.wingmate.mobile.remote.addManagementButton
 import dev.wingmate.mobile.remote.confirmConnection
 import dev.wingmate.mobile.remote.inspectConnection
@@ -46,6 +51,8 @@ import dev.wingmate.mobile.settings.AppSettings
 import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.applyWindowInsets
+import java.util.UUID
+import org.json.JSONObject
 
 internal const val START_LOCAL_WORKBENCH = "startLocalWorkbench"
 private const val MIN_WORKBENCH_WEBVIEW_MAJOR = 130
@@ -71,6 +78,24 @@ class WorkbenchActivity : AppCompatActivity() {
     private var localToken: String? = null
     private var sshWorkbench: SshWorkbench? = null
     private var sshProfileName: String? = null
+    private var routes: RouteMonitor? = null
+    private var routeNotice: Snackbar? = null
+    private var showedPage = false
+
+    private data class RouteSwitch(val source: WorkbenchActivity, val checkpoint: String?)
+
+    private companion object {
+        val switches = mutableMapOf<String, RouteSwitch>()
+    }
+
+    private var outgoing: String? = null
+    private var offerOnly: String? = null
+    private val switchId
+        get() = intent.getStringExtra("routeSwitch")
+
+    private var verifiedRoute: HostIdentity? = null
+    private val retryRestore = Runnable { restoreRoute() }
+    private val switchTimeout = Runnable { if (switchId != null) finish() }
     private val notifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private lateinit var connections: ConnectionFlow
@@ -81,6 +106,10 @@ class WorkbenchActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         connections = ConnectionFlow(this)
+        if (switchId != null && switches[switchId] == null) {
+            finish()
+            return
+        }
         // Keep the activity result registration order when restoring the workbench.
         filePicker =
             registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -138,11 +167,13 @@ class WorkbenchActivity : AppCompatActivity() {
         loading = WorkbenchLoading(this, ::retry) { appSettings.open() }
         workbench.addView(loading, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+        if (switchId != null) root.postDelayed(switchTimeout, 20_000)
         onBackPressedDispatcher.addCallback(
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
                     when {
+                        switchId != null -> finish()
                         !::appSettings.isInitialized -> finish()
                         appSettings.back() -> Unit
                         webView.canGoBack() -> webView.goBack()
@@ -296,6 +327,9 @@ class WorkbenchActivity : AppCompatActivity() {
 
     private fun ready() {
         if (loadFailed) return
+        showedPage = true
+        if (switchId != null) return
+        startRoutes()
         loading.stop()
         if (paused) return
         applyNotificationFocus()
@@ -322,6 +356,7 @@ class WorkbenchActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (switchId != null) return finish()
         val link = Uri.parse(intent.getStringExtra("link") ?: return)
         val next = link.workbenchOrigin() ?: return
         if (!::activeOrigin.isInitialized || next != activeOrigin) {
@@ -453,6 +488,7 @@ class WorkbenchActivity : AppCompatActivity() {
             private fun failed() {
                 loadFailed = true
                 loading.error(labels["connection.connectionFailed"])
+                routes?.schedule(failure = true)
             }
         }
 
@@ -462,6 +498,8 @@ class WorkbenchActivity : AppCompatActivity() {
         if (::bridge.isInitialized) {
             appSettings.refresh()
             applyNotificationFocus()
+            startRoutes()
+            if (switchId != null) restoreRoute()
         }
     }
 
@@ -481,8 +519,14 @@ class WorkbenchActivity : AppCompatActivity() {
                 confirmingHost = false
                 if (isFinishing || isDestroyed || origin != activeOrigin || confirmed == null)
                     return@runOnUiThread
-                connections.store.remember(origin, confirmed)
                 confirmedHost = true
+                if (switchId != null) {
+                    verifiedRoute = confirmed
+                    restoreRoute()
+                } else {
+                    connections.store.remember(origin, confirmed)
+                    startRoutes()
+                }
             }
         }
             .start()
@@ -490,7 +534,136 @@ class WorkbenchActivity : AppCompatActivity() {
 
     override fun onPause() {
         paused = true
+        if (switchId != null) finish()
+        routes?.stop()
+        if (::bridge.isInitialized) bridge.watchRoutes(null)
+        routeNotice?.dismiss()
         super.onPause()
+    }
+
+    private fun startRoutes() {
+        if (
+            paused ||
+                switchId != null ||
+                !::bridge.isInitialized ||
+                intent.getBooleanExtra("localAgent", false)
+        )
+            return
+        val hostId =
+            sshWorkbench?.connection?.identity?.id
+                ?: intent.getStringExtra("hostId")
+                ?: connections.store.entries().firstOrNull { activeOrigin in it.origins }?.hostId
+                ?: return
+        if (
+            !confirmedHost &&
+                sshWorkbench == null &&
+                connections.store.entries().none {
+                    it.hostId == hostId && activeOrigin in it.origins
+                }
+        )
+            return
+        val monitor =
+            routes
+                ?: RouteMonitor(
+                        this,
+                        connections.store,
+                        hostId,
+                        activeOrigin,
+                        sshWorkbench != null,
+                        intent.getLongExtra("preferLanAfter", 0L),
+                        {
+                            routeNotice?.dismiss()
+                            appSettings.routesChanged()
+                        },
+                        ::proposeRoute,
+                    )
+                    .also { routes = it }
+        monitor.start()
+        bridge.watchRoutes(monitor.hostId)
+    }
+
+    internal fun routeEvent(message: JSONObject) = routes?.event(message)
+
+    private fun restoreRoute() {
+        val id = switchId ?: return
+        val transfer = switches[id] ?: return finish()
+        val identity = verifiedRoute ?: return
+        if (paused || isFinishing || isDestroyed) return
+        fun commit(original: String?) {
+            if (paused || isFinishing || isDestroyed || switches[id] !== transfer) return
+            val source = transfer.source
+            if (
+                original != transfer.checkpoint ||
+                    source.isFinishing ||
+                    source.isDestroyed ||
+                    source.appSettings.showing
+            )
+                return finish()
+            connections.store.remember(activeOrigin, identity)
+            switches.remove(id)
+            source.outgoing = null
+            intent.removeExtra("routeSwitch")
+            root.removeCallbacks(switchTimeout)
+            source.finish()
+            ready()
+        }
+        val key = transfer.checkpoint
+        if (key == null) commit(null)
+        else
+            bridge.restore(key) { restored ->
+                if (paused || isFinishing || isDestroyed || switches[id] !== transfer)
+                    return@restore
+                if (restored) transfer.source.bridge.checkpoint(::commit)
+                else root.postDelayed(retryRestore, 300)
+            }
+    }
+
+    private fun proposeRoute(route: WebRoute, valid: () -> Boolean) {
+        val hostId = routes?.hostId ?: return
+        fun live() = valid() && !paused && !isFinishing && !isDestroyed
+        if (!live() || appSettings.showing || outgoing != null) return
+        fun open(key: String?) {
+            if (!live()) return
+            val id = UUID.randomUUID().toString()
+            switches[id] = RouteSwitch(this, key)
+            outgoing = id
+            startActivity(
+                Intent(this, WorkbenchActivity::class.java)
+                    .putExtra("routeSwitch", id)
+                    .putExtra("link", route.origin + "/")
+                    .putExtra("hostId", hostId)
+                    .putExtra("preferLanAfter", SystemClock.elapsedRealtime() + 30_000),
+            )
+        }
+        fun offer() {
+            routeNotice?.dismiss()
+            routeNotice =
+                Snackbar.make(
+                        root,
+                        labels["route.switchNotice"].format(labels["route." + route.kind]),
+                        Snackbar.LENGTH_INDEFINITE,
+                    )
+                    .setAction(labels["route.switch"]) {
+                        if (live())
+                            connections.selectRoute(route.origin, hostId) { message, _ ->
+                                Toast.makeText(
+                                        this,
+                                        message ?: labels["connection.pairRequired"],
+                                        Toast.LENGTH_SHORT,
+                                    )
+                                    .show()
+                            }
+                    }
+                    .also { it.show() }
+        }
+        if (offerOnly == route.origin) offer()
+        else if (!showedPage && loadFailed) open(null)
+        else
+            bridge.checkpoint { key ->
+                if (live() && !appSettings.showing) {
+                    if (key != null && fileResult == null) open(key) else offer()
+                }
+            }
     }
 
     override fun onStop() {
@@ -499,6 +672,19 @@ class WorkbenchActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::root.isInitialized) {
+            root.removeCallbacks(switchTimeout)
+            root.removeCallbacks(retryRestore)
+        }
+        outgoing?.let(switches::remove)
+        switchId
+            ?.let { switches.remove(it) }
+            ?.source
+            ?.let { source ->
+                source.outgoing = null
+                source.offerOnly = intent.getStringExtra("link")?.removeSuffix("/")
+                source.routes?.schedule(failure = true)
+            }
         connections.cancelConnection()
         fileResult?.onReceiveValue(null)
         val sshStorage =

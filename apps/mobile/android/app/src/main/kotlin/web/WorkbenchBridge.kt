@@ -41,6 +41,10 @@ internal class WorkbenchBridge(
             .bufferedReader()
             .use { it.readText() }
             .replace("__WINGMATE_ORIGIN__", JSONObject.quote(origin))
+            .replace(
+                "/* __WINGMATE_ROUTE_GUARD__ */",
+                activity.assets.open("route-page.js").bufferedReader().use { it.readText() },
+            )
     }
 
     init {
@@ -71,6 +75,35 @@ internal class WorkbenchBridge(
         onReady()
     }
 
+    fun watchRoutes(hostId: String?) {
+        if (ready)
+            view.evaluateJavascript(
+                "if (location.origin === ${JSONObject.quote(origin)}) window.wingmateWatchRoutes?.(${hostId?.let(JSONObject::quote) ?: "null"})",
+                null,
+            )
+    }
+
+    fun checkpoint(callback: (String?) -> Unit) {
+        view.evaluateJavascript(
+            "location.origin === ${JSONObject.quote(origin)} && window.wingmateRouteCheckpoint?.()",
+        ) {
+            val key = runCatching { org.json.JSONArray("[$it]").opt(0) as? String }.getOrNull()
+            callback(
+                key?.takeIf { value ->
+                    value == "recovery" || (value.startsWith("session:") && value.length in 9..264)
+                },
+            )
+        }
+    }
+
+    fun restore(key: String, callback: (Boolean) -> Unit) {
+        view.evaluateJavascript(
+            "location.origin === ${JSONObject.quote(origin)} && window.__WINGMATE_ROUTE_PAGE__?.restore(${JSONObject.quote(key)}) === true",
+        ) {
+            callback(it == "true")
+        }
+    }
+
     fun focus(session: String): Boolean {
         if (!ready) return false
         view.evaluateJavascript(
@@ -81,9 +114,12 @@ internal class WorkbenchBridge(
     }
 
     private fun receive(raw: String?) {
-        if (raw == null || raw.length > 4096) return
+        if (raw == null || raw.length > 32768) return
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
         when (message.optString("event")) {
+            "routes",
+            "route-failure",
+            "routes-denied" -> activity.routeEvent(message)
             "theme" -> {
                 val theme = message.optString("theme")
                 if (theme in listOf("light", "dark", "system")) onTheme(theme)
