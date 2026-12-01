@@ -22,8 +22,13 @@ use tauri::{
 use tokio_util::sync::CancellationToken;
 use wingmate_launcher::service::{self, ShareCommand, ShareStatus};
 
+#[cfg(windows)]
+#[path = "remote_cookie.rs"]
+mod cookie_store;
 #[path = "remote_lan.rs"]
 mod lan;
+#[cfg(windows)]
+use cookie_store::session_cookie;
 #[path = "remote_routes.rs"]
 pub(super) mod routes;
 
@@ -674,6 +679,29 @@ async fn with_cookie_store<T: Send + 'static>(
     result.await?
 }
 
+#[cfg(not(windows))]
+async fn session_cookie(
+    view: &Webview,
+    label: &str,
+    url: Url,
+    name: String,
+) -> Result<Option<String>> {
+    let host = url.host_str().context("缺少主机地址")?.to_owned();
+    with_cookie_store(view, label, move |store| {
+        Ok(store
+            .cookies_for_url(url)?
+            .into_iter()
+            .find(|cookie| {
+                cookie.name() == name
+                    && cookie.domain().is_none_or(|domain| {
+                        domain.trim_start_matches('.').eq_ignore_ascii_case(&host)
+                    })
+            })
+            .map(|cookie| cookie.value().to_owned()))
+    })
+    .await
+}
+
 async fn web_session(
     webview: &Webview,
     desktop: &Desktop,
@@ -695,14 +723,12 @@ async fn web_session(
             url.port_or_known_default().unwrap_or(80)
         )
     };
-    let cookie_url = url.clone();
-    let name = cookie_name.clone();
-    let saved = with_cookie_store(webview, &desktop.window_label, move |main| {
-        Ok(main
-            .cookies_for_url(cookie_url)?
-            .into_iter()
-            .find(|cookie| cookie.name() == name))
-    })
+    let saved = session_cookie(
+        webview,
+        &desktop.window_label,
+        url.clone(),
+        cookie_name.clone(),
+    )
     .await?;
     let session = url.join("/_wingmate/session")?;
     let origin = url.origin().ascii_serialization();
@@ -715,10 +741,10 @@ async fn web_session(
     };
     let mut token = None;
     if let Some(cookie) = saved {
-        let reply = verify(cookie.value()).await?;
+        let reply = verify(&cookie).await?;
         if reply.status() == StatusCode::NO_CONTENT {
             check_session_host(&reply, identity)?;
-            token = Some(cookie.value().to_owned());
+            token = Some(cookie);
         }
     }
     if token.is_none() {

@@ -89,23 +89,10 @@ pub(super) fn cookie_name(url: &Url) -> String {
 }
 
 async fn cookie_for(view: &Webview, store_label: &str, url: Url, name: String) -> Option<String> {
-    let host = url.host_str()?.to_owned();
-    with_cookie_store(view, store_label, move |store| {
-        Ok(store
-            .cookies_for_url(url)?
-            .into_iter()
-            .find(|cookie| {
-                cookie.name() == name
-                    && cookie.domain().is_none_or(|domain| {
-                        domain.trim_start_matches('.').eq_ignore_ascii_case(&host)
-                    })
-            })
-            .and_then(|cookie| uuid::Uuid::parse_str(cookie.value()).ok())
-            .map(|value| format!("{name}={value}")))
-    })
-    .await
-    .ok()
-    .flatten()
+    let value = session_cookie(view, store_label, url, name.clone())
+        .await
+        .ok()??;
+    Some(format!("{name}={}", uuid::Uuid::parse_str(&value).ok()?))
 }
 
 #[derive(Deserialize)]

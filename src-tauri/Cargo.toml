@@ -45,6 +45,7 @@ rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6", features = ["windows-native"] }
 webview2-com = "0.39"
+windows-core = "0.62"
 windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_Console",
