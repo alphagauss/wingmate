@@ -244,6 +244,8 @@ pub(super) fn sync_transport(
             "id": state.id,
             "kind": state.kind,
             "target": state.target,
+            "operation": state.operation,
+            "version": state.version,
             "stage": state.stage,
             "percent": percent,
             "cancelling": state.cancelling,

@@ -51,6 +51,9 @@
     --success: light-dark(#15803d, #6ee7a0);
     --success-bg: light-dark(#edf9f1, #1b2f24);
     --success-border: light-dark(#16a34a33, #4ade803d);
+    --warn: light-dark(#b45309, #fbbf24);
+    --warn-bg: light-dark(#fef7ec, #332717);
+    --warn-border: light-dark(#d9770633, #fbbf2438);
     --progress-surface: light-dark(#f6f7fa, #222327);
     --progress-track: light-dark(#e3e7f0, #383a42);
     --progress-fill-end: light-dark(#5e92f5, #b4ccff);
@@ -1012,6 +1015,22 @@
   .transport-actions {
     justify-content: flex-end;
     flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .transport-actions .action-secondary {
+    margin-right: auto;
+    gap: 5px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .transport-actions .action-secondary:hover:not(:disabled) {
+    background: var(--hover);
+  }
+  .transport-actions .action-secondary svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--muted);
   }
   .transport-actions .primary {
     min-width: 90px;
@@ -1019,11 +1038,11 @@
   }
   .transport-feedback {
     display: grid;
-    gap: 6px;
-    padding: 9px 10px;
-    background: var(--hover);
+    gap: 8px;
+    padding: 11px 12px;
+    background: var(--progress-surface);
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 10px;
     overflow-wrap: anywhere;
   }
   .transport-feedback[data-tone="progress"],
@@ -1032,9 +1051,14 @@
     background: transparent;
     border: 0;
   }
+  .transport-feedback[data-tone="success"] {
+    background: var(--success-bg);
+    border-color: var(--success-border);
+  }
   .transport-feedback[data-tone="error"] {
     color: var(--error);
     border-color: color-mix(in srgb, var(--error) 28%, transparent);
+    background: color-mix(in srgb, var(--error) 6%, var(--surface));
   }
   .transport-feedback[data-tone="error"] .muted {
     color: inherit;
@@ -1042,20 +1066,96 @@
   .transport-feedback strong {
     font-weight: 600;
   }
-  .transport-feedback code {
+  .feedback-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .feedback-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .feedback-icon {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--success);
+  }
+  .feedback-badge {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--selected);
+    color: var(--accent);
     font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .feedback-badge[data-tone="success"] {
+    background: color-mix(in srgb, var(--success) 16%, transparent);
+    color: var(--success);
+  }
+  .feedback-note {
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 12px;
+    line-height: 1.45;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn);
+  }
+  .feedback-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 2px;
+  }
+  .transport-feedback code {
+    display: block;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--hover);
+    font:
+      11px / 1.45 ui-monospace,
+      Consolas,
+      monospace;
     user-select: text;
   }
   .transport-feedback dl {
     display: grid;
     grid-template-columns: 44px minmax(0, 1fr);
     margin: 0;
-    gap: 3px 8px;
+    gap: 4px 8px;
     font-size: 12px;
   }
   .transport-feedback dt,
   .transport-feedback dd {
     margin: 0;
+  }
+  .transport-feedback dd {
+    font-variant-numeric: tabular-nums;
+  }
+  .transport-feedback dd.mono {
+    font:
+      11.5px / 1.45 ui-monospace,
+      Consolas,
+      monospace;
+  }
+  .inline-pill {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--success-bg);
+    border: 1px solid var(--success-border);
+    color: var(--success);
+    font-size: 11px;
+    font-weight: 500;
+    vertical-align: 1px;
   }
   .ssh-hosts > .row:first-child,
   .wsl-heading {
@@ -1311,10 +1411,22 @@
             <span class="progress-hint muted"></span>
           </div>
           <ol class="progress-steps" aria-hidden="true" hidden>
-            <li data-step="download"><span class="step-dot"></span>下载</li>
-            <li data-step="transfer"><span class="step-dot"></span>传输</li>
-            <li data-step="verify"><span class="step-dot"></span>安装</li>
-            <li data-step="connect"><span class="step-dot"></span>连接</li>
+            <li data-step="download"
+              ><span class="step-dot"></span
+              ><span class="step-label">下载</span></li
+            >
+            <li data-step="transfer"
+              ><span class="step-dot"></span
+              ><span class="step-label">传输</span></li
+            >
+            <li data-step="verify"
+              ><span class="step-dot"></span
+              ><span class="step-label">安装</span></li
+            >
+            <li data-step="connect"
+              ><span class="step-dot"></span
+              ><span class="step-label">连接</span></li
+            >
           </ol>
           <div class="ready-actions" hidden>
             <button type="button" class="ready-dismiss">稍后</button>
@@ -1441,6 +1553,25 @@
             <button id="ssh-back" class="transport-action-link" type="button"
               >返回</button
             >
+            <button
+              id="ssh-check-update"
+              class="action-secondary"
+              type="button"
+              hidden
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                ><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+                <path d="M13.5 2.8v2.7h-2.7" /></svg
+              >
+              <span>检查更新</span>
+            </button>
             <button id="ssh-cancel" type="button" hidden>取消连接</button>
             <button type="submit" class="primary">连接 SSH</button>
           </div>
@@ -1479,6 +1610,25 @@
           </div>
           <div id="wsl-feedback" class="transport-feedback" hidden></div>
           <div class="row transport-actions">
+            <button
+              id="wsl-check-update"
+              class="action-secondary"
+              type="button"
+              disabled
+            >
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                ><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7" />
+                <path d="M13.5 2.8v2.7h-2.7" /></svg
+              >
+              <span>检查更新</span>
+            </button>
             <button id="wsl-cancel" type="button" hidden>取消连接</button>
             <button id="wsl-connect" type="submit" class="primary" disabled
               >连接 WSL</button

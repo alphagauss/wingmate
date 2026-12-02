@@ -2,7 +2,7 @@ import { mountPicker } from './picker.js';
 
 const byId = (id) => document.getElementById(id);
 
-const stageLabels = {
+const installStageLabels = {
   check: '正在检查连接',
   login: '正在验证身份',
   prepare: '正在准备远端 Wingmate',
@@ -13,7 +13,41 @@ const stageLabels = {
   ready: '远端 Wingmate 已就绪',
 };
 
+const updateStageLabels = {
+  check: '正在准备更新',
+  login: '正在验证身份',
+  prepare: '正在启动新版服务',
+  download: '正在下载新版发行包',
+  transfer: '正在传输新版发行包',
+  verify: '正在校验并替换',
+  connect: '正在打开工作台',
+  ready: '远端 Wingmate 已更新',
+};
+
+const checkStageLabels = {
+  check: '正在连接主机',
+  login: '正在验证身份',
+  prepare: '正在获取远端版本并对比最新版',
+};
+
+const runtimeStateLabels = {
+  business_running: '业务后台运行中',
+  service_running: '管理服务运行中',
+  stopped: '服务未启动',
+  unknown: '服务状态未知',
+};
+
 const stepOrder = ['download', 'transfer', 'verify', 'connect'];
+
+const checkIconSvg =
+  '<svg class="feedback-icon" viewBox="0 0 18 18" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="7.5" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.4"/><path d="m5.8 9.2 2.1 2.2 4.3-4.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function isCancelLocked(state) {
+  return (
+    state?.stage === 'verify' ||
+    (state?.operation === 'update' && state?.stage === 'prepare')
+  );
+}
 
 export function createProgressCard(ariaLabel) {
   const card = byId(
@@ -49,6 +83,24 @@ function textElement(tag, text, className) {
   return node;
 }
 
+function makeFeedbackHeader(title, tone, badgeText, badgeTone) {
+  const head = textElement('div', '', 'feedback-head');
+  const group = textElement('span', '', 'feedback-title');
+  if (tone === 'success') {
+    group.insertAdjacentHTML('beforeend', checkIconSvg);
+  }
+  const heading = textElement('strong', title);
+  heading.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  group.append(heading);
+  head.append(group);
+  if (badgeText) {
+    const badge = textElement('span', badgeText, 'feedback-badge');
+    if (badgeTone) badge.dataset.tone = badgeTone;
+    head.append(badge);
+  }
+  return head;
+}
+
 function feedback(view, tone, title, ...children) {
   view.dataset.tone = tone;
   const heading = textElement('strong', title);
@@ -57,16 +109,140 @@ function feedback(view, tone, title, ...children) {
   view.hidden = false;
 }
 
-function showInstall(view, { offer, path }, targetName) {
+function makePackageDetails(targetName, offer, path, cached, runtimeState) {
   const details = document.createElement('dl');
-  for (const [key, value] of [
-    ['目标', targetName],
-    ['版本', offer.tag + ' · ' + Math.ceil(offer.size / 1048576) + ' MiB'],
-    ['路径', path],
-  ]) {
-    details.append(textElement('dt', key, 'muted'), textElement('dd', value));
+  const rows = [
+    ['目标', targetName, false],
+    ['安装包', `${Math.ceil(offer.size / 1048576)} MiB`, 'package'],
+    ['位置', path, 'mono'],
+  ];
+  if (runtimeState) {
+    rows.push([
+      '状态',
+      runtimeStateLabels[runtimeState] ?? runtimeStateLabels.unknown,
+      false,
+    ]);
   }
-  feedback(view, 'confirm', '安装 Wingmate 后连接', details);
+  for (const [key, value, mode] of rows) {
+    details.append(textElement('dt', key, 'muted'));
+    const dd = textElement('dd', value, mode === 'mono' ? 'mono' : '');
+    if (mode === 'package' && cached) {
+      dd.append(textElement('span', '本机已缓存', 'inline-pill'));
+    }
+    details.append(dd);
+  }
+  return details;
+}
+
+function showInstall(
+  view,
+  { offer, path, cached },
+  targetName,
+  fromCheck = false,
+) {
+  view.dataset.tone = 'confirm';
+  const head = makeFeedbackHeader(
+    fromCheck ? '未检测到 Wingmate' : '安装 Wingmate 后连接',
+    'confirm',
+    offer.tag,
+  );
+  const details = makePackageDetails(targetName, offer, path, cached, null);
+  view.replaceChildren(head, details);
+  view.hidden = false;
+}
+
+function showUpdateAvailable(
+  view,
+  check,
+  { targetName, isCurrentHost, onUpdate, onDismiss },
+) {
+  view.dataset.tone = 'confirm';
+  const badge = check.currentVersion
+    ? `v${check.currentVersion} → ${check.offer.tag}`
+    : check.offer.tag;
+  const head = makeFeedbackHeader(
+    check.versionUnrecognized ? '重新安装最新版' : '发现新版本',
+    'confirm',
+    badge,
+  );
+  const details = makePackageDetails(
+    targetName,
+    check.offer,
+    check.path,
+    check.cached,
+    check.runtimeState,
+  );
+  const children = [head, details];
+  const notes = [];
+  if (check.versionUnrecognized) {
+    notes.push('无法识别远端当前版本，可直接覆盖安装最新版。');
+  }
+  if (check.runtimeState === 'business_running') {
+    notes.push('远端后台正在运行，更新时会重启后台并中断当前任务。');
+  }
+  if (isCurrentHost) {
+    notes.push('当前正连接此主机，更新重启会暂时断开工作台。');
+  }
+  if (check.clearsCustomPath) {
+    notes.push('将安装到默认位置并改用默认路径。');
+  }
+  if (notes.length) {
+    children.push(textElement('p', notes.join(' '), 'feedback-note'));
+  }
+  const actions = textElement('div', '', 'feedback-actions');
+  const dismissBtn = textElement('button', '暂不更新');
+  dismissBtn.type = 'button';
+  dismissBtn.addEventListener('click', onDismiss);
+  const actionLabel = check.versionUnrecognized
+    ? '重新安装'
+    : check.runtimeState === 'business_running' ||
+        check.runtimeState === 'service_running'
+      ? '更新并重启'
+      : '立即更新';
+  const updateBtn = textElement('button', actionLabel, 'primary');
+  updateBtn.type = 'button';
+  updateBtn.addEventListener('click', () => onUpdate(check.offer));
+  actions.append(dismissBtn, updateBtn);
+  children.push(actions);
+  view.replaceChildren(...children);
+  view.hidden = false;
+  updateBtn.focus();
+}
+
+function renderUpdateCheck(
+  view,
+  check,
+  { targetName, isCurrentHost, onMissing, onUpdate, onDismiss },
+) {
+  if (check.result === 'missing') {
+    showInstall(view, check, targetName, true);
+    onMissing(check.offer);
+    return;
+  }
+  if (check.result === 'update_available') {
+    showUpdateAvailable(view, check, {
+      targetName,
+      isCurrentHost,
+      onUpdate,
+      onDismiss,
+    });
+    return;
+  }
+  const stateLabel =
+    runtimeStateLabels[check.runtimeState] ?? runtimeStateLabels.unknown;
+  const upToDate = check.result === 'up_to_date';
+  view.dataset.tone = upToDate ? 'success' : 'notice';
+  const head = makeFeedbackHeader(
+    upToDate ? '已是最新版本' : '无需更新',
+    view.dataset.tone,
+    `v${check.currentVersion}`,
+    upToDate ? 'success' : undefined,
+  );
+  const detail = upToDate
+    ? `${targetName} · ${stateLabel}`
+    : `${targetName} · 当前版本不低于最新正式版 ${check.latestTag}（${stateLabel}）`;
+  view.replaceChildren(head, textElement('p', detail, 'muted'));
+  view.hidden = false;
 }
 
 export function renderProgressCard(card, state) {
@@ -79,12 +255,26 @@ export function renderProgressCard(card, state) {
   const hintEl = card.querySelector('.progress-hint');
   const stepsEl = card.querySelector('.progress-steps');
   const readyActions = card.querySelector('.ready-actions');
+  const updating = state.operation === 'update';
+  const checking = Boolean(state.checking);
+  const showSteps =
+    state.operation === 'update' ||
+    state.operation === 'install' ||
+    (!state.operation && Boolean(state.installing));
 
   if (state.stage === 'ready') {
     card.dataset.state = 'ready';
-    stageEl.textContent = stageLabels.ready;
+    stageEl.textContent = updating
+      ? state.version
+        ? `已更新至 ${state.version}`
+        : updateStageLabels.ready
+      : installStageLabels.ready;
     percentEl.textContent = bytesEl.textContent = hintEl.textContent = '';
-    targetEl.textContent = `${state.target ? `${state.target} · ` : ''}安装已完成，可随时进入工作台`;
+    targetEl.textContent = `${state.target ? `${state.target} · ` : ''}${
+      updating
+        ? '新版服务已就绪，可随时进入工作台'
+        : '安装已完成，可随时进入工作台'
+    }`;
     targetEl.hidden = false;
     stepsEl.hidden = true;
     readyActions.hidden = false;
@@ -92,13 +282,22 @@ export function renderProgressCard(card, state) {
   }
 
   readyActions.hidden = true;
+  const labels = checking
+    ? checkStageLabels
+    : updating
+      ? updateStageLabels
+      : installStageLabels;
   const text =
     state.stageLabel ??
-    (state.cancelling && state.stage !== 'verify'
-      ? '正在取消连接'
-      : (stageLabels[state.stage] ?? '正在连接'));
+    (state.cancelling && !isCancelLocked(state)
+      ? updating
+        ? '正在取消更新'
+        : checking
+          ? '正在取消检查'
+          : '正在取消连接'
+      : (labels[state.stage] ?? (updating ? '正在更新' : '正在连接')));
   if (stageEl.textContent !== text) stageEl.textContent = text;
-  targetEl.textContent = state.installing && state.target ? state.target : '';
+  targetEl.textContent = showSteps && state.target ? state.target : '';
   targetEl.hidden = !targetEl.textContent;
 
   const measured = state.total != null && state.total > 0;
@@ -126,9 +325,12 @@ export function renderProgressCard(card, state) {
 
   hintEl.textContent =
     state.hint ??
-    (state.installing && !state.cancelling ? '收起浮窗后会在后台继续' : '');
-  stepsEl.hidden = !state.installing;
-  if (state.installing) {
+    (showSteps && !state.cancelling ? '收起浮窗后会在后台继续' : '');
+  stepsEl.hidden = !showSteps;
+  if (showSteps) {
+    const stepNames = updating
+      ? { download: '下载', transfer: '传输', verify: '替换', connect: '启动' }
+      : { download: '下载', transfer: '传输', verify: '安装', connect: '连接' };
     const current = {
       download: 0,
       transfer: 1,
@@ -137,6 +339,10 @@ export function renderProgressCard(card, state) {
       connect: 3,
     }[state.stage];
     for (const item of stepsEl.children) {
+      const labelNode = item.querySelector('.step-label');
+      if (labelNode && stepNames[item.dataset.step]) {
+        labelNode.textContent = stepNames[item.dataset.step];
+      }
       const idx = stepOrder.indexOf(item.dataset.step);
       item.dataset.status =
         current == null
@@ -153,6 +359,7 @@ export function renderProgressCard(card, state) {
 export function setupTransports({
   invoke,
   supportsWsl,
+  currentTarget,
   close,
   passwordEye,
   wireTabs,
@@ -175,6 +382,16 @@ export function setupTransports({
       ? { form: ssh, view: sshFeedback, cancel: sshCancel }
       : { form: wsl, view: wslFeedback, cancel: wslCancel };
 
+  function cancelTextFor(state) {
+    if (state.operation === 'update') {
+      return isCancelLocked(state) ? '正在完成更新' : '取消更新';
+    }
+    if (state.operation === 'install' || state.installing) {
+      return isCancelLocked(state) ? '正在完成安装' : '取消连接';
+    }
+    return state.checking ? '取消检查' : '取消连接';
+  }
+
   function releaseJob(job, { keepFeedback = false, focusSubmit = false } = {}) {
     if (!job) return;
     if (!keepFeedback && job.view.dataset.tone === 'progress')
@@ -196,7 +413,13 @@ export function setupTransports({
 
   function attachJob(kind, snapshot, ownRequest = false) {
     const { form, view, cancel } = sectionOf(kind);
-    const installing = Boolean(snapshot?.installing);
+    const operation =
+      snapshot?.operation ?? (snapshot?.installing ? 'install' : 'connect');
+    const installing =
+      Boolean(snapshot?.installing) ||
+      operation === 'install' ||
+      operation === 'update';
+    const checking = Boolean(snapshot?.checking);
     onBusy(true);
     const inputs = [
       ...form
@@ -212,6 +435,9 @@ export function setupTransports({
       jobId: snapshot?.id ?? null,
       kind,
       installing,
+      operation,
+      version: snapshot?.version ?? null,
+      checking,
       stage: snapshot?.stage ?? 'check',
       cancelling: Boolean(snapshot?.cancelling),
       running: true,
@@ -227,18 +453,25 @@ export function setupTransports({
     view.dataset.tone = 'progress';
     view.replaceChildren(card);
     view.hidden = false;
-    cancel.textContent = '取消连接';
+    cancel.textContent = cancelTextFor(job);
     cancel.hidden = false;
-    cancel.disabled = !snapshot || snapshot.stage === 'verify';
+    cancel.disabled = !snapshot || isCancelLocked(job);
     renderProgressCard(
       card,
-      snapshot ?? { stage: 'check', completed: 0, total: null },
+      snapshot ?? {
+        stage: 'check',
+        operation,
+        checking,
+        completed: 0,
+        total: null,
+      },
     );
     return job;
   }
 
   function renderTerminal(snapshot) {
     const { view } = sectionOf(snapshot.kind);
+    const updating = snapshot.operation === 'update';
     const dismiss = () =>
       invoke('cancel_transport_connection', { jobId: snapshot.id });
     if (snapshot.error) {
@@ -254,7 +487,11 @@ export function setupTransports({
       feedback(
         view,
         'error',
-        snapshot.target ? `${snapshot.target} 安装失败` : '连接失败',
+        snapshot.target
+          ? `${snapshot.target} ${updating ? '更新失败' : '安装失败'}`
+          : updating
+            ? '更新失败'
+            : '连接失败',
         textElement('p', snapshot.error, 'muted'),
         actions,
       );
@@ -308,6 +545,7 @@ export function setupTransports({
       ) {
         wslDistro.value = snapshot.target;
         wslConnect.disabled = false;
+        wslCheckUpdate.disabled = false;
       }
     }
   }
@@ -317,12 +555,18 @@ export function setupTransports({
     if (!snapshot) {
       if (active && !active.ownRequest) {
         const prev = clearActive({ keepFeedback: active.cancelling });
-        if (prev?.cancelling) feedback(prev.view, 'notice', '已取消连接');
+        if (prev?.cancelling) {
+          feedback(
+            prev.view,
+            'notice',
+            prev.operation === 'update' ? '已取消更新' : '已取消连接',
+          );
+        }
       }
       return;
     }
     if (snapshot.error || snapshot.stage === 'ready') {
-      if (snapshot.error && active?.ownRequest) return;
+      if (snapshot.error && active?.ownRequest && !active.installing) return;
       clearActive({ keepFeedback: true });
       renderTerminal(snapshot);
       return;
@@ -331,20 +575,31 @@ export function setupTransports({
     active.jobId ??= snapshot.id;
     if (active.jobId !== snapshot.id) return;
     active.installing = Boolean(snapshot.installing);
+    active.operation = snapshot.operation ?? active.operation;
+    active.version = snapshot.version ?? active.version;
     active.stage = snapshot.stage;
     active.cancelling = Boolean(snapshot.cancelling);
-    active.cancel.disabled = active.cancelling || snapshot.stage === 'verify';
-    active.cancel.textContent =
-      snapshot.stage === 'verify' ? '正在完成安装' : '取消连接';
-    renderProgressCard(active.card, snapshot);
+    active.cancel.disabled = active.cancelling || isCancelLocked(active);
+    active.cancel.textContent = cancelTextFor(active);
+    renderProgressCard(active.card, {
+      ...snapshot,
+      checking: active.checking,
+    });
   }
 
   window.addEventListener('wingmate:transport-state', ({ detail }) =>
     applySnapshot(detail),
   );
 
-  async function run(kind, form, view, cancel, installing, target, operation) {
+  async function run(kind, form, view, cancel, options, task) {
     if (isBusy()) return;
+    const {
+      operation = 'connect',
+      version = null,
+      checking = false,
+      target = '',
+    } = options;
+    const installing = operation === 'install' || operation === 'update';
     const job = attachJob(
       kind,
       {
@@ -352,6 +607,9 @@ export function setupTransports({
         kind,
         target,
         installing,
+        operation,
+        version,
+        checking,
         stage: 'check',
         completed: 0,
         total: null,
@@ -359,23 +617,40 @@ export function setupTransports({
       },
       true,
     );
+    let result;
     try {
-      await operation(job.id);
+      result = await task(job.id);
     } catch (error) {
-      if (String(error) === '连接已取消')
-        feedback(view, 'notice', '已取消连接');
-      else
-        feedback(
-          view,
-          'error',
-          '连接失败',
-          textElement('p', String(error), 'muted'),
-        );
+      if (view.dataset.tone !== 'error') {
+        if (String(error) === '连接已取消') {
+          feedback(
+            view,
+            'notice',
+            operation === 'update'
+              ? '已取消更新'
+              : checking
+                ? '已取消检查'
+                : '已取消连接',
+          );
+        } else {
+          feedback(
+            view,
+            'error',
+            operation === 'update'
+              ? '更新失败'
+              : checking
+                ? '检查更新失败'
+                : '连接失败',
+            textElement('p', String(error), 'muted'),
+          );
+        }
+      }
     } finally {
       if (active === job) {
         clearActive({
-          keepFeedback: view.dataset.tone !== 'progress',
-          focusSubmit: true,
+          keepFeedback:
+            view.dataset.tone !== 'progress' || result?.status === 'ready',
+          focusSubmit: !checking && operation !== 'update',
         });
       }
     }
@@ -389,6 +664,8 @@ export function setupTransports({
     renderProgressCard(job.card, {
       stage: job.stage,
       installing: job.installing,
+      operation: job.operation,
+      checking: job.checking,
       cancelling: true,
       completed: 0,
       total: null,
@@ -401,7 +678,7 @@ export function setupTransports({
     } catch (error) {
       if (active !== job) return;
       job.cancelling = false;
-      job.cancel.disabled = job.stage === 'verify';
+      job.cancel.disabled = isCancelLocked(job);
       job.card.querySelector('.install-stage').textContent = String(error);
     }
   }
@@ -422,6 +699,8 @@ export function setupTransports({
   const sshPath = byId('ssh-wingmate');
   const sshFeedback = byId('ssh-feedback');
   const sshConnect = ssh.querySelector('[type="submit"]');
+  const sshCheckUpdate = byId('ssh-check-update');
+  const sshCheckLabel = sshCheckUpdate.querySelector('span');
   const sshCancel = byId('ssh-cancel');
   const sshBack = byId('ssh-back');
   const sshEdit = byId('ssh-edit');
@@ -436,7 +715,8 @@ export function setupTransports({
   let sshOffer;
   let enteringSecret = false;
 
-  function loadProfiles() {
+  function loadProfiles(force = false) {
+    if (force) profilesPromise = undefined;
     profilesPromise ??= invoke('transport_profiles')
       .then((result) => {
         profiles = result;
@@ -447,6 +727,35 @@ export function setupTransports({
       });
     return profilesPromise;
   }
+
+  window.addEventListener('wingmate:connection-records', async () => {
+    if (!sshOpened && !wslOpened) return;
+    await loadProfiles(true);
+    if (sshOpened && profiles) {
+      renderSshHosts();
+      if (selected) {
+        const refreshed = profiles.ssh.find(
+          (entry) => entry.id === selected.id,
+        );
+        if (refreshed) {
+          selected = refreshed;
+          sshPath.value = refreshed.target.executable ?? '';
+          if (
+            sshMode === 'saved' &&
+            refreshed.hasCredential &&
+            !sshSecret.value
+          ) {
+            enteringSecret = false;
+            describeAuth();
+          }
+        }
+      }
+      savedHosts.sync();
+    }
+    if (wslOpened && profiles && wslDistro.value === profiles.wsl?.distro) {
+      wslPath.value = profiles.wsl.executable ?? '';
+    }
+  });
 
   function sshAuthMethod() {
     return sshMode === 'saved' ? selected.target.auth : sshAuth.value;
@@ -474,6 +783,7 @@ export function setupTransports({
   function resetSshFeedback() {
     fingerprint = sshOffer = undefined;
     sshConnect.textContent = sshMode === 'edit' ? '保存更改' : '连接 SSH';
+    sshCheckLabel.textContent = '检查更新';
     sshFeedback.hidden = true;
   }
 
@@ -490,6 +800,7 @@ export function setupTransports({
     savedHosts.sync();
     sshEdit.disabled = mode !== 'saved';
     ssh.hidden = mode === 'list';
+    sshCheckUpdate.hidden = mode !== 'saved';
     byId('ssh-fields').hidden = mode === 'saved';
     byId('ssh-label-field').hidden = mode !== 'edit';
     byId('ssh-path-field').hidden = mode === 'saved';
@@ -551,6 +862,128 @@ export function setupTransports({
       );
   }
 
+  function requireSshCredential(message) {
+    enteringSecret = true;
+    describeAuth();
+    feedback(sshFeedback, 'error', message);
+    requestAnimationFrame(() => sshSecret.focus());
+  }
+
+  function showHostFingerprintConfirm(nextFingerprint, actionLabel, onConfirm) {
+    const actions = textElement('div', '', 'feedback-actions');
+    const cancelBtn = textElement('button', '取消');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', resetSshFeedback);
+    const confirmBtn = textElement('button', actionLabel, 'primary');
+    confirmBtn.type = 'button';
+    confirmBtn.addEventListener('click', () => onConfirm(nextFingerprint));
+    actions.append(cancelBtn, confirmBtn);
+    feedback(
+      sshFeedback,
+      'confirm',
+      '核对 SSH 主机指纹',
+      textElement('code', nextFingerprint),
+      actions,
+    );
+    confirmBtn.focus();
+  }
+
+  function checkSshUpdate(approvedFingerprint) {
+    if (sshMode !== 'saved' || !selected) return;
+    if (!sshSecretField.hidden && !sshSecret.reportValidity()) return;
+    const profile = selected;
+    const targetName = endpoint(profile.target);
+    const isCurrentHost =
+      currentTarget?.transport === 'ssh' &&
+      currentTarget?.address === targetName;
+    run(
+      'ssh',
+      ssh,
+      sshFeedback,
+      sshCancel,
+      { operation: 'connect', checking: true, target: targetName },
+      async (progressId) => {
+        sshOffer = undefined;
+        sshConnect.textContent = '连接 SSH';
+        const result = await invoke('check_ssh_update', {
+          request: {
+            profileId: profile.id,
+            secret: sshSecretField.hidden ? undefined : sshSecret.value,
+            fingerprint: approvedFingerprint ?? fingerprint,
+            progressId,
+          },
+        });
+        if (result.status === 'confirm_host') {
+          fingerprint = result.fingerprint;
+          showHostFingerprintConfirm(
+            result.fingerprint,
+            '信任并继续检查',
+            (trusted) => checkSshUpdate(trusted),
+          );
+          return result;
+        }
+        if (result.status === 'credential_required') {
+          requireSshCredential(result.message);
+          return result;
+        }
+        sshCheckLabel.textContent = '重新检查';
+        renderUpdateCheck(sshFeedback, result, {
+          targetName,
+          isCurrentHost,
+          onMissing: (offer) => {
+            sshOffer = offer;
+            sshConnect.textContent = '安装并连接';
+            requestAnimationFrame(() => sshConnect.focus());
+          },
+          onUpdate: (offer) => runSshUpdate(offer),
+          onDismiss: resetSshFeedback,
+        });
+        return result;
+      },
+    );
+  }
+
+  function runSshUpdate(offer, approvedFingerprint) {
+    if (sshMode !== 'saved' || !selected) return;
+    if (!sshSecretField.hidden && !sshSecret.reportValidity()) return;
+    const profile = selected;
+    const targetName = endpoint(profile.target);
+    run(
+      'ssh',
+      ssh,
+      sshFeedback,
+      sshCancel,
+      { operation: 'update', version: offer.tag, target: targetName },
+      async (progressId) => {
+        sshOffer = undefined;
+        sshConnect.textContent = '连接 SSH';
+        const result = await invoke('update_ssh', {
+          request: {
+            profileId: profile.id,
+            secret: sshSecretField.hidden ? undefined : sshSecret.value,
+            rememberSecret: rememberSecret.checked,
+            fingerprint: approvedFingerprint ?? fingerprint,
+            approved: offer,
+            progressId,
+          },
+        });
+        if (result.status === 'confirm_host') {
+          fingerprint = result.fingerprint;
+          showHostFingerprintConfirm(
+            result.fingerprint,
+            '信任并继续更新',
+            (trusted) => runSshUpdate(offer, trusted),
+          );
+        } else if (result.status === 'credential_required') {
+          requireSshCredential(result.message);
+        } else if (result.status === 'ready') {
+          sshSecret.value = '';
+        }
+        return result;
+      },
+    );
+  }
+
   sshNew.addEventListener('click', () => showSsh('new'));
   sshPicker.addEventListener('change', () => {
     const profile = profiles.ssh.find((entry) => entry.id === sshPicker.value);
@@ -561,6 +994,7 @@ export function setupTransports({
     if (sshMode === 'edit') showSsh('saved', selected);
     else showSsh('list');
   });
+  sshCheckUpdate.addEventListener('click', () => checkSshUpdate());
   sshCancel.addEventListener('click', cancelConnection);
   byId('ssh-reenter-secret').addEventListener('click', () => {
     enteringSecret = true;
@@ -659,8 +1093,11 @@ export function setupTransports({
       ssh,
       sshFeedback,
       sshCancel,
-      Boolean(approved),
-      targetName,
+      {
+        operation: approved ? 'install' : 'connect',
+        version: approved?.tag ?? null,
+        target: targetName,
+      },
       async (progressId) => {
         sshOffer = undefined;
         sshConnect.textContent = '连接 SSH';
@@ -685,10 +1122,7 @@ export function setupTransports({
           );
           sshConnect.textContent = '信任并连接';
         } else if (result.status === 'credential_required') {
-          enteringSecret = true;
-          describeAuth();
-          feedback(sshFeedback, 'error', result.message);
-          requestAnimationFrame(() => sshSecret.focus());
+          requireSshCredential(result.message);
         } else if (result.status === 'install') {
           sshOffer = result.offer;
           showInstall(sshFeedback, result, targetName);
@@ -697,6 +1131,7 @@ export function setupTransports({
           sshSecret.value = '';
           await close();
         }
+        return result;
       },
     );
   });
@@ -705,6 +1140,8 @@ export function setupTransports({
   const wslDistro = byId('wsl-distro');
   mountPicker(wslDistro);
   const wslConnect = byId('wsl-connect');
+  const wslCheckUpdate = byId('wsl-check-update');
+  const wslCheckLabel = wslCheckUpdate.querySelector('span');
   const wslStatus = byId('wsl-status');
   const wslPath = byId('wsl-wingmate');
   const wslRefresh = byId('wsl-refresh');
@@ -716,6 +1153,7 @@ export function setupTransports({
   function resetWslFeedback() {
     wslOffer = undefined;
     wslConnect.textContent = '连接 WSL';
+    wslCheckLabel.textContent = '检查更新';
     wslFeedback.hidden = true;
   }
 
@@ -723,7 +1161,11 @@ export function setupTransports({
     if (isBusy() || wslRefresh.disabled) return;
     const previous = wslDistro.value;
     wslStatus.textContent = '正在读取 WSL 发行版…';
-    wslDistro.disabled = wslConnect.disabled = wslRefresh.disabled = true;
+    wslDistro.disabled =
+      wslConnect.disabled =
+      wslCheckUpdate.disabled =
+      wslRefresh.disabled =
+        true;
     resetWslFeedback();
     try {
       const [distros] = await Promise.all([invoke('list_wsl'), loadProfiles()]);
@@ -742,7 +1184,7 @@ export function setupTransports({
           selectedName === stored?.distro ? (stored.executable ?? '') : '';
       }
       wslDistro.disabled = !distros.length;
-      wslConnect.disabled = !selectedName;
+      wslConnect.disabled = wslCheckUpdate.disabled = !selectedName;
       wslStatus.textContent = !distros.length
         ? '请先在 Windows 中安装 WSL 发行版。'
         : stored && !distros.includes(stored.distro)
@@ -755,8 +1197,71 @@ export function setupTransports({
     }
   }
 
+  function checkWslUpdate() {
+    if (!wslDistro.value) return;
+    const distro = wslDistro.value;
+    const isCurrentHost =
+      currentTarget?.transport === 'wsl' && currentTarget?.address === distro;
+    run(
+      'wsl',
+      wsl,
+      wslFeedback,
+      wslCancel,
+      { operation: 'connect', checking: true, target: distro },
+      async (progressId) => {
+        wslOffer = undefined;
+        wslConnect.textContent = '连接 WSL';
+        const result = await invoke('check_wsl_update', {
+          distro,
+          executable: wslPath.value.trim() || undefined,
+          progressId,
+        });
+        const targetName = result.user ? `${distro} · ${result.user}` : distro;
+        wslCheckLabel.textContent = '重新检查';
+        renderUpdateCheck(wslFeedback, result, {
+          targetName,
+          isCurrentHost,
+          onMissing: (offer) => {
+            wslOffer = offer;
+            wslConnect.textContent = '安装并连接';
+            requestAnimationFrame(() => wslConnect.focus());
+          },
+          onUpdate: (offer) => runWslUpdate(offer),
+          onDismiss: resetWslFeedback,
+        });
+        return result;
+      },
+    );
+  }
+
+  function runWslUpdate(offer) {
+    if (!wslDistro.value) return;
+    const distro = wslDistro.value;
+    run(
+      'wsl',
+      wsl,
+      wslFeedback,
+      wslCancel,
+      { operation: 'update', version: offer.tag, target: distro },
+      async (progressId) => {
+        wslOffer = undefined;
+        wslConnect.textContent = '连接 WSL';
+        const result = await invoke('update_wsl', {
+          distro,
+          executable: wslPath.value.trim() || undefined,
+          approved: offer,
+          progressId,
+        });
+        if (result.status === 'ready') {
+          wslPath.value = '';
+        }
+        return result;
+      },
+    );
+  }
+
   wslDistro.addEventListener('change', () => {
-    wslConnect.disabled = !wslDistro.value;
+    wslConnect.disabled = wslCheckUpdate.disabled = !wslDistro.value;
     wslStatus.textContent = '';
     wslPath.value =
       wslDistro.value === profiles?.wsl?.distro
@@ -766,6 +1271,7 @@ export function setupTransports({
   });
   wslPath.addEventListener('input', resetWslFeedback);
   wslRefresh.addEventListener('click', loadWsl);
+  wslCheckUpdate.addEventListener('click', checkWslUpdate);
   wslCancel.addEventListener('click', cancelConnection);
   wsl.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -777,8 +1283,11 @@ export function setupTransports({
       wsl,
       wslFeedback,
       wslCancel,
-      Boolean(approved),
-      distro,
+      {
+        operation: approved ? 'install' : 'connect',
+        version: approved?.tag ?? null,
+        target: distro,
+      },
       async (progressId) => {
         wslOffer = undefined;
         wslConnect.textContent = '连接 WSL';
@@ -795,6 +1304,7 @@ export function setupTransports({
         } else if (result.status === 'connected') {
           await close();
         }
+        return result;
       },
     );
   });

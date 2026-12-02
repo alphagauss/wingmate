@@ -288,7 +288,7 @@ pub(super) fn fit(window: &Window, view: &Webview) -> tauri::Result<()> {
 pub(super) struct Workbench {
     pub view: Webview,
     pub origin: String,
-    transport: String,
+    pub(super) transport: String,
     address: String,
     _relay: Option<Relay>,
     pub(super) host_id: Option<String>,
@@ -405,12 +405,22 @@ pub(super) struct TransportSnapshot {
     pub target: String,
     pub profile_id: Option<String>,
     pub installing: bool,
+    pub operation: super::remote_install::Operation,
+    pub version: Option<String>,
     pub stage: super::remote_install::Stage,
     pub completed: u64,
     pub total: Option<u64>,
     pub bytes_per_second: Option<u64>,
     pub cancelling: bool,
     pub error: Option<String>,
+}
+
+impl TransportSnapshot {
+    pub(super) fn cancel_locked(&self) -> bool {
+        self.stage == super::remote_install::Stage::Verify
+            || (self.operation == super::remote_install::Operation::Update
+                && self.stage == super::remote_install::Stage::Prepare)
+    }
 }
 
 pub(super) enum ReadyConnection {
@@ -554,7 +564,7 @@ pub(super) fn update_transport_progress(
         state.snapshot.completed = completed;
         state.snapshot.total = total;
         state.snapshot.bytes_per_second = bytes_per_second;
-        if stage == super::remote_install::Stage::Verify {
+        if state.snapshot.cancel_locked() {
             state.snapshot.cancelling = false;
         }
         (
@@ -612,7 +622,7 @@ pub(super) fn cancel_transport(
         if !state.running {
             slot.take();
             None
-        } else if state.snapshot.stage == super::remote_install::Stage::Verify {
+        } else if state.snapshot.cancel_locked() {
             return;
         } else {
             state.snapshot.cancelling = true;
@@ -677,6 +687,7 @@ pub(super) async fn enter_ready_transport(
         let token = CancellationToken::new();
         state.running = true;
         state.token = token.clone();
+        state.snapshot.operation = super::remote_install::Operation::Connect;
         state.snapshot.stage = super::remote_install::Stage::Prepare;
         state.snapshot.error = None;
         state.snapshot.cancelling = false;
@@ -806,7 +817,8 @@ impl Attempt {
         kind: TransportKind,
         target: String,
         profile_id: Option<String>,
-        installing: bool,
+        operation: super::remote_install::Operation,
+        version: Option<String>,
         id: Option<u32>,
         instance: Option<&str>,
     ) -> Result<(Self, TransportJob), String> {
@@ -825,6 +837,10 @@ impl Attempt {
             return Err("上一次连接正在进行，请稍后重试".into());
         }
         let mut attempt = Self::start(webview, desktop, instance)?;
+        let installing = matches!(
+            operation,
+            super::remote_install::Operation::Install | super::remote_install::Operation::Update
+        );
         let detached = installing && instance.is_none();
         attempt.detached = detached;
         let token = CancellationToken::new();
@@ -836,6 +852,8 @@ impl Attempt {
             target,
             profile_id,
             installing,
+            operation,
+            version,
             stage: super::remote_install::Stage::Check,
             completed: 0,
             total: None,
@@ -936,20 +954,31 @@ pub(super) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-pub(super) fn executable_script(executable: Option<&str>) -> String {
+pub(super) fn executable_lookup_script(executable: Option<&str>) -> String {
     if let Some(path) = executable {
-        format!("wm={}; [ -x \"$wm\" ] || exit 44", shell_quote(path))
+        format!("wm={}; [ -x \"$wm\" ] || wm=''", shell_quote(path))
     } else {
-        let asset = super::remote_install::NAME;
-        format!(
-            r#"
-            wm="$HOME/.wingmate/downloads/{asset}"
-            if [ ! -x "$wm" ]; then
+        r#"
+            wm=""
+            case "$(uname -m 2>/dev/null)" in
+                x86_64) wm="$HOME/.wingmate/downloads/wingmate-linux-x64" ;;
+                aarch64) wm="$HOME/.wingmate/downloads/wingmate-linux-arm64" ;;
+            esac
+            if [ -z "$wm" ] || [ ! -x "$wm" ]; then
                 wm="$HOME/.wingmate/bin/wingmate"
-                [ -x "$wm" ] || wm=$(command -v wingmate) || exit 44
+                if [ ! -x "$wm" ]; then
+                    wm=$(command -v wingmate 2>/dev/null || true)
+                fi
             fi"#
-        )
+        .to_owned()
     }
+}
+
+pub(super) fn executable_script(executable: Option<&str>) -> String {
+    format!(
+        "{}; [ -n \"$wm\" ] && [ -x \"$wm\" ] || exit 44",
+        executable_lookup_script(executable)
+    )
 }
 
 #[derive(Debug)]
@@ -1801,6 +1830,8 @@ mod tests {
                 target: "dev@10.0.0.2:22".into(),
                 profile_id: None,
                 installing: false,
+                operation: crate::desktop::remote_install::Operation::Connect,
+                version: None,
                 stage: crate::desktop::remote_install::Stage::Check,
                 completed: 0,
                 total: None,
@@ -1824,6 +1855,12 @@ mod tests {
         state.detached = true;
         assert!(!state.matches_cancel("current-panel", None, None));
         assert!(state.matches_cancel("new-panel", None, Some(7)));
+
+        state.snapshot.operation = crate::desktop::remote_install::Operation::Update;
+        state.snapshot.stage = crate::desktop::remote_install::Stage::Prepare;
+        assert!(state.snapshot.cancel_locked());
+        state.snapshot.operation = crate::desktop::remote_install::Operation::Connect;
+        assert!(!state.snapshot.cancel_locked());
     }
 
     #[tokio::test]

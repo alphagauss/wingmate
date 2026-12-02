@@ -359,6 +359,25 @@ pub(super) async fn remember_wsl(desktop: &Desktop, profile: WslProfile) {
     }
 }
 
+pub(super) async fn clear_wsl_executable(desktop: &Desktop, distro: String) {
+    let home = desktop.home.clone();
+    if let Err(error) = blocking(move || {
+        update(&home, WSL, |stored: &mut Option<WslProfile>| {
+            if let Some(profile) = stored.as_mut() {
+                if profile.distro == distro {
+                    profile.executable = None;
+                }
+            }
+            Ok(())
+        })
+        .map(drop)
+    })
+    .await
+    {
+        eprintln!("{error}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

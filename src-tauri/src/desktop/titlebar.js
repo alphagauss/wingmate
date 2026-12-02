@@ -208,47 +208,70 @@
       delete transportPill.dataset.tone;
       return;
     }
-    const { stage, percent, target, error, cancelling } = transportState;
+    const { stage, percent, target, error, cancelling, operation, version } =
+      transportState;
+    const updating = operation === 'update';
     const host = (target || '远端主机').replace(/^.*@/, '').replace(/:22$/, '');
     const pct = percent == null ? '…' : ` ${percent}%`;
     const [tone, text, tooltip, dot] = error
-      ? ['error', '安装失败', `${target}：${error}（点击查看详情）`, true]
+      ? [
+          'error',
+          updating ? '更新失败' : '安装失败',
+          `${target}：${error}（点击查看详情）`,
+          true,
+        ]
       : stage === 'ready'
         ? [
             'ready',
-            `进入 ${host}`,
-            `Wingmate 已在 ${target} 安装完成，点击进入远端工作台`,
+            updating ? '已更新 · 进入' : `进入 ${host}`,
+            updating
+              ? `Wingmate 已在 ${target} 更新${version ? `至 ${version}` : '完成'}，点击进入远端工作台`
+              : `Wingmate 已在 ${target} 安装完成，点击进入远端工作台`,
             true,
           ]
         : cancelling
-          ? ['progress', '正在取消…', `正在取消 ${target} 的安装`, false]
+          ? [
+              'progress',
+              '正在取消…',
+              `正在取消 ${target} 的${updating ? '更新' : '安装'}`,
+              false,
+            ]
           : stage === 'download'
             ? [
                 'progress',
-                `下载中${pct}`,
+                `${updating ? '下载更新' : '下载中'}${pct}`,
                 `正在下载发行包（${target}），点击查看进度`,
                 false,
               ]
             : stage === 'transfer'
               ? [
                   'progress',
-                  `传输中${pct}`,
+                  `${updating ? '传输更新' : '传输中'}${pct}`,
                   `正在传输到 ${target}，点击查看进度`,
                   false,
                 ]
               : stage === 'verify'
                 ? [
                     'progress',
-                    '安装中…',
-                    `正在 ${target} 上校验并安装 Wingmate`,
+                    updating ? '替换中…' : '安装中…',
+                    updating
+                      ? `正在 ${target} 上校验并替换 Wingmate`
+                      : `正在 ${target} 上校验并安装 Wingmate`,
                     false,
                   ]
-                : [
-                    'progress',
-                    '连接中…',
-                    `正在连接 ${target}，点击查看进度`,
-                    false,
-                  ];
+                : stage === 'prepare' && updating
+                  ? [
+                      'progress',
+                      '启动中…',
+                      `正在 ${target} 上启动新版 Wingmate 服务`,
+                      false,
+                    ]
+                  : [
+                      'progress',
+                      '连接中…',
+                      `正在连接 ${target}，点击查看进度`,
+                      false,
+                    ];
     transportPill.dataset.tone = tone;
     transportPill.title = transportPill.ariaLabel = tooltip;
     transportPill.disabled = enteringReady && stage === 'ready';

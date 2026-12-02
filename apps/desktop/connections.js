@@ -6,7 +6,7 @@ import {
 } from './transports.js';
 
 const { invoke } = window.__TAURI_INTERNALS__;
-const { theme, address, hostId, anchor, supportsWsl } =
+const { theme, address, transport, hostId, anchor, supportsWsl } =
   window.wingmateConnections;
 const panel = document.querySelector('dialog');
 const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
@@ -397,6 +397,7 @@ const tunnelTab = document.getElementById('tunnel-tab');
 transports = setupTransports({
   invoke,
   supportsWsl,
+  currentTarget: { address, transport },
   close,
   passwordEye,
   wireTabs,

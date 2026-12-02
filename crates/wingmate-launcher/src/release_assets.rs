@@ -39,9 +39,11 @@ struct Manifest {
     assets: Vec<Asset>,
 }
 
-pub fn tag_version(tag: &str) -> Result<semver::Version> {
+pub use semver::Version;
+
+pub fn tag_version(tag: &str) -> Result<Version> {
     ensure!(tag.len() <= 64, "发行版本号过长");
-    let version = semver::Version::parse(tag.strip_prefix('v').context("发行标签缺少 v 前缀")?)?;
+    let version = Version::parse(tag.strip_prefix('v').context("发行标签缺少 v 前缀")?)?;
     ensure!(version.pre.is_empty(), "此更新入口仅支持正式版");
     Ok(version)
 }

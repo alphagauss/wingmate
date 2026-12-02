@@ -27,7 +27,7 @@ enum Auth {
     Key,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Target {
     host: String,
@@ -116,10 +116,26 @@ pub(super) enum Reply {
     },
     Install {
         offer: remote_install::Offer,
-        path: &'static str,
+        path: String,
+        cached: bool,
     },
     Ready,
     Connected,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum CheckReply {
+    ConfirmHost {
+        fingerprint: String,
+    },
+    CredentialRequired {
+        message: String,
+    },
+    Checked {
+        #[serde(flatten)]
+        check: remote_install::UpdateCheck,
+    },
 }
 
 pub(super) struct ReadySsh {
@@ -268,8 +284,12 @@ async fn exec(
     .context("SSH 命令执行超时")?
 }
 
-async fn checked_exec(session: &Session, script: String) -> Result<String> {
-    let (status, stdout, stderr) = exec(session, script, Duration::from_secs(15)).await?;
+async fn checked_exec_timeout(
+    session: &Session,
+    script: String,
+    timeout: Duration,
+) -> Result<String> {
+    let (status, stdout, stderr) = exec(session, script, timeout).await?;
     ensure!(
         status == 0,
         "SSH 命令失败（退出码 {status}）。{}",
@@ -280,6 +300,10 @@ async fn checked_exec(session: &Session, script: String) -> Result<String> {
             .collect::<String>()
     );
     Ok(String::from_utf8(stdout)?.trim().to_owned())
+}
+
+async fn checked_exec(session: &Session, script: String) -> Result<String> {
+    checked_exec_timeout(session, script, Duration::from_secs(15)).await
 }
 
 async fn platform(session: &Session) -> Result<String> {
@@ -297,7 +321,8 @@ async fn upload(
     offer: &remote_install::Offer,
     progress: &remote_install::Progress,
     cancellation: &CancellationToken,
-) -> Result<()> {
+    keep_backup: bool,
+) -> Result<Option<String>> {
     let result = checked_exec(
         session,
         r#"
@@ -345,17 +370,22 @@ async fn upload(
             "base={}; staged={}; {}",
             remote::shell_quote(base),
             remote::shell_quote(staged),
-            remote_install::publish_script(&offer.sha256),
+            remote_install::publish_script(&offer.asset, &offer.sha256, keep_backup),
         );
-        checked_exec(session, script).await?;
-        Ok::<(), anyhow::Error>(())
+        let output = checked_exec_timeout(session, script, Duration::from_secs(60)).await?;
+        let backup = if keep_backup {
+            remote_install::parse_backup_path(&output)?
+        } else {
+            None
+        };
+        Ok::<Option<String>, anyhow::Error>(backup)
     })
     .await
     .context("SFTP 上传或安装超时");
     let cleanup = checked_exec(session, format!("rm -f -- {}", remote::shell_quote(staged))).await;
-    transfer??;
+    let backup = transfer??;
     cleanup?;
-    Ok(())
+    Ok(backup)
 }
 
 async fn open_ssh_workbench(
@@ -456,38 +486,235 @@ pub(super) async fn finish_ready(
     })
 }
 
+enum SessionReply {
+    Connected(Session),
+    ConfirmHost { fingerprint: String },
+    CredentialRequired { message: String },
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn open_session(
+    desktop: &Desktop,
+    attempt: &remote::Attempt,
+    token: &CancellationToken,
+    progress: &remote_install::Progress,
+    target: &Target,
+    credential: Option<uuid::Uuid>,
+    secret: Option<&str>,
+    fingerprint: Option<String>,
+    background: bool,
+) -> Result<SessionReply, String> {
+    progress.stage(remote_install::Stage::Check);
+    let endpoint = target.authority();
+    let unknown = Arc::new(Mutex::new(None));
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        ..Default::default()
+    };
+    let session = remote::cancellable(
+        token,
+        tokio::time::timeout(
+            Duration::from_secs(15),
+            client::connect(
+                Arc::new(config),
+                (target.host.as_str(), target.port),
+                VerifyHost {
+                    path: desktop.home.join("ssh-hosts.json"),
+                    endpoint,
+                    approved: fingerprint,
+                    unknown: unknown.clone(),
+                },
+            ),
+        ),
+    )
+    .await?
+    .map_err(|_| "SSH 连接超时".to_owned())?;
+    if background {
+        attempt.verify_background()?;
+    } else {
+        attempt.verify()?;
+    }
+    let mut session = match session {
+        Ok(session) => session,
+        Err(error) => {
+            return match unknown.lock().unwrap().take() {
+                Some(fingerprint) => Ok(SessionReply::ConfirmHost { fingerprint }),
+                None => Err(format!("无法连接 SSH 主机：{error}")),
+            }
+        }
+    };
+    progress.stage(remote_install::Stage::Login);
+    let stored = if let Some(id) = credential.filter(|_| secret.is_none()) {
+        match remote_profiles::ssh_credential(desktop, id).await {
+            Ok(Some(value)) => Some(value),
+            Ok(None) | Err(_) => {
+                return Ok(SessionReply::CredentialRequired {
+                    message: "无法读取已保存的 SSH 凭据，请重新输入。".into(),
+                })
+            }
+        }
+    } else {
+        None
+    };
+    let provided = secret
+        .or(stored.as_deref())
+        .filter(|value| !value.is_empty());
+    let authenticated = remote::cancellable(
+        token,
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            authenticate(&mut session, target, provided),
+        ),
+    )
+    .await?
+    .map_err(|_| "SSH 登录超时".to_owned())?;
+    if let Err(error) = authenticated {
+        if stored.is_some() {
+            return Ok(SessionReply::CredentialRequired {
+                message: format!("已保存的 SSH 凭据无法登录，请重新输入。{error:#}"),
+            });
+        }
+        return Err(format!("{error:#}"));
+    }
+    Ok(SessionReply::Connected(session))
+}
+
+async fn resolve_target(
+    desktop: &Desktop,
+    target: Option<Target>,
+    profile_id: Option<&str>,
+) -> Result<(Target, Option<uuid::Uuid>), String> {
+    let (mut target, credential) = if let Some(id) = profile_id {
+        remote_profiles::ssh_target(desktop, id.to_owned()).await?
+    } else {
+        (target.ok_or("请填写 SSH 主机")?, None)
+    };
+    target.validate().map_err(|error| error.to_string())?;
+    Ok((target, credential))
+}
+
+async fn download_and_upload(
+    desktop: &Desktop,
+    attempt: &remote::Attempt,
+    token: &CancellationToken,
+    progress: &remote_install::Progress,
+    session: &Session,
+    offer: &remote_install::Offer,
+    keep_backup: bool,
+) -> Result<Option<String>, String> {
+    attempt.verify_background()?;
+    async {
+        let download = remote::cancellable(token, async {
+            let platform = platform(session).await?;
+            remote_install::download(&desktop.home, &platform, offer, progress).await
+        })
+        .await
+        .map_err(anyhow::Error::msg)??;
+        attempt.verify_background().map_err(anyhow::Error::msg)?;
+        upload(session, download, offer, progress, token, keep_backup).await
+    }
+    .await
+    .map_err(|error| format!("{error:#}"))
+}
+
 #[tauri::command]
-pub(super) async fn connect_ssh(
+pub(super) async fn check_ssh_update(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    request: ConnectRequest,
+    instance: Option<String>,
+) -> Result<CheckReply, String> {
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
+    let (target, credential) =
+        resolve_target(&desktop, request.target, request.profile_id.as_deref()).await?;
+    let (attempt, job) = remote::Attempt::transport(
+        &webview,
+        &desktop,
+        remote::TransportKind::Ssh,
+        target.display_address(),
+        request.profile_id,
+        remote_install::Operation::Connect,
+        None,
+        request.progress_id,
+        instance.as_deref(),
+    )?;
+    let app = webview.app_handle().clone();
+    let desktop = desktop.inner().clone();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tauri::async_runtime::spawn(async move {
+        let progress = remote_install::Progress::new(app.clone(), desktop.clone(), job.job_id);
+        let outcome: Result<CheckReply, String> = async {
+            let session = match open_session(
+                &desktop,
+                &attempt,
+                &job.token,
+                &progress,
+                &target,
+                credential,
+                request.secret.as_deref(),
+                request.fingerprint,
+                false,
+            )
+            .await?
+            {
+                SessionReply::Connected(session) => session,
+                SessionReply::ConfirmHost { fingerprint } => {
+                    return Ok(CheckReply::ConfirmHost { fingerprint })
+                }
+                SessionReply::CredentialRequired { message } => {
+                    return Ok(CheckReply::CredentialRequired { message })
+                }
+            };
+            attempt.verify()?;
+            progress.stage(remote_install::Stage::Prepare);
+            let check = remote_install::check_remote(
+                &desktop.home,
+                target.executable.as_deref(),
+                false,
+                &job.token,
+                |script, timeout| exec(&session, script, timeout),
+            )
+            .await?;
+            attempt.verify()?;
+            Ok(CheckReply::Checked { check })
+        }
+        .await;
+        let reply = match outcome {
+            Ok(reply) => {
+                job.finish_clear();
+                Ok(reply)
+            }
+            Err(error) => {
+                job.finish_failed(error.clone(), error == "连接已取消");
+                Err(error)
+            }
+        };
+        let _ = reply_tx.send(reply);
+    });
+    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+}
+
+#[tauri::command]
+pub(super) async fn update_ssh(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     request: ConnectRequest,
     instance: Option<String>,
 ) -> Result<Reply, String> {
-    let ConnectRequest {
-        target,
-        profile_id,
-        secret,
-        remember_secret,
-        fingerprint,
-        approved,
-        progress_id,
-    } = request;
     remote::authorized(&webview, &desktop, instance.as_deref())?;
-    let (mut target, credential) = if let Some(id) = &profile_id {
-        remote_profiles::ssh_target(&desktop, id.clone()).await?
-    } else {
-        (target.ok_or("请填写 SSH 主机")?, None)
-    };
-    target.validate().map_err(|error| error.to_string())?;
-    let installing = approved.is_some();
-    let (mut attempt, job) = remote::Attempt::transport(
+    let offer = request.approved.ok_or("请先检查更新并确认版本")?;
+    let (mut target, credential) =
+        resolve_target(&desktop, request.target, request.profile_id.as_deref()).await?;
+    let (attempt, job) = remote::Attempt::transport(
         &webview,
         &desktop,
         remote::TransportKind::Ssh,
         target.display_address(),
-        profile_id.clone(),
-        installing,
-        progress_id,
+        request.profile_id.clone(),
+        remote_install::Operation::Update,
+        Some(offer.tag.clone()),
+        request.progress_id,
         instance.as_deref(),
     )?;
     let app = webview.app_handle().clone();
@@ -500,95 +727,144 @@ pub(super) async fn connect_ssh(
         }
         let progress = remote_install::Progress::new(app.clone(), desktop.clone(), job.job_id);
         let outcome: Result<Outcome, String> = async {
-            progress.stage(remote_install::Stage::Check);
-            let endpoint = target.authority();
-            let unknown = Arc::new(Mutex::new(None));
-            let config = client::Config {
-                keepalive_interval: Some(Duration::from_secs(15)),
-                keepalive_max: 3,
-                ..Default::default()
-            };
-            let session = remote::cancellable(
+            let session = match open_session(
+                &desktop,
+                &attempt,
                 &job.token,
-                tokio::time::timeout(
-                    Duration::from_secs(15),
-                    client::connect(
-                        Arc::new(config),
-                        (target.host.as_str(), target.port),
-                        VerifyHost {
-                            path: desktop.home.join("ssh-hosts.json"),
-                            endpoint: endpoint.clone(),
-                            approved: fingerprint,
-                            unknown: unknown.clone(),
-                        },
-                    ),
-                ),
+                &progress,
+                &target,
+                credential,
+                request.secret.as_deref(),
+                request.fingerprint,
+                true,
             )
             .await?
-            .map_err(|_| "SSH 连接超时".to_owned())?;
-            if installing {
-                attempt.verify_background()?;
-            } else {
-                attempt.verify()?;
+            {
+                SessionReply::Connected(session) => session,
+                SessionReply::ConfirmHost { fingerprint } => {
+                    return Ok(Outcome::Reply(Reply::ConfirmHost { fingerprint }))
+                }
+                SessionReply::CredentialRequired { message } => {
+                    return Ok(Outcome::Reply(Reply::CredentialRequired { message }))
+                }
+            };
+            let backup = download_and_upload(
+                &desktop, &attempt, &job.token, &progress, &session, &offer, true,
+            )
+            .await?;
+            attempt.verify_background()?;
+            progress.stage(remote_install::Stage::Prepare);
+            remote_install::activate_updated_service(
+                &offer.asset,
+                backup.as_deref(),
+                target.executable.as_deref(),
+                |command, timeout| exec(&session, command, timeout),
+            )
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+            let saved_id = remote_profiles::remember_ssh(
+                &desktop,
+                target.clone(),
+                request.profile_id,
+                request.secret,
+                request.remember_secret,
+                true,
+            )
+            .await?;
+            target.executable = None;
+            connection_panel::refresh_records(&app, &desktop);
+            attempt.verify_background()?;
+            Ok(Outcome::Ready(ReadySsh {
+                session: Arc::new(session),
+                target,
+                profile_id: Some(saved_id),
+                secret: None,
+                remember_secret: false,
+            }))
+        }
+        .await;
+        let reply = match outcome {
+            Ok(Outcome::Ready(ready)) => {
+                job.finish_ready(remote::ReadyConnection::Ssh(Box::new(ready)));
+                Ok(Reply::Ready)
             }
-            let mut session = match session {
-                Ok(session) => session,
-                Err(error) => {
-                    return match unknown.lock().unwrap().take() {
-                        Some(fingerprint) => Ok(Outcome::Reply(Reply::ConfirmHost { fingerprint })),
-                        None => Err(format!("无法连接 SSH 主机：{error}")),
-                    }
-                }
-            };
-            progress.stage(remote_install::Stage::Login);
-            let stored = if let Some(id) = credential.filter(|_| secret.is_none()) {
-                match remote_profiles::ssh_credential(&desktop, id).await {
-                    Ok(Some(value)) => Some(value),
-                    Ok(None) | Err(_) => {
-                        return Ok(Outcome::Reply(Reply::CredentialRequired {
-                            message: "无法读取已保存的 SSH 凭据，请重新输入。".into(),
-                        }))
-                    }
-                }
-            } else {
-                None
-            };
-            let provided = secret
-                .as_deref()
-                .or(stored.as_deref())
-                .filter(|value| !value.is_empty());
-            let authenticated = remote::cancellable(
+            Ok(Outcome::Reply(reply)) => {
+                job.finish_clear();
+                Ok(reply)
+            }
+            Err(error) => {
+                job.finish_failed(error.clone(), error == "连接已取消");
+                Err(error)
+            }
+        };
+        let _ = reply_tx.send(reply);
+    });
+    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+}
+
+#[tauri::command]
+pub(super) async fn connect_ssh(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    request: ConnectRequest,
+    instance: Option<String>,
+) -> Result<Reply, String> {
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
+    let (target, credential) =
+        resolve_target(&desktop, request.target, request.profile_id.as_deref()).await?;
+    let installing = request.approved.is_some();
+    let operation = if installing {
+        remote_install::Operation::Install
+    } else {
+        remote_install::Operation::Connect
+    };
+    let (mut attempt, job) = remote::Attempt::transport(
+        &webview,
+        &desktop,
+        remote::TransportKind::Ssh,
+        target.display_address(),
+        request.profile_id.clone(),
+        operation,
+        request.approved.as_ref().map(|offer| offer.tag.clone()),
+        request.progress_id,
+        instance.as_deref(),
+    )?;
+    let app = webview.app_handle().clone();
+    let desktop = desktop.inner().clone();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tauri::async_runtime::spawn(async move {
+        enum Outcome {
+            Reply(Reply),
+            Ready(ReadySsh),
+        }
+        let progress = remote_install::Progress::new(app.clone(), desktop.clone(), job.job_id);
+        let outcome: Result<Outcome, String> = async {
+            let session = match open_session(
+                &desktop,
+                &attempt,
                 &job.token,
-                tokio::time::timeout(
-                    Duration::from_secs(20),
-                    authenticate(&mut session, &target, provided),
-                ),
+                &progress,
+                &target,
+                credential,
+                request.secret.as_deref(),
+                request.fingerprint,
+                installing,
             )
             .await?
-            .map_err(|_| "SSH 登录超时".to_owned())?;
-            if let Err(error) = authenticated {
-                if stored.is_some() {
-                    return Ok(Outcome::Reply(Reply::CredentialRequired {
-                        message: format!("已保存的 SSH 凭据无法登录，请重新输入。{error:#}"),
-                    }));
+            {
+                SessionReply::Connected(session) => session,
+                SessionReply::ConfirmHost { fingerprint } => {
+                    return Ok(Outcome::Reply(Reply::ConfirmHost { fingerprint }))
                 }
-                return Err(format!("{error:#}"));
-            }
-            drop(stored);
-            if let Some(offer) = &approved {
-                attempt.verify_background()?;
-                async {
-                    let download = remote::cancellable(&job.token, async {
-                        let platform = platform(&session).await?;
-                        remote_install::download(&desktop.home, &platform, offer, &progress).await
-                    })
-                    .await
-                    .map_err(anyhow::Error::msg)??;
-                    attempt.verify_background().map_err(anyhow::Error::msg)?;
-                    upload(&session, download, offer, &progress, &job.token).await
+                SessionReply::CredentialRequired { message } => {
+                    return Ok(Outcome::Reply(Reply::CredentialRequired { message }))
                 }
-                .await
-                .map_err(|error| format!("{error:#}"))?;
+            };
+            if let Some(offer) = &request.approved {
+                download_and_upload(
+                    &desktop, &attempt, &job.token, &progress, &session, offer, false,
+                )
+                .await?;
                 attempt.verify_background()?;
                 if instance.is_none() && !connection_panel::is_open(&app) {
                     progress.stage(remote_install::Stage::Prepare);
@@ -605,9 +881,9 @@ pub(super) async fn connect_ssh(
                         return Ok(Outcome::Ready(ReadySsh {
                             session: Arc::new(session),
                             target,
-                            profile_id,
-                            secret,
-                            remember_secret,
+                            profile_id: request.profile_id,
+                            secret: request.secret,
+                            remember_secret: request.remember_secret,
                         }));
                     }
                 }
@@ -633,10 +909,13 @@ pub(super) async fn connect_ssh(
                     })
                     .await?
                     .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
+                    let cached = remote_install::is_cached(&desktop.home, &offer).await;
+                    let path = offer.destination();
                     attempt.verify()?;
                     return Ok(Outcome::Reply(Reply::Install {
                         offer,
-                        path: remote_install::DESTINATION,
+                        path,
+                        cached,
                     }));
                 }
                 Err(error) => return Err(format!("{error:#}")),
@@ -647,9 +926,9 @@ pub(super) async fn connect_ssh(
                 Arc::new(session),
                 pairing,
                 target,
-                profile_id,
-                secret,
-                remember_secret,
+                request.profile_id,
+                request.secret,
+                request.remember_secret,
                 installing,
             )
             .await?;

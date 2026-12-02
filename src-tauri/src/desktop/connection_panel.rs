@@ -187,7 +187,7 @@ pub(super) fn open(
         return panel.set_focus().map_err(|error| error.to_string());
     }
 
-    let (theme, address, host_id, origin) = {
+    let (theme, address, transport, host_id, origin) = {
         let current = desktop.connection.lock().unwrap();
         (
             current.titlebar_theme,
@@ -195,6 +195,10 @@ pub(super) fn open(
                 .remote
                 .as_ref()
                 .map(|remote| remote.display_address().to_owned()),
+            current
+                .remote
+                .as_ref()
+                .map(|remote| remote.transport.clone()),
             current
                 .remote
                 .as_ref()
@@ -209,7 +213,7 @@ pub(super) fn open(
         top: 40.,
     });
     let args = serde_json::json!({
-        "theme": theme, "address": address, "hostId": host_id, "origin":origin, "anchor": anchor,
+        "theme": theme, "address": address, "transport": transport, "hostId": host_id, "origin": origin, "anchor": anchor,
         "supportsWsl": cfg!(windows),
     });
     let url = desktop.page.connections();
