@@ -16,8 +16,8 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    ipc::CapabilityBuilder, Manager, PhysicalPosition, PhysicalSize, Rect, State, Url, Webview,
-    WebviewBuilder, WebviewUrl, Window,
+    ipc::CapabilityBuilder, AppHandle, Manager, PhysicalPosition, PhysicalSize, Rect, State, Url,
+    Webview, WebviewBuilder, WebviewUrl, Window,
 };
 use tokio_util::sync::CancellationToken;
 use wingmate_launcher::service::{self, ShareCommand, ShareStatus};
@@ -390,44 +390,326 @@ pub(super) struct ConnectionReply {
     needs_pairing: bool,
 }
 
-pub(super) struct Attempt<'a> {
-    webview: &'a Webview,
-    desktop: &'a Desktop,
-    instance: Option<&'a str>,
-    revision: (u64, u32),
-    cancellation: Option<CancellationToken>,
-    from_workbench: bool,
-    checkpoint: Option<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum TransportKind {
+    Ssh,
+    Wsl,
 }
 
-pub(super) struct TransportCancellation {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TransportSnapshot {
+    pub id: u64,
+    pub kind: TransportKind,
+    pub target: String,
+    pub profile_id: Option<String>,
+    pub installing: bool,
+    pub stage: super::remote_install::Stage,
+    pub completed: u64,
+    pub total: Option<u64>,
+    pub bytes_per_second: Option<u64>,
+    pub cancelling: bool,
+    pub error: Option<String>,
+}
+
+pub(super) enum ReadyConnection {
+    Ssh(Box<super::remote_ssh::ReadySsh>),
+    Wsl(super::remote_wsl::ReadyWsl),
+}
+
+pub(super) struct TransportState {
+    pub snapshot: TransportSnapshot,
     panel: String,
-    id: Option<u32>,
+    client_id: Option<u32>,
+    workspace_document: Option<String>,
+    detached: bool,
     token: CancellationToken,
+    ready: Option<ReadyConnection>,
+    running: bool,
 }
 
-impl TransportCancellation {
-    fn cancel(&self, panel: &str, id: Option<u32>) {
-        if self.panel == panel && id.is_none_or(|id| self.id == Some(id)) {
-            self.token.cancel();
+impl TransportState {
+    fn matches_cancel(&self, panel: &str, id: Option<u32>, job_id: Option<u64>) -> bool {
+        match job_id {
+            Some(target_id) => self.snapshot.id == target_id,
+            None if id.is_some() => (self.panel == panel && self.client_id == id) || self.detached,
+            None => !self.detached && self.panel == panel,
         }
     }
 }
 
-pub(super) struct TransportJob<'a> {
-    desktop: &'a Desktop,
+pub(super) struct TransportJob {
+    app: AppHandle,
+    desktop: Arc<Desktop>,
+    pub(super) job_id: u64,
     pub(super) token: CancellationToken,
+    finished: bool,
 }
 
-impl Drop for TransportJob<'_> {
-    fn drop(&mut self) {
-        self.desktop.transport_attempt.lock().unwrap().take();
+impl TransportJob {
+    fn update(
+        &mut self,
+        f: impl FnOnce(&mut Option<TransportState>) -> Option<Option<TransportSnapshot>>,
+    ) {
+        self.finished = true;
+        let next = f(&mut self.desktop.transport_job.lock().unwrap());
+        if let Some(snapshot) = next {
+            broadcast_transport(&self.app, snapshot.as_ref());
+        }
+    }
+
+    pub(super) fn finish_clear(mut self) {
+        let id = self.job_id;
+        self.update(|slot| {
+            slot.as_ref()
+                .is_some_and(|state| state.snapshot.id == id)
+                .then(|| {
+                    slot.take();
+                    None
+                })
+        });
+    }
+
+    pub(super) fn finish_ready(mut self, ready: ReadyConnection) {
+        let id = self.job_id;
+        self.update(|slot| {
+            let state = slot.as_mut().filter(|state| state.snapshot.id == id)?;
+            state.running = false;
+            state.ready = Some(ready);
+            state.snapshot.stage = super::remote_install::Stage::Ready;
+            state.snapshot.completed = 0;
+            state.snapshot.total = None;
+            state.snapshot.bytes_per_second = None;
+            state.snapshot.cancelling = false;
+            state.snapshot.error = None;
+            Some(Some(state.snapshot.clone()))
+        });
+    }
+
+    pub(super) fn finish_failed(mut self, message: String, cancelled: bool) {
+        let id = self.job_id;
+        self.update(|slot| {
+            let state = slot.as_mut().filter(|state| state.snapshot.id == id)?;
+            if state.detached && !cancelled {
+                state.running = false;
+                state.ready = None;
+                state.snapshot.cancelling = false;
+                state.snapshot.bytes_per_second = None;
+                state.snapshot.error = Some(message);
+                Some(Some(state.snapshot.clone()))
+            } else {
+                slot.take();
+                Some(None)
+            }
+        });
     }
 }
 
-pub(super) fn cancel_transport(desktop: &Desktop, panel: &str, id: Option<u32>) {
-    if let Some(job) = desktop.transport_attempt.lock().unwrap().as_ref() {
-        job.cancel(panel, id);
+impl Drop for TransportJob {
+    fn drop(&mut self) {
+        if !self.finished {
+            let id = self.job_id;
+            self.update(|slot| {
+                slot.as_ref()
+                    .is_some_and(|state| state.snapshot.id == id && state.running)
+                    .then(|| {
+                        slot.take();
+                        None
+                    })
+            });
+        }
+    }
+}
+
+pub(super) fn broadcast_transport(app: &AppHandle, snapshot: Option<&TransportSnapshot>) {
+    connection_panel::emit_transport(app, snapshot);
+    super::titlebar::sync_transport(app, snapshot);
+}
+
+pub(super) fn current_transport_snapshot(desktop: &Desktop) -> Option<TransportSnapshot> {
+    desktop
+        .transport_job
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| state.snapshot.clone())
+}
+
+pub(super) fn update_transport_progress(
+    app: &AppHandle,
+    desktop: &Desktop,
+    job_id: u64,
+    stage: super::remote_install::Stage,
+    completed: u64,
+    total: Option<u64>,
+    bytes_per_second: Option<u64>,
+) {
+    let update = {
+        let mut slot = desktop.transport_job.lock().unwrap();
+        let Some(state) = slot.as_mut().filter(|state| state.snapshot.id == job_id) else {
+            return;
+        };
+        state.snapshot.stage = stage;
+        state.snapshot.completed = completed;
+        state.snapshot.total = total;
+        state.snapshot.bytes_per_second = bytes_per_second;
+        if stage == super::remote_install::Stage::Verify {
+            state.snapshot.cancelling = false;
+        }
+        (
+            state.snapshot.clone(),
+            state.workspace_document.clone(),
+            state.client_id,
+        )
+    };
+    let (snapshot, workspace_document, client_id) = update;
+    if let (Some(document), Some(id)) = (workspace_document, client_id) {
+        if let Some(main) = app.get_webview(&desktop.window_label) {
+            let args = serde_json::json!([id, stage, completed, total]);
+            let _ = main.eval(format!(
+                "if (window === window.top && {document}) window.dispatchEvent(new CustomEvent('wingmate:transport-progress', {{ detail: {args} }}))"
+            ));
+        }
+    }
+    broadcast_transport(app, Some(&snapshot));
+}
+
+pub(super) fn on_panel_closed(app: &AppHandle, desktop: &Desktop, panel: &str) {
+    let snapshot = {
+        let slot = desktop.transport_job.lock().unwrap();
+        slot.as_ref().map(|state| {
+            if state.running && state.matches_cancel(panel, None, None) {
+                state.token.cancel();
+            }
+            state.snapshot.clone()
+        })
+    };
+    super::titlebar::sync_transport(app, snapshot.as_ref());
+}
+
+pub(super) fn on_window_destroyed(desktop: &Desktop) {
+    if let Some(state) = desktop.transport_job.lock().unwrap().take() {
+        state.token.cancel();
+    }
+}
+
+pub(super) fn cancel_transport(
+    app: &AppHandle,
+    desktop: &Desktop,
+    panel: &str,
+    id: Option<u32>,
+    job_id: Option<u64>,
+) {
+    let next = {
+        let mut slot = desktop.transport_job.lock().unwrap();
+        let Some(state) = slot.as_mut() else {
+            return;
+        };
+        if !state.matches_cancel(panel, id, job_id) {
+            return;
+        }
+        if !state.running {
+            slot.take();
+            None
+        } else if state.snapshot.stage == super::remote_install::Stage::Verify {
+            return;
+        } else {
+            state.snapshot.cancelling = true;
+            state.token.cancel();
+            Some(state.snapshot.clone())
+        }
+    };
+    broadcast_transport(app, next.as_ref());
+}
+
+fn authorized_transport_observer(
+    webview: &Webview,
+    desktop: &Desktop,
+    instance: Option<&str>,
+) -> Result<(), String> {
+    if instance.is_some() {
+        authorized(webview, desktop, instance)
+    } else if connection_panel::local_panel(webview, desktop).is_ok()
+        || connection_panel::local_entry(webview, desktop).is_ok()
+    {
+        Ok(())
+    } else {
+        Err("此页面不能操作 Wingmate 连接".into())
+    }
+}
+
+#[tauri::command]
+pub(super) fn transport_status(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    instance: Option<String>,
+) -> Result<Option<TransportSnapshot>, String> {
+    authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
+    Ok(current_transport_snapshot(&desktop))
+}
+
+#[tauri::command]
+pub(super) async fn enter_ready_transport(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    job_id: Option<u64>,
+    instance: Option<String>,
+) -> Result<(), String> {
+    authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
+    let app = webview.app_handle().clone();
+    let desktop = desktop.inner().clone();
+    let (active_id, ready, token, snapshot) = {
+        let mut slot = desktop.transport_job.lock().unwrap();
+        let Some(state) = slot.as_mut() else {
+            return Err("没有待进入的远端连接".into());
+        };
+        if state.running
+            || state.snapshot.stage != super::remote_install::Stage::Ready
+            || job_id.is_some_and(|id| state.snapshot.id != id)
+        {
+            return Err("远端连接状态已变化".into());
+        }
+        let Some(ready) = state.ready.take() else {
+            slot.take();
+            return Err("远端连接会话已不可用，请重新连接".into());
+        };
+        let token = CancellationToken::new();
+        state.running = true;
+        state.token = token.clone();
+        state.snapshot.stage = super::remote_install::Stage::Prepare;
+        state.snapshot.error = None;
+        state.snapshot.cancelling = false;
+        (state.snapshot.id, ready, token, state.snapshot.clone())
+    };
+    broadcast_transport(&app, Some(&snapshot));
+    let job = TransportJob {
+        app: app.clone(),
+        desktop: desktop.clone(),
+        job_id: active_id,
+        token: token.clone(),
+        finished: false,
+    };
+    let attempt = Attempt::detached(app.clone(), desktop.clone(), instance, token)?;
+    let progress = super::remote_install::Progress::new(app.clone(), desktop.clone(), active_id);
+    let result = match ready {
+        ReadyConnection::Ssh(ready) => {
+            super::remote_ssh::finish_ready(attempt, &job.token, &progress, *ready).await
+        }
+        ReadyConnection::Wsl(ready) => {
+            super::remote_wsl::finish_ready(attempt, &job.token, &progress, ready).await
+        }
+    };
+    match result {
+        Ok(()) => {
+            job.finish_clear();
+            connection_panel::dismiss(&app);
+            Ok(())
+        }
+        Err(error) => {
+            job.finish_failed(error.clone(), error == "连接已取消");
+            Err(error)
+        }
     }
 }
 
@@ -435,11 +717,12 @@ pub(super) fn cancel_transport(desktop: &Desktop, panel: &str, id: Option<u32>) 
 pub(super) fn cancel_transport_connection(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-    id: u32,
+    id: Option<u32>,
+    job_id: Option<u64>,
     instance: Option<String>,
 ) -> Result<(), String> {
-    authorized(&webview, &desktop, instance.as_deref())?;
-    cancel_transport(&desktop, webview.label(), Some(id));
+    authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
+    cancel_transport(webview.app_handle(), &desktop, webview.label(), id, job_id);
     Ok(())
 }
 
@@ -453,48 +736,150 @@ pub(super) async fn cancellable<T>(
         .ok_or_else(|| "连接已取消".to_owned())
 }
 
-impl<'a> Attempt<'a> {
-    pub(super) fn start(
-        webview: &'a Webview,
-        desktop: &'a Desktop,
-        instance: Option<&'a str>,
-    ) -> Result<Self, String> {
-        authorized(webview, desktop, instance)?;
+pub(super) struct Attempt {
+    pub(super) app: AppHandle,
+    pub(super) desktop: Arc<Desktop>,
+    source_label: String,
+    pub(super) instance: Option<String>,
+    revision: (u64, u32),
+    cancellation: Option<CancellationToken>,
+    from_workbench: bool,
+    detached: bool,
+    checkpoint: Option<String>,
+}
+
+impl Attempt {
+    fn next_revision(desktop: &Desktop) -> Result<(u64, u32), String> {
         let mut current = desktop.connection.lock().unwrap();
         if current.busy || current.exit_pending {
             return Err("后台操作正在进行，请稍后重试".into());
         }
         current.revision += 1;
+        Ok((current.revision, current.titlebar.navigation()))
+    }
+
+    pub(super) fn start(
+        webview: &Webview,
+        desktop: &Arc<Desktop>,
+        instance: Option<&str>,
+    ) -> Result<Self, String> {
+        authorized(webview, desktop, instance)?;
         Ok(Self {
-            webview,
-            desktop,
-            instance,
-            revision: (current.revision, current.titlebar.navigation()),
+            app: webview.app_handle().clone(),
+            desktop: desktop.clone(),
+            source_label: webview.label().to_owned(),
+            instance: instance.map(str::to_owned),
+            revision: Self::next_revision(desktop)?,
             cancellation: None,
             from_workbench: false,
+            detached: false,
             checkpoint: None,
         })
     }
 
+    pub(super) fn detached(
+        app: AppHandle,
+        desktop: Arc<Desktop>,
+        instance: Option<String>,
+        token: CancellationToken,
+    ) -> Result<Self, String> {
+        if app.get_window(&desktop.window_label).is_none() {
+            return Err("主窗口已关闭".into());
+        }
+        Ok(Self {
+            app,
+            source_label: desktop.window_label.clone(),
+            revision: Self::next_revision(&desktop)?,
+            desktop,
+            instance,
+            cancellation: Some(token),
+            from_workbench: false,
+            detached: true,
+            checkpoint: None,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn transport(
-        webview: &'a Webview,
-        desktop: &'a Desktop,
+        webview: &Webview,
+        desktop: &Arc<Desktop>,
+        kind: TransportKind,
+        target: String,
+        profile_id: Option<String>,
+        installing: bool,
         id: Option<u32>,
-        instance: Option<&'a str>,
-    ) -> Result<(Self, TransportJob<'a>), String> {
-        let mut active = desktop.transport_attempt.lock().unwrap();
-        if active.is_some() {
-            return Err("上一次连接正在收尾，请稍后重试".into());
+        instance: Option<&str>,
+    ) -> Result<(Self, TransportJob), String> {
+        authorized(webview, desktop, instance)?;
+        let workspace_document = instance
+            .map(|_| -> Result<_, String> {
+                let page = webview.url().map_err(|error| error.to_string())?;
+                let origin = serde_json::json!(page.origin().ascii_serialization());
+                Ok(format!(
+                    "location.origin === {origin} && window.__WINGMATE_BACKEND__"
+                ))
+            })
+            .transpose()?;
+        let mut active = desktop.transport_job.lock().unwrap();
+        if active.as_ref().is_some_and(|state| state.running) {
+            return Err("上一次连接正在进行，请稍后重试".into());
         }
         let mut attempt = Self::start(webview, desktop, instance)?;
+        let detached = installing && instance.is_none();
+        attempt.detached = detached;
         let token = CancellationToken::new();
-        *active = Some(TransportCancellation {
+        static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+        let job_id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+        let snapshot = TransportSnapshot {
+            id: job_id,
+            kind,
+            target,
+            profile_id,
+            installing,
+            stage: super::remote_install::Stage::Check,
+            completed: 0,
+            total: None,
+            bytes_per_second: None,
+            cancelling: false,
+            error: None,
+        };
+        *active = Some(TransportState {
+            snapshot: snapshot.clone(),
             panel: webview.label().to_owned(),
-            id,
+            client_id: id,
+            workspace_document,
+            detached,
             token: token.clone(),
+            ready: None,
+            running: true,
         });
+        drop(active);
         attempt.cancellation = Some(token.clone());
-        Ok((attempt, TransportJob { desktop, token }))
+        let app = webview.app_handle().clone();
+        broadcast_transport(&app, Some(&snapshot));
+        Ok((
+            attempt,
+            TransportJob {
+                app,
+                desktop: desktop.clone(),
+                job_id,
+                token,
+                finished: false,
+            },
+        ))
+    }
+
+    pub(super) fn refresh_for_open(&mut self) -> Result<(), String> {
+        self.verify_background()?;
+        self.revision = Self::next_revision(&self.desktop)?;
+        Ok(())
+    }
+
+    pub(super) fn verify_background(&self) -> Result<(), String> {
+        if self.cancelled() {
+            return Err("连接已取消".into());
+        }
+        self.source_valid()
     }
 
     fn cancelled(&self) -> bool {
@@ -506,23 +891,29 @@ impl<'a> Attempt<'a> {
     fn source_valid(&self) -> Result<(), String> {
         if self.from_workbench {
             let current = self.desktop.connection.lock().unwrap();
-            if current
+            return current
                 .remote
                 .as_ref()
-                .is_some_and(|remote| remote.view.label() == self.webview.label())
-            {
-                return Ok(());
-            }
-            return Err("远程工作台已关闭".into());
+                .is_some_and(|remote| remote.view.label() == self.source_label)
+                .then_some(())
+                .ok_or_else(|| "远程工作台已关闭".to_owned());
         }
-        authorized(self.webview, self.desktop, self.instance)
+        if self.detached {
+            return self
+                .app
+                .get_window(&self.desktop.window_label)
+                .map(|_| ())
+                .ok_or_else(|| "主窗口已关闭".to_owned());
+        }
+        let webview = self
+            .app
+            .get_webview(&self.source_label)
+            .ok_or_else(|| "Wingmate 连接浮层已关闭".to_owned())?;
+        authorized(&webview, &self.desktop, self.instance.as_deref())
     }
 
     pub(super) fn verify(&self) -> Result<(), String> {
-        if self.cancelled() {
-            return Err("连接已取消".into());
-        }
-        self.source_valid()?;
+        self.verify_background()?;
         let current = self.desktop.connection.lock().unwrap();
         if (current.revision, current.titlebar.navigation()) != self.revision {
             return Err("连接已取消，请重试".into());
@@ -572,16 +963,19 @@ impl std::fmt::Display for MissingExecutable {
 
 impl std::error::Error for MissingExecutable {}
 
-pub(super) async fn bootstrap<F, S>(executable: Option<&str>, exec: F) -> Result<Url>
+async fn run_gateway_script<F, S>(executable: Option<&str>, tail: &str, exec: F) -> Result<Vec<u8>>
 where
     F: Fn(String, Duration) -> S,
     S: Future<Output = Result<(u32, Vec<u8>, Vec<u8>)>>,
 {
-    const OUTPUT: &str = "__wingmate_connect_info__";
     let init = executable_script(executable);
-    let (code, stdout, stderr) = exec(format!(
-        "{init}; if ! \"$wm\" connect-info >/dev/null 2>&1; then \"$wm\" service-start >/dev/null || exit; fi; printf '\\n{OUTPUT}\\n'; exec \"$wm\" connect-info --pair"
-    ), Duration::from_secs(150)).await?;
+    let (code, stdout, stderr) = exec(
+        format!(
+            "{init}; if ! \"$wm\" connect-info >/dev/null 2>&1; then \"$wm\" service-start >/dev/null || exit; fi{tail}"
+        ),
+        Duration::from_secs(150),
+    )
+    .await?;
     if code == 44 {
         return Err(MissingExecutable.into());
     }
@@ -597,6 +991,29 @@ where
             }
         }
     );
+    Ok(stdout)
+}
+
+pub(super) async fn warm_service<F, S>(executable: Option<&str>, exec: F) -> Result<()>
+where
+    F: Fn(String, Duration) -> S,
+    S: Future<Output = Result<(u32, Vec<u8>, Vec<u8>)>>,
+{
+    run_gateway_script(executable, "", exec).await.map(drop)
+}
+
+pub(super) async fn bootstrap<F, S>(executable: Option<&str>, exec: F) -> Result<Url>
+where
+    F: Fn(String, Duration) -> S,
+    S: Future<Output = Result<(u32, Vec<u8>, Vec<u8>)>>,
+{
+    const OUTPUT: &str = "__wingmate_connect_info__";
+    let stdout = run_gateway_script(
+        executable,
+        &format!("; printf '\\n{OUTPUT}\\n'; exec \"$wm\" connect-info --pair"),
+        exec,
+    )
+    .await?;
     #[derive(serde::Deserialize)]
     struct Pairing {
         schema_version: u32,
@@ -624,7 +1041,7 @@ where
 }
 
 pub(super) async fn prepare_tunnel<F, S>(
-    attempt: &Attempt<'_>,
+    attempt: &Attempt,
     pairing: Url,
     dial: F,
 ) -> Result<(Relay, Url, Identity), String>
@@ -1133,7 +1550,7 @@ impl Drop for PendingView {
 }
 
 pub(super) async fn open_workbench(
-    attempt: Attempt<'_>,
+    attempt: Attempt,
     url: Url,
     address: String,
     transport: String,
@@ -1144,8 +1561,8 @@ pub(super) async fn open_workbench(
     let url_for_cookie = url.clone();
     let origin_guard = url.origin();
     let origin = origin_guard.ascii_serialization();
-    let desktop = attempt.desktop;
-    let app = attempt.webview.app_handle().clone();
+    let desktop = attempt.desktop.clone();
+    let app = attempt.app.clone();
     let main = app
         .get_webview(&desktop.window_label)
         .ok_or("主窗口已关闭")?;
@@ -1236,7 +1653,10 @@ pub(super) async fn open_workbench(
             .await
             .map_err(|_| "备用入口工作台未就绪")??;
         if let Some(checkpoint) = &attempt.checkpoint {
-            if routes::checkpoint(attempt.webview).await.as_ref() != Some(checkpoint)
+            let Some(source_view) = app.get_webview(&attempt.source_label) else {
+                return Err("远程工作台已关闭".into());
+            };
+            if routes::checkpoint(&source_view).await.as_ref() != Some(checkpoint)
                 || connection_panel::is_open(&app)
             {
                 return Err("请在保存当前工作后切换".into());
@@ -1276,7 +1696,7 @@ pub(super) async fn open_workbench(
         let _ = previous.view.close();
     }
     render_header(&app);
-    if attempt.instance.is_some() {
+    if attempt.instance.is_some() || attempt.detached {
         let _ = view.set_focus();
     }
     Ok(())
@@ -1373,26 +1793,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn transport_cancellation_matches_the_panel_and_connection() {
-        let job = TransportCancellation {
+    fn transport_cancel_matching_protects_detached_jobs_from_panel_close() {
+        let mut state = TransportState {
+            snapshot: TransportSnapshot {
+                id: 7,
+                kind: TransportKind::Ssh,
+                target: "dev@10.0.0.2:22".into(),
+                profile_id: None,
+                installing: false,
+                stage: crate::desktop::remote_install::Stage::Check,
+                completed: 0,
+                total: None,
+                bytes_per_second: None,
+                cancelling: false,
+                error: None,
+            },
             panel: "current-panel".into(),
-            id: Some(2),
+            client_id: Some(2),
+            workspace_document: None,
+            detached: false,
             token: CancellationToken::new(),
+            ready: None,
+            running: true,
         };
-        job.cancel("old-panel", Some(2));
-        job.cancel("current-panel", Some(1));
-        job.cancel("old-panel", None);
-        assert!(!job.token.is_cancelled());
-        job.cancel("current-panel", Some(2));
-        assert!(job.token.is_cancelled());
+        assert!(!state.matches_cancel("old-panel", Some(2), None));
+        assert!(!state.matches_cancel("current-panel", Some(1), None));
+        assert!(state.matches_cancel("current-panel", Some(2), None));
+        assert!(state.matches_cancel("current-panel", None, None));
 
-        let next = TransportCancellation {
-            id: Some(3),
-            token: CancellationToken::new(),
-            ..job
-        };
-        next.cancel("current-panel", None);
-        assert!(next.token.is_cancelled());
+        state.detached = true;
+        assert!(!state.matches_cancel("current-panel", None, None));
+        assert!(state.matches_cancel("new-panel", None, Some(7)));
     }
 
     #[tokio::test]

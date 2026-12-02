@@ -48,6 +48,12 @@
     --primary: light-dark(#0f1115, #f1f1f1);
     --primary-hover: light-dark(#43454a, #d8d8db);
     --error: light-dark(#b42318, #ffa39e);
+    --success: light-dark(#15803d, #6ee7a0);
+    --success-bg: light-dark(#edf9f1, #1b2f24);
+    --success-border: light-dark(#16a34a33, #4ade803d);
+    --progress-surface: light-dark(#f6f7fa, #222327);
+    --progress-track: light-dark(#e3e7f0, #383a42);
+    --progress-fill-end: light-dark(#5e92f5, #b4ccff);
     margin: 0;
     color: var(--ink);
   }
@@ -148,8 +154,40 @@
     border-bottom: 1px solid var(--line);
   }
   [role="tab"] {
+    position: relative;
+    gap: 6px;
     background: transparent;
     color: var(--muted);
+  }
+  [role="tab"][data-activity="running"]::after,
+  [role="tab"][data-activity="ready"]::after,
+  [role="tab"][data-activity="error"]::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--accent);
+  }
+  [role="tab"][data-activity="running"]::after {
+    animation: activity-pulse 1.6s ease-in-out infinite;
+  }
+  [role="tab"][data-activity="ready"]::after {
+    background: var(--success);
+  }
+  [role="tab"][data-activity="error"]::after {
+    background: var(--error);
+  }
+  @keyframes activity-pulse {
+    0%,
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.4;
+      transform: scale(0.82);
+    }
   }
   [role="tab"]:hover {
     background: var(--hover);
@@ -639,18 +677,276 @@
     background: var(--selected);
     font-weight: 600;
   }
-  #tunnel progress,
-  .install-progress progress {
-    width: 100%;
-    height: 8px;
-    accent-color: var(--accent);
+  .progress-card {
+    display: grid;
+    gap: 8px;
+    padding: 11px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--progress-surface);
   }
-  .install-progress .row {
+  .progress-card[data-state="ready"] {
+    border-color: var(--success-border);
+    background: var(--success-bg);
+  }
+  .progress-head {
+    display: flex;
+    align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
+    gap: 8px;
   }
-  .install-bytes {
+  .progress-title-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .progress-stage {
+    font-weight: 500;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .progress-indicator {
+    position: relative;
+    width: 16px;
+    height: 16px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+  }
+  .progress-spinner,
+  .progress-check {
+    width: 16px;
+    height: 16px;
+    display: block;
+  }
+  .progress-check {
+    display: none;
+    color: var(--success);
+  }
+  .progress-card[data-state="ready"] .progress-spinner {
+    display: none;
+  }
+  .progress-card[data-state="ready"] .progress-check {
+    display: block;
+    animation: ready-pop 240ms cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+  .progress-spinner {
+    animation: progress-spin 1.15s linear infinite;
+  }
+  .spinner-track {
+    stroke: var(--progress-track);
+    stroke-width: 2;
+  }
+  .spinner-arc {
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-dasharray: 28 44;
+    stroke-dashoffset: 0;
+    animation: progress-arc 1.5s ease-in-out infinite;
+  }
+  .progress-percent {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--selected);
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
+  }
+  .progress-percent:empty {
+    display: none;
+  }
+  .progress-target {
+    overflow-wrap: anywhere;
+  }
+  .progress-track {
+    position: relative;
+    height: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--progress-track);
+  }
+  .progress-bar {
+    position: relative;
+    height: 100%;
+    width: 0%;
+    border-radius: inherit;
+    overflow: hidden;
+    background: linear-gradient(90deg, var(--accent), var(--progress-fill-end));
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .progress-sheen {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgb(255 255 255 / 42%) 50%,
+      transparent 100%
+    );
+    transform: translateX(-100%);
+    animation: progress-shimmer 1.8s ease-in-out infinite;
+  }
+  .progress-card[data-state="indeterminate"] .progress-bar {
+    width: 44%;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--accent) 45%, transparent) 18%,
+      var(--accent) 52%,
+      var(--progress-fill-end) 80%,
+      transparent 100%
+    );
+    transition: none;
+    animation: progress-glide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  .progress-card[data-state="indeterminate"] .progress-sheen,
+  .progress-card[data-state="ready"] .progress-track {
+    display: none;
+  }
+  .progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .progress-meta:not(:has(:not(:empty))) {
+    display: none;
+  }
+  .progress-bytes {
+    font-variant-numeric: tabular-nums;
+  }
+  .progress-steps {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 0 0;
+    padding: 8px 0 0;
+    border-top: 1px solid var(--line);
+    list-style: none;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .progress-steps[hidden] {
+    display: none;
+  }
+  .progress-steps li {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+  }
+  .progress-steps li + li::before {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--line);
+    margin-right: 2px;
+  }
+  .step-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex: none;
+    background: var(--progress-track);
+    transition:
+      background-color 180ms ease,
+      box-shadow 180ms ease;
+  }
+  .progress-steps li[data-status="done"] {
+    color: var(--ink);
+  }
+  .progress-steps li[data-status="done"] .step-dot {
+    background: var(--accent);
+  }
+  .progress-steps li[data-status="active"] {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .progress-steps li[data-status="active"] .step-dot {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+    animation: activity-pulse 1.6s ease-in-out infinite;
+  }
+  .ready-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+  }
+  .ready-actions .primary {
+    min-height: 30px;
+  }
+  @keyframes progress-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes progress-arc {
+    0% {
+      stroke-dasharray: 8 44;
+      stroke-dashoffset: 0;
+    }
+    50% {
+      stroke-dasharray: 30 44;
+      stroke-dashoffset: -10;
+    }
+    100% {
+      stroke-dasharray: 8 44;
+      stroke-dashoffset: -44;
+    }
+  }
+  @keyframes progress-glide {
+    0% {
+      transform: translateX(-110%);
+    }
+    100% {
+      transform: translateX(250%);
+    }
+  }
+  @keyframes progress-shimmer {
+    0% {
+      transform: translateX(-120%);
+    }
+    100% {
+      transform: translateX(180%);
+    }
+  }
+  @keyframes ready-pop {
+    from {
+      opacity: 0;
+      transform: scale(0.72);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    [role="tab"][data-activity="running"]::after,
+    .progress-spinner,
+    .spinner-arc,
+    .progress-sheen,
+    .progress-check,
+    .progress-steps li[data-status="active"] .step-dot {
+      animation: none;
+    }
+    .progress-card[data-state="indeterminate"] .progress-bar {
+      width: 38%;
+      transform: translateX(80%);
+      animation: none;
+    }
+    .progress-bar {
+      transition: none;
+    }
   }
   #methods {
     gap: 3px;
@@ -724,6 +1020,12 @@
     border: 1px solid var(--line);
     border-radius: 8px;
     overflow-wrap: anywhere;
+  }
+  .transport-feedback[data-tone="progress"],
+  .transport-feedback[data-tone="ready"] {
+    padding: 0;
+    background: transparent;
+    border: 0;
   }
   .transport-feedback[data-tone="error"] {
     color: var(--error);
@@ -956,12 +1258,65 @@
         </template>
       </section>
       <template id="install-progress-template">
-        <div class="install-progress">
-          <div class="row">
-            <span class="install-stage" role="status">正在准备安装…</span>
-            <span class="install-bytes muted" aria-hidden="true"></span>
+        <div class="progress-card" data-state="indeterminate">
+          <div class="progress-head">
+            <span class="progress-title-group">
+              <span class="progress-indicator" aria-hidden="true">
+                <svg class="progress-spinner" viewBox="0 0 18 18" fill="none">
+                  <circle class="spinner-track" cx="9" cy="9" r="7" />
+                  <circle class="spinner-arc" cx="9" cy="9" r="7" />
+                </svg>
+                <svg class="progress-check" viewBox="0 0 18 18" fill="none">
+                  <circle
+                    cx="9"
+                    cy="9"
+                    r="7.5"
+                    fill="currentColor"
+                    fill-opacity="0.14"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                  />
+                  <path
+                    d="m5.8 9.2 2.1 2.2 4.3-4.6"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+              </span>
+              <span class="progress-stage install-stage" role="status"
+                >正在准备安装…</span
+              >
+            </span>
+            <span class="progress-percent" aria-hidden="true"></span>
           </div>
-          <progress aria-label="Wingmate 安装进度"></progress>
+          <p class="progress-target muted" hidden></p>
+          <div
+            class="progress-track"
+            role="progressbar"
+            aria-label="Wingmate 安装进度"
+            aria-valuemin="0"
+            aria-valuemax="100"
+          >
+            <div class="progress-bar"><div class="progress-sheen"></div></div>
+          </div>
+          <div class="progress-meta">
+            <span class="progress-bytes install-bytes muted"></span>
+            <span class="progress-hint muted"></span>
+          </div>
+          <ol class="progress-steps" aria-hidden="true" hidden>
+            <li data-step="download"><span class="step-dot"></span>下载</li>
+            <li data-step="transfer"><span class="step-dot"></span>传输</li>
+            <li data-step="verify"><span class="step-dot"></span>安装</li>
+            <li data-step="connect"><span class="step-dot"></span>连接</li>
+          </ol>
+          <div class="ready-actions" hidden>
+            <button type="button" class="ready-dismiss">稍后</button>
+            <button type="button" class="primary ready-enter"
+              >进入工作台</button
+            >
+          </div>
         </div>
       </template>
       <section
@@ -1218,7 +1573,7 @@
         >
       </div>
       <p id="tunnel-status" class="muted" role="status">正在读取隧道状态…</p>
-      <progress id="tunnel-progress" aria-label="下载进度" hidden></progress>
+      <div id="tunnel-progress-slot" hidden></div>
       <p id="tunnel-address" class="pairing-address" hidden></p>
       <p id="tunnel-hint" class="muted" hidden></p>
       <div id="tunnel-actions" class="row">

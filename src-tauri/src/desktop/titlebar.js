@@ -111,11 +111,41 @@
         outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, currentColor));
         outline-offset: -2px;
       }
+      .transport-pill {
+        display: inline-flex; align-items: center; gap: 6px; width: auto; max-width: 184px;
+        height: 24px; align-self: center; margin-left: 8px; padding: 0 9px; border-radius: 999px;
+        border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+        background: color-mix(in srgb, currentColor 6%, transparent);
+        color: var(--dsw-alias-label-primary, inherit);
+        font: 500 12px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer;
+      }
+      .transport-pill[hidden] { display: none; }
+      .transport-pill:hover:not(:disabled) { background: color-mix(in srgb, currentColor 11%, transparent); }
+      .transport-pill:disabled { opacity: 0.65; cursor: default; }
+      .transport-pill[data-tone="ready"] {
+        border-color: color-mix(in srgb, #16a34a 32%, transparent);
+        background: color-mix(in srgb, #16a34a 14%, transparent);
+        color: light-dark(#15803d, #6ee7a0);
+      }
+      .transport-pill[data-tone="error"] {
+        border-color: color-mix(in srgb, #dc2626 30%, transparent);
+        background: color-mix(in srgb, #dc2626 12%, transparent);
+        color: light-dark(#b42318, #ffa39e);
+      }
+      .transport-pill-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .transport-pill-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: currentColor; }
+      .transport-pill-spinner {
+        width: 12px; height: 12px; flex: none;
+        color: var(--dsw-alias-brand-primary, light-dark(#4176e6, #8eacff));
+        animation: transport-spin 0.9s linear infinite;
+      }
+      @keyframes transport-spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
         :host([data-home-theme="system"]) { --caption-fill: #1b1b1c; color: #f9fafb; }
       }
       @media (prefers-reduced-motion: reduce) {
         button { transition: none; }
+        .transport-pill-spinner { animation: none; }
       }
   `);
   shadow.adoptedStyleSheets = [stylesheet];
@@ -152,15 +182,97 @@
   connection.setAttribute('aria-haspopup', 'dialog');
   connection.ariaLabel = connection.title = '远程连接';
   connection.innerHTML = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="13" rx="2"/><path d="M12 17.5v3m-4 0h8"/></svg>`;
-  connection.addEventListener('click', () => {
+  function openConnections() {
     const { right, bottom } = connection.getBoundingClientRect();
     window.__TAURI_INTERNALS__
       .invoke('open_connections', {
         anchor: { right: window.innerWidth - right, top: bottom },
       })
       .catch(report);
+  }
+  connection.addEventListener('click', openConnections);
+  const transportPill = document.createElement('button');
+  transportPill.type = 'button';
+  transportPill.className = 'transport-pill';
+  transportPill.hidden = true;
+  const pillSpinner =
+    '<svg class="transport-pill-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.24" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+  let transportState = null;
+  let enteringReady = false;
+  function setTransport(next) {
+    transportState = next || null;
+    if (!transportState) {
+      enteringReady = false;
+      transportPill.hidden = true;
+      transportPill.disabled = false;
+      delete transportPill.dataset.tone;
+      return;
+    }
+    const { stage, percent, target, error, cancelling } = transportState;
+    const host = (target || '远端主机').replace(/^.*@/, '').replace(/:22$/, '');
+    const pct = percent == null ? '…' : ` ${percent}%`;
+    const [tone, text, tooltip, dot] = error
+      ? ['error', '安装失败', `${target}：${error}（点击查看详情）`, true]
+      : stage === 'ready'
+        ? [
+            'ready',
+            `进入 ${host}`,
+            `Wingmate 已在 ${target} 安装完成，点击进入远端工作台`,
+            true,
+          ]
+        : cancelling
+          ? ['progress', '正在取消…', `正在取消 ${target} 的安装`, false]
+          : stage === 'download'
+            ? [
+                'progress',
+                `下载中${pct}`,
+                `正在下载发行包（${target}），点击查看进度`,
+                false,
+              ]
+            : stage === 'transfer'
+              ? [
+                  'progress',
+                  `传输中${pct}`,
+                  `正在传输到 ${target}，点击查看进度`,
+                  false,
+                ]
+              : stage === 'verify'
+                ? [
+                    'progress',
+                    '安装中…',
+                    `正在 ${target} 上校验并安装 Wingmate`,
+                    false,
+                  ]
+                : [
+                    'progress',
+                    '连接中…',
+                    `正在连接 ${target}，点击查看进度`,
+                    false,
+                  ];
+    transportPill.dataset.tone = tone;
+    transportPill.title = transportPill.ariaLabel = tooltip;
+    transportPill.disabled = enteringReady && stage === 'ready';
+    transportPill.innerHTML = `${dot ? '<span class="transport-pill-dot" aria-hidden="true"></span>' : pillSpinner}<span class="transport-pill-label"></span>`;
+    transportPill.querySelector('.transport-pill-label').textContent = text;
+    transportPill.hidden = false;
+  }
+  transportPill.addEventListener('click', async () => {
+    if (!transportState) return;
+    if (transportState.stage !== 'ready' || transportState.error)
+      return openConnections();
+    if (enteringReady) return;
+    enteringReady = transportPill.disabled = true;
+    try {
+      await window.__TAURI_INTERNALS__.invoke('enter_ready_transport', {
+        jobId: transportState.id,
+      });
+    } catch (error) {
+      enteringReady = transportPill.disabled = false;
+      report(error);
+      openConnections();
+    }
   });
-  shadow.querySelector('.buttons').prepend(connection);
+  shadow.querySelector('.buttons').prepend(transportPill, connection);
   const status = shadow.querySelector('.status');
   let maximized = false;
 
@@ -296,6 +408,7 @@
       mount,
       setMaximized,
       setDisconnected,
+      setTransport,
       drag,
       rebind(nextNavigation) {
         if (nextNavigation <= navigation) return;

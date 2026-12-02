@@ -1,5 +1,5 @@
 //! 枚举 WSL 发行版并在所选实例中接入 Wingmate 的回环网关。
-use super::{remote, remote_install, remote_relay::BoxStream, Desktop};
+use super::{connection_panel, remote, remote_install, remote_relay::BoxStream, Desktop};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -10,7 +10,7 @@ use std::{
     task::{Context as TaskContext, Poll},
     time::Duration,
 };
-use tauri::{State, Url, Webview};
+use tauri::{Manager, State, Url, Webview};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Join, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
@@ -243,7 +243,7 @@ async fn upload(
     distro: &str,
     download: remote_install::Download,
     offer: &remote_install::Offer,
-    progress: &remote_install::Progress<'_>,
+    progress: &remote_install::Progress,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
     let script = format!(
@@ -308,80 +308,26 @@ pub(super) enum Reply {
         user: String,
         path: &'static str,
     },
+    Ready,
     Connected,
 }
 
-#[tauri::command]
-pub(super) async fn connect_wsl(
-    webview: Webview,
-    desktop: State<'_, Arc<Desktop>>,
+pub(super) struct ReadyWsl {
     distro: String,
-    mut executable: Option<String>,
-    approved: Option<remote_install::Offer>,
-    progress_id: Option<u32>,
-    instance: Option<String>,
-) -> Result<Reply, String> {
-    let (attempt, job) =
-        remote::Attempt::transport(&webview, &desktop, progress_id, instance.as_deref())?;
-    let progress = remote_install::Progress::new(&webview, progress_id, instance.is_some())?;
-    progress.stage(remote_install::Stage::Check);
-    async {
-        ensure!(cfg!(windows), "WSL 连接需要 Windows");
-        ensure!(
-            !distro.is_empty()
-                && distro.len() <= 256
-                && !distro.starts_with('-')
-                && !distro.chars().any(char::is_control),
-            "请选择有效的 WSL 发行版"
-        );
-        remote::validate_executable(executable.as_deref())?;
-        if let Some(offer) = &approved {
-            let download = remote::cancellable(&job.token, async {
-                let (platform, _) = platform(&distro).await?;
-                remote_install::download(&desktop.home, &platform, offer, &progress).await
-            })
-            .await
-            .map_err(anyhow::Error::msg)??;
-            attempt.verify().map_err(anyhow::Error::msg)?;
-            upload(&distro, download, offer, &progress, &job.token).await?;
-            executable = None;
-        }
-        Ok::<(), anyhow::Error>(())
-    }
-    .await
-    .map_err(|error| format!("{error:#}"))?;
-    attempt.verify()?;
-    progress.stage(remote_install::Stage::Prepare);
-    let gateway = match remote::cancellable(
-        &job.token,
-        remote::bootstrap(executable.as_deref(), |script, timeout| {
-            exec(&distro, script, timeout)
-        }),
-    )
-    .await?
-    {
-        Ok(gateway) => gateway,
-        Err(error) if approved.is_none() && error.is::<remote::MissingExecutable>() => {
-            let (offer, user) = remote::cancellable(&job.token, async {
-                let (platform, user) = platform(&distro).await?;
-                let offer = remote_install::latest(&platform).await?;
-                Ok::<_, anyhow::Error>((offer, user))
-            })
-            .await?
-            .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
-            attempt.verify()?;
-            return Ok(Reply::Install {
-                offer,
-                user,
-                path: remote_install::DESTINATION,
-            });
-        }
-        Err(error) => return Err(format!("{error:#}")),
-    };
+}
+
+async fn open_wsl_workbench(
+    attempt: remote::Attempt,
+    token: &tokio_util::sync::CancellationToken,
+    progress: &remote_install::Progress,
+    distro: String,
+    executable: Option<String>,
+    gateway: Url,
+) -> Result<(), String> {
     progress.stage(remote_install::Stage::Connect);
     let process = Arc::new(
         remote::cancellable(
-            &job.token,
+            token,
             gateway_process(&distro, executable.as_deref(), &gateway),
         )
         .await?
@@ -392,6 +338,7 @@ pub(super) async fn connect_wsl(
         executable,
     };
     let address = distro.clone();
+    let desktop = attempt.desktop.clone();
     let (relay, url, identity) = remote::prepare_tunnel(&attempt, gateway, move || {
         let distro = distro.clone();
         let process = process.clone();
@@ -420,5 +367,161 @@ pub(super) async fn connect_wsl(
         true,
     )
     .await?;
-    Ok(Reply::Connected)
+    Ok(())
+}
+
+pub(super) async fn finish_ready(
+    attempt: remote::Attempt,
+    token: &tokio_util::sync::CancellationToken,
+    progress: &remote_install::Progress,
+    ready: ReadyWsl,
+) -> Result<(), String> {
+    progress.stage(remote_install::Stage::Prepare);
+    let gateway = remote::cancellable(
+        token,
+        remote::bootstrap(None, |script, timeout| exec(&ready.distro, script, timeout)),
+    )
+    .await?
+    .map_err(|error| format!("无法进入已安装的 WSL 发行版：{error:#}"))?;
+    open_wsl_workbench(attempt, token, progress, ready.distro, None, gateway)
+        .await
+        .map_err(|error| {
+            if error == "连接已取消" {
+                error
+            } else {
+                format!("无法进入已安装的 WSL 发行版：{error}")
+            }
+        })
+}
+
+#[tauri::command]
+pub(super) async fn connect_wsl(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    distro: String,
+    mut executable: Option<String>,
+    approved: Option<remote_install::Offer>,
+    progress_id: Option<u32>,
+    instance: Option<String>,
+) -> Result<Reply, String> {
+    remote::authorized(&webview, &desktop, instance.as_deref())?;
+    let installing = approved.is_some();
+    let (mut attempt, job) = remote::Attempt::transport(
+        &webview,
+        &desktop,
+        remote::TransportKind::Wsl,
+        distro.clone(),
+        None,
+        installing,
+        progress_id,
+        instance.as_deref(),
+    )?;
+    let app = webview.app_handle().clone();
+    let desktop = desktop.inner().clone();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tauri::async_runtime::spawn(async move {
+        enum Outcome {
+            Reply(Reply),
+            Ready(ReadyWsl),
+        }
+        let progress = remote_install::Progress::new(app.clone(), desktop.clone(), job.job_id);
+        let outcome: Result<Outcome, String> = async {
+            progress.stage(remote_install::Stage::Check);
+            async {
+                ensure!(cfg!(windows), "WSL 连接需要 Windows");
+                ensure!(
+                    !distro.is_empty()
+                        && distro.len() <= 256
+                        && !distro.starts_with('-')
+                        && !distro.chars().any(char::is_control),
+                    "请选择有效的 WSL 发行版"
+                );
+                remote::validate_executable(executable.as_deref())?;
+                if let Some(offer) = &approved {
+                    let download = remote::cancellable(&job.token, async {
+                        let (platform, _) = platform(&distro).await?;
+                        remote_install::download(&desktop.home, &platform, offer, &progress).await
+                    })
+                    .await
+                    .map_err(anyhow::Error::msg)??;
+                    attempt.verify_background().map_err(anyhow::Error::msg)?;
+                    upload(&distro, download, offer, &progress, &job.token).await?;
+                    executable = None;
+                }
+                Ok::<(), anyhow::Error>(())
+            }
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+            if installing {
+                attempt.verify_background()?;
+                if instance.is_none() && !connection_panel::is_open(&app) {
+                    progress.stage(remote_install::Stage::Prepare);
+                    remote::cancellable(
+                        &job.token,
+                        remote::warm_service(None, |script, timeout| {
+                            exec(&distro, script, timeout)
+                        }),
+                    )
+                    .await?
+                    .map_err(|error| format!("{error:#}"))?;
+                    attempt.verify_background()?;
+                    if !connection_panel::is_open(&app) {
+                        return Ok(Outcome::Ready(ReadyWsl { distro }));
+                    }
+                }
+                attempt.refresh_for_open()?;
+            } else {
+                attempt.verify()?;
+            }
+            progress.stage(remote_install::Stage::Prepare);
+            let gateway = match remote::cancellable(
+                &job.token,
+                remote::bootstrap(executable.as_deref(), |script, timeout| {
+                    exec(&distro, script, timeout)
+                }),
+            )
+            .await?
+            {
+                Ok(gateway) => gateway,
+                Err(error) if !installing && error.is::<remote::MissingExecutable>() => {
+                    let (offer, user) = remote::cancellable(&job.token, async {
+                        let (platform, user) = platform(&distro).await?;
+                        let offer = remote_install::latest(&platform).await?;
+                        Ok::<_, anyhow::Error>((offer, user))
+                    })
+                    .await?
+                    .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
+                    attempt.verify()?;
+                    return Ok(Outcome::Reply(Reply::Install {
+                        offer,
+                        user,
+                        path: remote_install::DESTINATION,
+                    }));
+                }
+                Err(error) => return Err(format!("{error:#}")),
+            };
+            open_wsl_workbench(attempt, &job.token, &progress, distro, executable, gateway).await?;
+            if installing && instance.is_none() {
+                connection_panel::dismiss(&app);
+            }
+            Ok(Outcome::Reply(Reply::Connected))
+        }
+        .await;
+        let reply = match outcome {
+            Ok(Outcome::Ready(ready)) => {
+                job.finish_ready(remote::ReadyConnection::Wsl(ready));
+                Ok(Reply::Ready)
+            }
+            Ok(Outcome::Reply(reply)) => {
+                job.finish_clear();
+                Ok(reply)
+            }
+            Err(error) => {
+                job.finish_failed(error.clone(), error == "连接已取消");
+                Err(error)
+            }
+        };
+        let _ = reply_tx.send(reply);
+    });
+    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
 }

@@ -7,9 +7,10 @@ use std::{
     fs::{self, OpenOptions},
     io::SeekFrom,
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
-use tauri::Webview;
+use tauri::AppHandle;
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt},
@@ -19,7 +20,7 @@ use wingmate_launcher::release_assets::{self, Asset, Release};
 pub(super) const NAME: &str = "wingmate-linux-x64";
 pub(super) const DESTINATION: &str = "~/.wingmate/downloads/wingmate-linux-x64";
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Stage {
     Check,
@@ -29,57 +30,70 @@ pub(super) enum Stage {
     Transfer,
     Verify,
     Connect,
+    Ready,
 }
 
-pub(super) struct Progress<'a> {
-    webview: &'a Webview,
-    document: String,
-    id: Option<u32>,
+pub(super) struct Progress {
+    app: AppHandle,
+    desktop: Arc<super::Desktop>,
+    job_id: u64,
 }
 
-impl<'a> Progress<'a> {
-    pub(super) fn new(
-        webview: &'a Webview,
-        id: Option<u32>,
-        workspace: bool,
-    ) -> Result<Self, String> {
-        let page = webview.url().map_err(|error| error.to_string())?;
-        let document = if workspace {
-            let origin = serde_json::json!(page.origin().ascii_serialization());
-            format!("location.origin === {origin} && window.__WINGMATE_BACKEND__")
-        } else {
-            let page = serde_json::json!(page.as_str());
-            format!("location.href === {page}")
-        };
-        Ok(Self {
-            webview,
-            document,
-            id,
-        })
+impl Progress {
+    pub(super) fn new(app: AppHandle, desktop: Arc<super::Desktop>, job_id: u64) -> Self {
+        Self {
+            app,
+            desktop,
+            job_id,
+        }
     }
 
     pub(super) fn stage(&self, stage: Stage) {
-        self.publish(stage, 0, None);
+        self.publish(stage, 0, None, None);
     }
 
-    fn publish(&self, stage: Stage, completed: u64, total: Option<u64>) {
-        if let Some(id) = self.id {
-            let document = &self.document;
-            let args = serde_json::json!([id, stage, completed, total]);
-            let _ = self.webview.eval(format!(
-                "if (window === window.top && {document}) window.dispatchEvent(new CustomEvent('wingmate:transport-progress', {{ detail: {args} }}))"
-            ));
-        }
+    fn publish(
+        &self,
+        stage: Stage,
+        completed: u64,
+        total: Option<u64>,
+        bytes_per_second: Option<u64>,
+    ) {
+        super::remote::update_transport_progress(
+            &self.app,
+            &self.desktop,
+            self.job_id,
+            stage,
+            completed,
+            total,
+            bytes_per_second,
+        );
     }
 
     fn meter(&self, stage: Stage, total: u64) -> impl FnMut(u64) + '_ {
         let mut last = Instant::now();
-        self.publish(stage, 0, Some(total));
+        let mut last_bytes = 0u64;
+        let mut smoothed_speed: Option<f64> = None;
+        self.publish(stage, 0, Some(total), None);
         move |completed| {
             let now = Instant::now();
-            if completed == total || now.duration_since(last) >= Duration::from_millis(200) {
-                self.publish(stage, completed, Some(total));
+            let elapsed = now.duration_since(last);
+            if completed == total || elapsed >= Duration::from_millis(200) {
+                let secs = elapsed.as_secs_f64();
+                let speed = if secs >= 0.05 && completed >= last_bytes {
+                    let instant = (completed - last_bytes) as f64 / secs;
+                    let next = match smoothed_speed {
+                        Some(prev) => prev * 0.65 + instant * 0.35,
+                        None => instant,
+                    };
+                    smoothed_speed = Some(next);
+                    Some(next.round() as u64)
+                } else {
+                    smoothed_speed.map(|value| value.round() as u64)
+                };
+                self.publish(stage, completed, Some(total), speed);
                 last = now;
+                last_bytes = completed;
             }
         }
     }
@@ -157,7 +171,7 @@ pub(super) async fn download(
     home: &Path,
     platform: &str,
     approved: &Offer,
-    progress: &Progress<'_>,
+    progress: &Progress,
 ) -> Result<Download> {
     let cache = home.join("downloads");
     tokio::fs::create_dir_all(&cache).await?;
@@ -202,7 +216,7 @@ pub(super) async fn transfer(
     mut download: Download,
     output: &mut (impl AsyncWrite + Unpin),
     total: u64,
-    progress: &Progress<'_>,
+    progress: &Progress,
 ) -> Result<()> {
     let mut buffer = vec![0; 128 * 1024];
     let mut sent = 0;

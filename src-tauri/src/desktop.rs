@@ -437,7 +437,7 @@ struct Desktop {
     page: StartupPage,
     connection: Mutex<ConnectionState>,
     lan_scan: Mutex<Option<remote::LanScan>>,
-    transport_attempt: Mutex<Option<remote::TransportCancellation>>,
+    transport_job: Mutex<Option<remote::TransportState>>,
 }
 
 fn desktop_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -611,7 +611,7 @@ pub fn run(home: PathBuf) -> Result<()> {
         page: StartupPage::new(dev_url),
         connection: Mutex::new(connection),
         lan_scan: Mutex::default(),
-        transport_attempt: Mutex::default(),
+        transport_job: Mutex::default(),
     });
     let exit_state = desktop.clone();
     tauri::Builder::default()
@@ -635,6 +635,8 @@ pub fn run(home: PathBuf) -> Result<()> {
             remote::cancel_lan_scan,
             remote::connection_history,
             remote::forget_host,
+            remote::transport_status,
+            remote::enter_ready_transport,
             remote::cancel_transport_connection,
             remote_profiles::transport_profiles,
             remote_profiles::save_ssh_profile,
@@ -696,6 +698,8 @@ pub fn run(home: PathBuf) -> Result<()> {
                         }
                         if let Some(source) = source {
                             titlebar::expose(&window, &source, theme, navigation);
+                            let snapshot = remote::current_transport_snapshot(&page_load);
+                            titlebar::sync_transport(window.app_handle(), snapshot.as_ref());
                         }
                         if event.event() == PageLoadEvent::Finished {
                             remote::render_header(window.app_handle());
@@ -734,6 +738,8 @@ pub fn run(home: PathBuf) -> Result<()> {
                     if let Some(remote) = &desktop.connection.lock().unwrap().remote { remote.monitor.focus(*focused); };
                 }
                 tauri::WindowEvent::Destroyed => {
+                    let desktop = popup_app.state::<Arc<Desktop>>();
+                    remote::on_window_destroyed(&desktop);
                     popup::close_all(&popup_app);
                     connection_panel::dismiss(&popup_app);
                 }

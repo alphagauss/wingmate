@@ -1,5 +1,9 @@
 import { mountPicker } from './picker.js';
-import { setupTransports } from './transports.js';
+import {
+  createProgressCard,
+  renderProgressCard,
+  setupTransports,
+} from './transports.js';
 
 const { invoke } = window.__TAURI_INTERNALS__;
 const { theme, address, hostId, anchor, supportsWsl } =
@@ -41,7 +45,7 @@ function report(error) {
 let closing = false;
 let transports;
 async function close(restoreFocus = true) {
-  if (closing || transports?.committing()) return;
+  if (closing) return;
   closing = true;
   const animation =
     !restoreFocus || matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -64,7 +68,7 @@ async function close(restoreFocus = true) {
 }
 document.getElementById('close').addEventListener('click', () => close());
 window.addEventListener('blur', () => {
-  if (!connectionBusy) close(false);
+  if (!connectionBusy || transports?.backgroundable()) close(false);
 });
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented) {
@@ -384,6 +388,9 @@ link.addEventListener('input', () => {
   if (!connectionBusy) clearLogin();
 });
 
+const connectTab = document.getElementById('connect-tab');
+const tunnelTab = document.getElementById('tunnel-tab');
+
 transports = setupTransports({
   invoke,
   supportsWsl,
@@ -394,6 +401,19 @@ transports = setupTransports({
     connectionBusy = busy;
   },
   isBusy: () => connectionBusy,
+  onActivity(snapshot) {
+    if (!snapshot) {
+      delete connectTab.dataset.activity;
+    } else if (snapshot.error) {
+      connectTab.dataset.activity = 'error';
+    } else if (snapshot.stage === 'ready') {
+      connectTab.dataset.activity = 'ready';
+    } else if (snapshot.installing) {
+      connectTab.dataset.activity = 'running';
+    } else {
+      delete connectTab.dataset.activity;
+    }
+  },
 });
 
 window.wingmateLanHost = (id, host) => {
@@ -747,7 +767,9 @@ function wireTabs(tabs, select, locked) {
   }
 }
 
-wireTabs(tabs, selectTab, () => Boolean(transports?.running()));
+wireTabs(tabs, selectTab, () =>
+  Boolean(transports?.running() && !transports?.backgroundable()),
+);
 shareEnable.addEventListener('click', () =>
   act(shareEnable, () => updateShare('enable')),
 );
@@ -807,7 +829,9 @@ shareCopy.addEventListener('click', async () => {
 const tunnelPanel = document.getElementById('tunnel');
 const tunnelModes = [...tunnelPanel.querySelectorAll('[data-mode]')];
 const tunnelStatus = document.getElementById('tunnel-status');
-const tunnelProgress = document.getElementById('tunnel-progress');
+const tunnelProgressSlot = document.getElementById('tunnel-progress-slot');
+const tunnelProgressCard = createProgressCard('公网隧道准备进度');
+tunnelProgressSlot.append(tunnelProgressCard);
 const tunnelAddress = document.getElementById('tunnel-address');
 const tunnelHint = document.getElementById('tunnel-hint');
 const tunnelStart = document.getElementById('tunnel-start');
@@ -863,39 +887,41 @@ function renderTunnel() {
   const switching = running && tunnel.mode !== mode;
   const needsSettings = mode === 'named' && !tunnel?.hostname;
   const downloading = progress?.stage === 'download';
-  const percent =
-    downloading && progress.total
-      ? Math.min(
-          100,
-          Math.floor(((progress.received ?? 0) * 100) / progress.total),
-        )
-      : null;
   const stages = {
     check: '正在检查 cloudflared…',
-    download:
-      percent === null
-        ? '已下载 ' + ((progress?.received ?? 0) / 1048576).toFixed(1) + ' MiB'
-        : '正在下载 cloudflared · ' + percent + '%',
+    download: '正在下载 cloudflared',
     extract: '正在解压 cloudflared…',
     verify: '正在校验 cloudflared…',
     connect: '正在连接 Cloudflare…',
   };
-  const text =
-    tunnelReadError ??
-    tunnel?.error ??
-    (progress
-      ? stages[progress.stage]
-      : running
+  if (progress) tunnelTab.dataset.activity = 'running';
+  else delete tunnelTab.dataset.activity;
+  const showProgressCard = Boolean(
+    progress && !tunnelReadError && !tunnel?.error,
+  );
+  tunnelStatus.hidden = showProgressCard;
+  tunnelProgressSlot.hidden = !showProgressCard;
+  if (showProgressCard) {
+    renderProgressCard(tunnelProgressCard, {
+      stageLabel: stages[progress.stage] ?? '正在准备公网隧道…',
+      completed: progress.received ?? 0,
+      total: downloading && progress.total ? progress.total : null,
+      bytesText:
+        downloading && !progress.total && progress.received
+          ? `已下载 ${(progress.received / 1048576).toFixed(1)} MiB`
+          : undefined,
+      hint: '收起浮窗后会在后台继续',
+    });
+  } else {
+    const text =
+      tunnelReadError ??
+      tunnel?.error ??
+      (running
         ? '隧道已开启'
         : tunnel
           ? '隧道已关闭'
           : '请更新 Wingmate 管理服务');
-  if (tunnelStatus.textContent !== text) tunnelStatus.textContent = text;
-  tunnelProgress.hidden = !downloading;
-  if (percent === null) tunnelProgress.removeAttribute('value');
-  else {
-    tunnelProgress.max = 100;
-    tunnelProgress.value = percent;
+    if (tunnelStatus.textContent !== text) tunnelStatus.textContent = text;
   }
   tunnelAddress.textContent = tunnel?.url ?? '';
   tunnelAddress.title = tunnelAddress.textContent;
@@ -1034,3 +1060,18 @@ tunnelCopy.addEventListener('click', () =>
     }
   }),
 );
+
+Promise.all([
+  invoke('transport_status').catch(() => null),
+  invoke('local_share', { command: { action: 'status' } }).catch(() => null),
+]).then(async ([transportSnapshot, shareStatus]) => {
+  if (shareStatus?.tunnel) {
+    tunnel = shareStatus.tunnel;
+    tunnelInviteExpires = shareStatus.tunnel_invite_expires_at;
+    if (tunnel.progress) tunnelTab.dataset.activity = 'running';
+  }
+  const restoredTransport = await transports.hydrate(transportSnapshot);
+  if (!restoredTransport && shareStatus?.tunnel?.progress) {
+    tunnelTab.click();
+  }
+});

@@ -10,7 +10,31 @@ const stageLabels = {
   transfer: '正在传输发行包',
   verify: '正在校验并安装',
   connect: '正在打开工作台',
+  ready: '远端 Wingmate 已就绪',
 };
+
+const stepOrder = ['download', 'transfer', 'verify', 'connect'];
+
+export function createProgressCard(ariaLabel) {
+  const card = byId(
+    'install-progress-template',
+  ).content.firstElementChild.cloneNode(true);
+  if (ariaLabel) {
+    card.querySelector('.progress-track').setAttribute('aria-label', ariaLabel);
+  }
+  return card;
+}
+
+function formatBytes(completed, total, speed) {
+  const mib = (size) => (size / 1048576).toFixed(1);
+  const rate =
+    speed > 0
+      ? speed >= 1048576
+        ? ` · ${(speed / 1048576).toFixed(1)} MiB/s`
+        : ` · ${Math.max(1, Math.round(speed / 1024))} KiB/s`
+      : '';
+  return `${mib(completed)} / ${mib(total)} MiB${rate}`;
+}
 
 function endpoint({ username, host, port }) {
   const address =
@@ -45,6 +69,87 @@ function showInstall(view, { offer, path }, targetName) {
   feedback(view, 'confirm', '安装 Wingmate 后连接', details);
 }
 
+export function renderProgressCard(card, state) {
+  const stageEl = card.querySelector('.install-stage');
+  const percentEl = card.querySelector('.progress-percent');
+  const targetEl = card.querySelector('.progress-target');
+  const trackEl = card.querySelector('.progress-track');
+  const barEl = card.querySelector('.progress-bar');
+  const bytesEl = card.querySelector('.install-bytes');
+  const hintEl = card.querySelector('.progress-hint');
+  const stepsEl = card.querySelector('.progress-steps');
+  const readyActions = card.querySelector('.ready-actions');
+
+  if (state.stage === 'ready') {
+    card.dataset.state = 'ready';
+    stageEl.textContent = stageLabels.ready;
+    percentEl.textContent = bytesEl.textContent = hintEl.textContent = '';
+    targetEl.textContent = `${state.target ? `${state.target} · ` : ''}安装已完成，可随时进入工作台`;
+    targetEl.hidden = false;
+    stepsEl.hidden = true;
+    readyActions.hidden = false;
+    return;
+  }
+
+  readyActions.hidden = true;
+  const text =
+    state.stageLabel ??
+    (state.cancelling && state.stage !== 'verify'
+      ? '正在取消连接'
+      : (stageLabels[state.stage] ?? '正在连接'));
+  if (stageEl.textContent !== text) stageEl.textContent = text;
+  targetEl.textContent = state.installing && state.target ? state.target : '';
+  targetEl.hidden = !targetEl.textContent;
+
+  const measured = state.total != null && state.total > 0;
+  card.dataset.state = measured ? 'determinate' : 'indeterminate';
+  if (measured) {
+    const percent = Math.min(
+      100,
+      Math.floor((state.completed * 100) / state.total),
+    );
+    percentEl.textContent = `${percent}%`;
+    barEl.style.width = `${percent}%`;
+    trackEl.setAttribute('aria-valuenow', String(percent));
+    trackEl.setAttribute('aria-valuetext', `${percent}%`);
+    bytesEl.textContent = formatBytes(
+      state.completed,
+      state.total,
+      state.bytesPerSecond,
+    );
+  } else {
+    percentEl.textContent = barEl.style.width = '';
+    trackEl.removeAttribute('aria-valuenow');
+    trackEl.removeAttribute('aria-valuetext');
+    bytesEl.textContent = state.bytesText ?? '';
+  }
+
+  hintEl.textContent =
+    state.hint ??
+    (state.installing && !state.cancelling ? '收起浮窗后会在后台继续' : '');
+  stepsEl.hidden = !state.installing;
+  if (state.installing) {
+    const current = {
+      download: 0,
+      transfer: 1,
+      verify: 2,
+      prepare: 3,
+      connect: 3,
+    }[state.stage];
+    for (const item of stepsEl.children) {
+      const idx = stepOrder.indexOf(item.dataset.step);
+      item.dataset.status =
+        current == null
+          ? 'pending'
+          : idx < current
+            ? 'done'
+            : idx === current
+              ? 'active'
+              : 'pending';
+    }
+  }
+}
+
 export function setupTransports({
   invoke,
   supportsWsl,
@@ -53,6 +158,7 @@ export function setupTransports({
   wireTabs,
   onBusy,
   isBusy,
+  onActivity,
 }) {
   const methods = [...document.querySelectorAll('#methods button')];
   byId('wsl-method').hidden = !supportsWsl;
@@ -62,33 +168,35 @@ export function setupTransports({
   ];
   let sequence = 0;
   let active;
+  let enteringReady = false;
 
-  window.addEventListener('wingmate:transport-progress', ({ detail }) => {
-    const [id, stage, completed, total] = detail;
-    if (active?.id !== id || (active.cancelling && stage !== 'verify')) return;
-    const { label, bytes, bar, cancel } = active;
-    const text = stageLabels[stage];
-    if (label.textContent !== text) label.textContent = text;
-    active.committing = stage === 'verify';
-    byId('close').disabled = active.committing;
-    cancel.disabled = active.cancelling || active.committing;
-    cancel.textContent = active.committing ? '正在完成安装' : '取消连接';
-    if (total === null) {
-      bytes.textContent = '';
-      bar.removeAttribute('value');
-      bar.removeAttribute('aria-valuetext');
-    } else {
-      const mib = (size) => (size / 1048576).toFixed(1);
-      const percent = Math.floor((completed * 100) / total);
-      bytes.textContent = mib(completed) + ' / ' + mib(total) + ' MiB';
-      bar.max = total;
-      bar.value = completed;
-      bar.setAttribute('aria-valuetext', percent + '%');
-    }
-  });
+  const sectionOf = (kind) =>
+    kind === 'ssh'
+      ? { form: ssh, view: sshFeedback, cancel: sshCancel }
+      : { form: wsl, view: wslFeedback, cancel: wslCancel };
 
-  async function run(form, view, cancel, operation) {
-    if (isBusy()) return;
+  function releaseJob(job, { keepFeedback = false, focusSubmit = false } = {}) {
+    if (!job) return;
+    if (!keepFeedback && job.view.dataset.tone === 'progress')
+      job.view.hidden = true;
+    job.cancel.hidden = true;
+    for (const tab of job.lockedTabs) tab.removeAttribute('aria-disabled');
+    for (const control of job.inputs) control.disabled = false;
+    onBusy(false);
+    if (focusSubmit) job.form.querySelector('[type="submit"]')?.focus();
+  }
+
+  function clearActive(options) {
+    if (!active) return;
+    const prev = active;
+    active = undefined;
+    releaseJob(prev, options);
+    return prev;
+  }
+
+  function attachJob(kind, snapshot, ownRequest = false) {
+    const { form, view, cancel } = sectionOf(kind);
+    const installing = Boolean(snapshot?.installing);
     onBusy(true);
     const inputs = [
       ...form
@@ -96,27 +204,161 @@ export function setupTransports({
         .querySelectorAll('input, select, button'),
     ].filter((control) => control !== cancel && !control.disabled);
     for (const control of inputs) control.disabled = true;
-    for (const tab of navigation) tab.setAttribute('aria-disabled', 'true');
-    const progress = byId(
-      'install-progress-template',
-    ).content.firstElementChild.cloneNode(true);
+    const lockedTabs = installing ? methods : navigation;
+    for (const tab of lockedTabs) tab.setAttribute('aria-disabled', 'true');
+    const card = createProgressCard();
     const job = {
       id: ++sequence,
-      label: progress.querySelector('.install-stage'),
-      bytes: progress.querySelector('.install-bytes'),
-      bar: progress.querySelector('progress'),
+      jobId: snapshot?.id ?? null,
+      kind,
+      installing,
+      stage: snapshot?.stage ?? 'check',
+      cancelling: Boolean(snapshot?.cancelling),
+      running: true,
+      ownRequest,
+      form,
+      view,
       cancel,
-      committing: false,
-      cancelling: false,
+      card,
+      inputs,
+      lockedTabs,
     };
     active = job;
-    job.label.textContent = stageLabels.check;
     view.dataset.tone = 'progress';
-    view.replaceChildren(progress);
+    view.replaceChildren(card);
     view.hidden = false;
     cancel.textContent = '取消连接';
     cancel.hidden = false;
-    cancel.disabled = true;
+    cancel.disabled = !snapshot || snapshot.stage === 'verify';
+    renderProgressCard(
+      card,
+      snapshot ?? { stage: 'check', completed: 0, total: null },
+    );
+    return job;
+  }
+
+  function renderTerminal(snapshot) {
+    const { view } = sectionOf(snapshot.kind);
+    const dismiss = () =>
+      invoke('cancel_transport_connection', { jobId: snapshot.id });
+    if (snapshot.error) {
+      const btn = textElement('button', '知道了');
+      btn.type = 'button';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        await dismiss().catch(() => {});
+        view.hidden = true;
+      });
+      const actions = textElement('div', '', 'ready-actions');
+      actions.append(btn);
+      feedback(
+        view,
+        'error',
+        snapshot.target ? `${snapshot.target} 安装失败` : '连接失败',
+        textElement('p', snapshot.error, 'muted'),
+        actions,
+      );
+      return;
+    }
+    const card = createProgressCard();
+    renderProgressCard(card, snapshot);
+    const enterBtn = card.querySelector('.ready-enter');
+    const dismissBtn = card.querySelector('.ready-dismiss');
+    enterBtn.addEventListener('click', async () => {
+      if (enteringReady) return;
+      enteringReady = enterBtn.disabled = dismissBtn.disabled = true;
+      try {
+        await invoke('enter_ready_transport', { jobId: snapshot.id });
+      } catch (error) {
+        if (view.dataset.tone !== 'error')
+          renderTerminal({ ...snapshot, error: String(error) });
+      } finally {
+        enteringReady = false;
+      }
+    });
+    dismissBtn.addEventListener('click', async () => {
+      dismissBtn.disabled = enterBtn.disabled = true;
+      await dismiss().catch(() => {});
+      view.hidden = true;
+    });
+    view.dataset.tone = 'ready';
+    view.replaceChildren(card);
+    view.hidden = false;
+  }
+
+  async function ensureMethodVisible(kind, snapshot) {
+    byId('connect-tab').click();
+    if (kind === 'ssh') {
+      byId('ssh-method').click();
+      await openSsh();
+      const profile =
+        snapshot?.profileId &&
+        profiles?.ssh.find((entry) => entry.id === snapshot.profileId);
+      if (profile) showSsh('saved', profile, false);
+      else if (ssh.hidden) showSsh('new', undefined, false);
+    } else if (kind === 'wsl' && supportsWsl) {
+      byId('wsl-method').click();
+      if (!wslOpened) {
+        wslOpened = true;
+        await loadWsl();
+      }
+      if (
+        snapshot?.target &&
+        [...wslDistro.options].some((opt) => opt.value === snapshot.target)
+      ) {
+        wslDistro.value = snapshot.target;
+        wslConnect.disabled = false;
+      }
+    }
+  }
+
+  function applySnapshot(snapshot) {
+    onActivity?.(snapshot);
+    if (!snapshot) {
+      if (active && !active.ownRequest) {
+        const prev = clearActive({ keepFeedback: active.cancelling });
+        if (prev?.cancelling) feedback(prev.view, 'notice', '已取消连接');
+      }
+      return;
+    }
+    if (snapshot.error || snapshot.stage === 'ready') {
+      if (snapshot.error && active?.ownRequest) return;
+      clearActive({ keepFeedback: true });
+      renderTerminal(snapshot);
+      return;
+    }
+    if (!active) attachJob(snapshot.kind, snapshot, false);
+    active.jobId ??= snapshot.id;
+    if (active.jobId !== snapshot.id) return;
+    active.installing = Boolean(snapshot.installing);
+    active.stage = snapshot.stage;
+    active.cancelling = Boolean(snapshot.cancelling);
+    active.cancel.disabled = active.cancelling || snapshot.stage === 'verify';
+    active.cancel.textContent =
+      snapshot.stage === 'verify' ? '正在完成安装' : '取消连接';
+    renderProgressCard(active.card, snapshot);
+  }
+
+  window.addEventListener('wingmate:transport-state', ({ detail }) =>
+    applySnapshot(detail),
+  );
+
+  async function run(kind, form, view, cancel, installing, target, operation) {
+    if (isBusy()) return;
+    const job = attachJob(
+      kind,
+      {
+        id: null,
+        kind,
+        target,
+        installing,
+        stage: 'check',
+        completed: 0,
+        total: null,
+        cancelling: false,
+      },
+      true,
+    );
     try {
       await operation(job.id);
     } catch (error) {
@@ -130,14 +372,12 @@ export function setupTransports({
           textElement('p', String(error), 'muted'),
         );
     } finally {
-      active = undefined;
-      byId('close').disabled = false;
-      if (view.dataset.tone === 'progress') view.hidden = true;
-      cancel.hidden = true;
-      for (const tab of navigation) tab.removeAttribute('aria-disabled');
-      for (const control of inputs) control.disabled = false;
-      onBusy(false);
-      form.querySelector('[type="submit"]').focus();
+      if (active === job) {
+        clearActive({
+          keepFeedback: view.dataset.tone !== 'progress',
+          focusSubmit: true,
+        });
+      }
     }
   }
 
@@ -145,15 +385,24 @@ export function setupTransports({
     if (!active || active.cancel.disabled) return;
     const job = active;
     job.cancelling = true;
-    job.label.textContent = '正在取消连接';
     job.cancel.disabled = true;
+    renderProgressCard(job.card, {
+      stage: job.stage,
+      installing: job.installing,
+      cancelling: true,
+      completed: 0,
+      total: null,
+    });
     try {
-      await invoke('cancel_transport_connection', { id: job.id });
+      await invoke('cancel_transport_connection', {
+        id: job.ownRequest ? job.id : undefined,
+        jobId: job.jobId ?? undefined,
+      });
     } catch (error) {
       if (active !== job) return;
       job.cancelling = false;
-      job.label.textContent = String(error);
-      job.cancel.disabled = job.committing;
+      job.cancel.disabled = job.stage === 'verify';
+      job.card.querySelector('.install-stage').textContent = String(error);
     }
   }
 
@@ -402,46 +651,54 @@ export function setupTransports({
       );
       return;
     }
-    run(ssh, sshFeedback, sshCancel, async (progressId) => {
-      const approved = sshOffer;
-      sshOffer = undefined;
-      sshConnect.textContent = '连接 SSH';
-      const saved = sshMode === 'saved';
-      const result = await invoke('connect_ssh', {
-        request: {
-          target: saved ? undefined : options,
-          profileId: saved ? selected.id : undefined,
-          secret: sshSecretField.hidden ? undefined : sshSecret.value,
-          rememberSecret: rememberSecret.checked,
-          fingerprint,
-          approved,
-          progressId,
-        },
-      });
-      if (result.status === 'confirm_host') {
-        fingerprint = result.fingerprint;
-        feedback(
-          sshFeedback,
-          'confirm',
-          '核对 SSH 主机指纹',
-          textElement('code', fingerprint),
-        );
-        sshConnect.textContent = '信任并连接';
-      } else if (result.status === 'credential_required') {
-        enteringSecret = true;
-        describeAuth();
-        feedback(sshFeedback, 'error', result.message);
-        requestAnimationFrame(() => sshSecret.focus());
-      } else if (result.status === 'install') {
-        sshOffer = result.offer;
-        showInstall(sshFeedback, result, endpoint(options));
-        sshConnect.textContent = '安装并连接';
-      } else {
-        sshSecret.value = '';
-        active.committing = false;
-        await close();
-      }
-    });
+    const approved = sshOffer;
+    const saved = sshMode === 'saved';
+    const targetName = endpoint(saved ? selected.target : options);
+    run(
+      'ssh',
+      ssh,
+      sshFeedback,
+      sshCancel,
+      Boolean(approved),
+      targetName,
+      async (progressId) => {
+        sshOffer = undefined;
+        sshConnect.textContent = '连接 SSH';
+        const result = await invoke('connect_ssh', {
+          request: {
+            target: saved ? undefined : options,
+            profileId: saved ? selected.id : undefined,
+            secret: sshSecretField.hidden ? undefined : sshSecret.value,
+            rememberSecret: rememberSecret.checked,
+            fingerprint,
+            approved,
+            progressId,
+          },
+        });
+        if (result.status === 'confirm_host') {
+          fingerprint = result.fingerprint;
+          feedback(
+            sshFeedback,
+            'confirm',
+            '核对 SSH 主机指纹',
+            textElement('code', fingerprint),
+          );
+          sshConnect.textContent = '信任并连接';
+        } else if (result.status === 'credential_required') {
+          enteringSecret = true;
+          describeAuth();
+          feedback(sshFeedback, 'error', result.message);
+          requestAnimationFrame(() => sshSecret.focus());
+        } else if (result.status === 'install') {
+          sshOffer = result.offer;
+          showInstall(sshFeedback, result, targetName);
+          sshConnect.textContent = '安装并连接';
+        } else if (result.status === 'connected') {
+          sshSecret.value = '';
+          await close();
+        }
+      },
+    );
   });
 
   const wsl = byId('wsl-form');
@@ -527,25 +784,33 @@ export function setupTransports({
   wsl.addEventListener('submit', (event) => {
     event.preventDefault();
     if (!wslDistro.value) return;
-    run(wsl, wslFeedback, wslCancel, async (progressId) => {
-      const approved = wslOffer;
-      wslOffer = undefined;
-      wslConnect.textContent = '连接 WSL';
-      const result = await invoke('connect_wsl', {
-        distro: wslDistro.value,
-        executable: wslPath.value.trim() || undefined,
-        approved,
-        progressId,
-      });
-      if (result.status === 'install') {
-        wslOffer = result.offer;
-        showInstall(wslFeedback, result, wslDistro.value + ' · ' + result.user);
-        wslConnect.textContent = '安装并连接';
-      } else {
-        active.committing = false;
-        await close();
-      }
-    });
+    const approved = wslOffer;
+    const distro = wslDistro.value;
+    run(
+      'wsl',
+      wsl,
+      wslFeedback,
+      wslCancel,
+      Boolean(approved),
+      distro,
+      async (progressId) => {
+        wslOffer = undefined;
+        wslConnect.textContent = '连接 WSL';
+        const result = await invoke('connect_wsl', {
+          distro,
+          executable: wslPath.value.trim() || undefined,
+          approved,
+          progressId,
+        });
+        if (result.status === 'install') {
+          wslOffer = result.offer;
+          showInstall(wslFeedback, result, distro + ' · ' + result.user);
+          wslConnect.textContent = '安装并连接';
+        } else if (result.status === 'connected') {
+          await close();
+        }
+      },
+    );
   });
 
   wireTabs(
@@ -576,7 +841,13 @@ export function setupTransports({
         await loadWsl();
       }
     },
-    running: () => Boolean(active),
-    committing: () => Boolean(active?.committing),
+    async hydrate(snapshot) {
+      if (!snapshot) return false;
+      await ensureMethodVisible(snapshot.kind, snapshot);
+      applySnapshot(snapshot);
+      return true;
+    },
+    running: () => Boolean(active?.running),
+    backgroundable: () => Boolean(active?.installing),
   };
 }

@@ -228,6 +228,36 @@ pub(super) fn observe(window: &WebviewWindow) {
     });
 }
 
+pub(super) fn sync_transport(
+    app: &tauri::AppHandle,
+    snapshot: Option<&super::remote::TransportSnapshot>,
+) {
+    if !WEB_TITLEBAR {
+        return;
+    }
+    let payload = snapshot.filter(|state| state.installing).map(|state| {
+        let percent = state
+            .total
+            .filter(|&total| total > 0)
+            .map(|total| (state.completed.saturating_mul(100) / total).min(100));
+        serde_json::json!({
+            "id": state.id,
+            "kind": state.kind,
+            "target": state.target,
+            "stage": state.stage,
+            "percent": percent,
+            "cancelling": state.cancelling,
+            "error": state.error,
+        })
+    });
+    let value = serde_json::json!(payload);
+    if let Some(webview) = desktop_webview(app) {
+        let _ = webview.eval(format!(
+            "window.__WINGMATE_TITLEBAR__?.setTransport({value})"
+        ));
+    }
+}
+
 pub(super) fn connection_title(window: &Window, title: &str, disconnected: bool) {
     let title = if disconnected {
         format!("{title} · 后台连接暂时中断")

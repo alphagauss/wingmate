@@ -292,7 +292,7 @@ pub(super) async fn checkpoint(view: &Webview) -> Option<String> {
     (key == "recovery" || (key.starts_with("session:") && key.len() < 1024)).then_some(key)
 }
 
-fn handover_attempt<'a>(view: &'a Webview, desktop: &'a Desktop) -> Option<Attempt<'a>> {
+fn handover_attempt(view: &Webview, desktop: &Arc<Desktop>) -> Option<Attempt> {
     let current = desktop.connection.lock().unwrap();
     let remote = current.remote.as_ref()?;
     if current.busy
@@ -303,12 +303,14 @@ fn handover_attempt<'a>(view: &'a Webview, desktop: &'a Desktop) -> Option<Attem
         return None;
     }
     Some(Attempt {
-        webview: view,
-        desktop,
+        app: view.app_handle().clone(),
+        desktop: desktop.clone(),
+        source_label: view.label().to_owned(),
         instance: None,
         revision: (current.revision, current.titlebar.navigation()),
         cancellation: None,
         from_workbench: true,
+        detached: false,
         checkpoint: None,
     })
 }

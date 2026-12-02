@@ -141,9 +141,18 @@ pub(super) fn refresh_records(app: &AppHandle, desktop: &Desktop) {
     }
 }
 
+pub(super) fn emit_transport(app: &AppHandle, snapshot: Option<&super::remote::TransportSnapshot>) {
+    if let Some(panel) = panel(app) {
+        let detail = serde_json::json!(snapshot);
+        let _ = panel.eval(format!(
+            "window.dispatchEvent(new CustomEvent('wingmate:transport-state', {{ detail: {detail} }}))"
+        ));
+    }
+}
+
 fn close_panel(panel: &Webview, desktop: &Desktop) -> tauri::Result<()> {
     let closed = panel.close();
-    super::remote::cancel_transport(desktop, panel.label(), None);
+    super::remote::on_panel_closed(panel.app_handle(), desktop, panel.label());
     closed?;
     super::remote::cancel_scan(desktop, panel.label(), None);
     Ok(())

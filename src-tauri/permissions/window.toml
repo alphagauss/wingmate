@@ -6,7 +6,7 @@ commands.allow = ["window_chrome"]
 [[permission]]
 identifier = "allow-open-connections"
 description = "Allows the home page or verified local workbench to open the connection popover and return from a remote workbench."
-commands.allow = ["open_connections", "return_local", "remote_network_changed", "switch_remote_route"]
+commands.allow = ["open_connections", "return_local", "remote_network_changed", "switch_remote_route", "enter_ready_transport"]
 
 [[permission]]
 identifier = "allow-return-local"
@@ -16,7 +16,7 @@ commands.allow = ["return_local"]
 [[permission]]
 identifier = "allow-remote-workbench"
 description = "Allows the connection popover to connect to a remote workbench and close itself."
-commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "forget_host", "close_connections", "open_tunnel_settings", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
+commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "forget_host", "close_connections", "open_tunnel_settings", "transport_status", "enter_ready_transport", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
 
 [[permission]]
 identifier = "allow-workspace-connections"
