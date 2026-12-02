@@ -100,37 +100,45 @@ const recent = invoke('connection_history').catch((error) => {
 let savedHosts = [];
 const hostRoutes = document.getElementById('host-routes');
 const hostRouteOptions = document.getElementById('host-route-options');
-const keyFor = (host) => host.host_id || routeKey(host.routes[0]);
-const routeKey = (route) => route.origin || route.profile_id || route.distro;
+const keyFor = (host) => host.host_id || host.routes[0].origin;
 const routeLabel = (route) =>
   ({
     web: route.origin?.startsWith('https:') ? '公网' : '局域网',
-    ssh: 'SSH',
-    wsl: 'WSL',
     quick: '临时隧道',
     named: '具名隧道',
     lan: '局域网',
   })[route.mode || route.kind] || '网页';
 
 function renderSavedHosts(saved) {
-  savedHosts = saved;
-  const selected = hostPicker.value || hostId;
+  const hosts = saved
+    .map((host) => ({
+      ...host,
+      routes: host.routes.filter((route) => route.kind === 'web'),
+    }))
+    .filter((host) => host.routes.length > 0);
+  savedHosts = hosts;
+  const currentOrigin = window.wingmateConnections.origin;
+  const currentHost = currentOrigin
+    ? hosts.find((host) =>
+        host.routes.some((route) => route.origin === currentOrigin),
+      )
+    : undefined;
+  const selected = hostPicker.value || (currentHost ? keyFor(currentHost) : '');
   hostPicker.replaceChildren(
     new Option('取消选择', ''),
-    ...saved.map((host) => {
+    ...hosts.map((host) => {
       const [preferred] = host.routes;
-      const address = preferred.origin || preferred.address || preferred.distro;
-      const option = new Option(host.name || address, keyFor(host));
+      const option = new Option(host.name || preferred.origin, keyFor(host));
       option.dataset.detail = [...new Set(host.routes.map(routeLabel))].join(
         ' · ',
       );
       return option;
     }),
   );
-  hostPicker.value = saved.some((host) => keyFor(host) === selected)
+  hostPicker.value = hosts.some((host) => keyFor(host) === selected)
     ? selected
     : '';
-  document.getElementById('saved').hidden = !saved.length;
+  document.getElementById('saved').hidden = !hosts.length;
   showHostRoutes();
 }
 
@@ -175,7 +183,7 @@ function showHostRoutes() {
     button.textContent =
       routeLabel(route) +
       ' · ' +
-      (route.origin || route.address || route.distro) +
+      route.origin +
       (route.unpaired ? ' · 需配对' : '');
     button.addEventListener('click', () =>
       selectRoute(route, host.host_id, false),
@@ -186,11 +194,6 @@ function showHostRoutes() {
 
 function selectRoute(route, expectedId, auto) {
   if (connectionBusy) return;
-  if (route.kind !== 'web') {
-    transports.selectRoute(route);
-    return;
-  }
-  document.getElementById('web-method').click();
   link.value = route.origin;
   clearLogin();
   connectRemote(
@@ -221,7 +224,7 @@ async function forgetHost(key) {
   try {
     const hosts = await invoke('forget_host', { key });
     renderSavedHosts(hosts);
-    if (!hosts.length) link.focus();
+    if (!savedHosts.length) link.focus();
   } catch (error) {
     report(error);
   } finally {

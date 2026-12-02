@@ -711,7 +711,6 @@ export function setupTransports({
   const wslFeedback = byId('wsl-feedback');
   const wslCancel = byId('wsl-cancel');
   let wslOpened = false;
-  let requestedRoute;
   let wslOffer;
 
   function resetWslFeedback() {
@@ -729,38 +728,26 @@ export function setupTransports({
     try {
       const [distros] = await Promise.all([invoke('list_wsl'), loadProfiles()]);
       const stored = profiles.wsl;
-      const route = requestedRoute;
-      const selectedName = route
-        ? distros.includes(route.distro)
-          ? route.distro
-          : ''
-        : distros.includes(previous)
-          ? previous
-          : distros.includes(stored?.distro)
-            ? stored.distro
-            : (distros[0] ?? '');
+      const selectedName = distros.includes(previous)
+        ? previous
+        : distros.includes(stored?.distro)
+          ? stored.distro
+          : (distros[0] ?? '');
       wslDistro.replaceChildren(
         ...distros.map((name) => new Option(name, name)),
       );
       wslDistro.value = selectedName;
-      if (selectedName) requestedRoute = undefined;
-      if (route || selectedName !== previous) {
+      if (selectedName !== previous) {
         wslPath.value =
-          selectedName === route?.distro
-            ? (route.executable ?? '')
-            : selectedName === stored?.distro
-              ? (stored.executable ?? '')
-              : '';
+          selectedName === stored?.distro ? (stored.executable ?? '') : '';
       }
       wslDistro.disabled = !distros.length;
       wslConnect.disabled = !selectedName;
       wslStatus.textContent = !distros.length
         ? '请先在 Windows 中安装 WSL 发行版。'
-        : route && !selectedName
-          ? '所选发行版已不可用，请重新选择。'
-          : stored && !distros.includes(stored.distro)
-            ? '上次连接的发行版已不可用。'
-            : '';
+        : stored && !distros.includes(stored.distro)
+          ? '上次连接的发行版已不可用。'
+          : '';
     } catch (error) {
       wslStatus.textContent = String(error);
     } finally {
@@ -769,7 +756,6 @@ export function setupTransports({
   }
 
   wslDistro.addEventListener('change', () => {
-    requestedRoute = undefined;
     wslConnect.disabled = !wslDistro.value;
     wslStatus.textContent = '';
     wslPath.value =
@@ -825,22 +811,6 @@ export function setupTransports({
     isBusy,
   );
   return {
-    async selectRoute(route) {
-      if (isBusy()) return;
-      if (route.kind === 'ssh') {
-        byId('ssh-method').click();
-        await loadProfiles();
-        const profile = profiles.ssh.find(
-          (entry) => entry.id === route.profile_id,
-        );
-        if (profile) showSsh('saved', profile);
-        else sshRecordError.textContent = '所选 SSH 配置已删除，请重新选择。';
-      } else {
-        requestedRoute = route;
-        byId('wsl-method').click();
-        await loadWsl();
-      }
-    },
     async hydrate(snapshot) {
       if (!snapshot) return false;
       await ensureMethodVisible(snapshot.kind, snapshot);

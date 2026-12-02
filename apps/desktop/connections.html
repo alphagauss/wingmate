@@ -401,13 +401,18 @@
     background: var(--selected);
     cursor: default;
   }
-  #saved,
   #share-result,
   #tunnel-result,
   #message,
   #ssh-record-error,
   .settings-hint {
     margin-top: 10px;
+  }
+  #saved:not([hidden]) {
+    margin-bottom: 12px;
+  }
+  #host-routes {
+    margin-top: 6px;
   }
   #current {
     margin-bottom: 9px;
@@ -1155,14 +1160,6 @@
     </div>
     <section id="connect" role="tabpanel" aria-labelledby="connect-tab">
       <p id="current" class="muted" hidden></p>
-      <div id="saved" hidden>
-        <label for="host-picker">我的主机</label>
-        <select id="host-picker" data-placeholder="选择主机" hidden></select>
-        <details id="host-routes" hidden>
-          <summary>主机详情与连接入口</summary>
-          <div id="host-route-options"></div>
-        </details>
-      </div>
       <div id="methods" role="tablist" aria-label="连接方式">
         <button
           id="web-method"
@@ -1198,6 +1195,14 @@
         role="tabpanel"
         aria-labelledby="web-method"
       >
+        <div id="saved" hidden>
+          <label for="host-picker">我的主机</label>
+          <select id="host-picker" data-placeholder="选择主机" hidden></select>
+          <details id="host-routes" hidden>
+            <summary>主机详情与连接入口</summary>
+            <div id="host-route-options"></div>
+          </details>
+        </div>
         <form>
           <label for="link">连接地址或配对链接</label>
           <div class="row">
