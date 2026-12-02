@@ -59,7 +59,7 @@ impl Password {
         entry(
             home,
             self.credential
-                .context("此密码由命令行设置，仅保存校验值。可在桌面重新设置密码。")?,
+                .context("此密码仅保存校验值，无法查看明文。可在桌面重新设置密码。")?,
         )?
         .get_password()
         .context("无法从系统凭据库读取密码")

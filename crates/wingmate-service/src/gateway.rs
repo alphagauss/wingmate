@@ -64,8 +64,6 @@ pub enum Command {
         mode: tunnel::Mode,
     },
     TunnelStop,
-    #[serde(skip)]
-    QuickTunnel(QuickTunnelCommand),
     TunnelPair {
         #[serde(default)]
         long_lived: bool,
@@ -77,30 +75,35 @@ pub enum Command {
 #[serde(tag = "action", rename_all = "snake_case")]
 enum WebShareCommand {
     Status,
+    Enable {
+        #[serde(default)]
+        address: Option<Ipv4Addr>,
+    },
+    Disable,
     Pair,
+    LanPasswordSet {
+        password: String,
+    },
+    LanPasswordDisable,
+    TunnelConfigure {
+        hostname: String,
+        token: Option<String>,
+    },
+    TunnelStart {
+        mode: tunnel::Mode,
+    },
+    TunnelStop,
     TunnelPair {
         #[serde(default)]
         long_lived: bool,
     },
     TunnelRevoke,
-    QuickTunnel {
-        #[serde(flatten)]
-        command: QuickTunnelCommand,
-    },
     Revoke {
         device_id: Uuid,
     },
     LinkDevice {
         code: Option<Uuid>,
     },
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
-pub enum QuickTunnelCommand {
-    Start,
-    ReplaceAddress { expected_url: String },
-    Stop { expected_url: Option<String> },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -170,12 +173,6 @@ pub enum Access {
     #[default]
     Lan,
     Public,
-}
-
-impl Access {
-    fn can_manage_quick_tunnel(self) -> bool {
-        matches!(self, Self::Local | Self::Lan)
-    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -930,7 +927,8 @@ impl Control {
         command: Command,
         web_session: Option<(&Session, &CancellationToken)>,
     ) -> Result<ShareStatus> {
-        let local_addresses = if web_session.is_none() {
+        let local_addresses = if web_session.is_none() || matches!(command, Command::Enable { .. })
+        {
             lan_addresses()
         } else {
             Vec::new()
@@ -1120,37 +1118,6 @@ impl Control {
             Command::TunnelStop => {
                 self.set_tunnel_mode(&mut web, tunnel::Config::load(home)?, None)?;
             }
-            Command::QuickTunnel(command) => {
-                let config = tunnel::Config::load(home)?;
-                let quick = Some(tunnel::Mode::Quick);
-                anyhow::ensure!(
-                    config.enabled != Some(tunnel::Mode::Named),
-                    "当前使用具名隧道，请在本机管理"
-                );
-                let status = web.tunnel.status(home, web.local_address());
-                match command {
-                    QuickTunnelCommand::Start => {
-                        if status.url.is_none() && status.progress.is_none() {
-                            self.set_tunnel_mode(&mut web, config, quick)?;
-                        }
-                    }
-                    QuickTunnelCommand::ReplaceAddress { expected_url } => {
-                        anyhow::ensure!(
-                            config.enabled == quick && status.url.as_deref() == Some(&expected_url),
-                            "临时隧道地址已变化，请刷新后重试"
-                        );
-                        self.set_tunnel_mode(&mut web, config, quick)?;
-                    }
-                    QuickTunnelCommand::Stop { expected_url } if config.enabled == quick => {
-                        anyhow::ensure!(
-                            status.url == expected_url,
-                            "临时隧道地址已变化，请刷新后重试"
-                        );
-                        self.set_tunnel_mode(&mut web, config, None)?;
-                    }
-                    QuickTunnelCommand::Stop { .. } => {}
-                }
-            }
             Command::TunnelPair { long_lived } => {
                 let status = web.tunnel.status(home, web.local_address());
                 let url = status.url.context("请先开启公网隧道")?;
@@ -1187,8 +1154,7 @@ impl Control {
             Command::TunnelRevoke => self.auth.lock().unwrap().publish_invite(home, None)?,
         }
         let auth = self.auth.lock().unwrap();
-        let devices = auth
-            .devices(web_session.is_none_or(|(session, _)| session.grant.access == Access::Local));
+        let devices = auth.devices(true);
         let lan_addresses: Vec<_> = web
             .lan
             .as_ref()
@@ -1526,22 +1492,27 @@ impl Gateway {
             return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
         }
         let binding = self.browser_binding(request.headers());
-        let command = match bounded(request.into_body(), 1024).await {
+        let command = match bounded(request.into_body(), 4096).await {
             Some(body) => serde_json::from_slice::<WebShareCommand>(&body).ok(),
             None => None,
         };
-        let quick_tunnel_control = self.access.can_manage_quick_tunnel();
         let command = match command {
             Some(WebShareCommand::Status) => Command::Status,
+            Some(WebShareCommand::Enable { address }) => Command::Enable { address },
+            Some(WebShareCommand::Disable) => Command::Disable,
             Some(WebShareCommand::Pair) => Command::Pair,
+            Some(WebShareCommand::LanPasswordSet { password }) => Command::LanPasswordSet {
+                password,
+                recoverable: false,
+            },
+            Some(WebShareCommand::LanPasswordDisable) => Command::LanPasswordDisable,
+            Some(WebShareCommand::TunnelConfigure { hostname, token }) => {
+                Command::TunnelConfigure { hostname, token }
+            }
+            Some(WebShareCommand::TunnelStart { mode }) => Command::TunnelStart { mode },
+            Some(WebShareCommand::TunnelStop) => Command::TunnelStop,
             Some(WebShareCommand::TunnelPair { long_lived }) => Command::TunnelPair { long_lived },
             Some(WebShareCommand::TunnelRevoke) => Command::TunnelRevoke,
-            Some(WebShareCommand::QuickTunnel { command }) if quick_tunnel_control => {
-                Command::QuickTunnel(command)
-            }
-            Some(WebShareCommand::QuickTunnel { .. }) => {
-                return response(StatusCode::FORBIDDEN, "请从本机或局域网管理临时隧道");
-            }
             Some(WebShareCommand::Revoke { device_id }) if device_id != session.grant.device_id => {
                 Command::Revoke { device_id }
             }
@@ -1563,23 +1534,17 @@ impl Gateway {
             Ok(Ok(status)) => json(serde_json::json!({
                 "host_id": status.host_id,
                 "host_name": status.host_name,
+                "access": self.access,
                 "address": status.address,
                 "lan_addresses": status.lan_addresses,
+                "web_error": status.web_error,
+                "lan_password_enabled": status.lan_password_enabled,
                 "pairings": status.pairings,
                 "pairing_expires_at": status.pairing_expires_at,
                 "lan_pairing_id": status.lan_pairing_id,
                 "tunnel_pairing_id": status.tunnel_pairing_id,
                 "tunnel_invite_expires_at": status.tunnel_invite_expires_at,
-                "quick_tunnel_control": quick_tunnel_control,
-                "tunnel": status.tunnel.map(|tunnel| {
-                    let quick = quick_tunnel_control && tunnel.mode != Some(tunnel::Mode::Named);
-                    serde_json::json!({
-                        "url": tunnel.url,
-                        "mode": tunnel.mode,
-                        "progress": if quick { tunnel.progress } else { None },
-                        "error": (quick && tunnel.error.is_some()).then_some("临时隧道启动失败，请重试"),
-                    })
-                }),
+                "tunnel": status.tunnel,
                 "devices": status.devices,
                 "current_device_id": current,
             })),

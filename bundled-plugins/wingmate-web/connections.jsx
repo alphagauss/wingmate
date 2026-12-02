@@ -269,6 +269,138 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     );
   }
 
+  function LanPassword({ enabled, local, pending, run, confirm }) {
+    const [editing, setEditing] = useState(false);
+    const [showPassword, setShowPassword] = useState(false);
+    const [notice, setNotice] = useState('');
+
+    async function save(event) {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const password = new FormData(form).get('password');
+      if (typeof password !== 'string' || !password) return;
+      setNotice('');
+      const command = local
+        ? { action: 'lan_password_set', password, recoverable: true }
+        : { action: 'lan_password_set', password };
+      if (await run(command)) {
+        form.reset();
+        setEditing(false);
+        setShowPassword(false);
+        setNotice('已保存');
+      }
+    }
+
+    return (
+      <div style={detailSection}>
+        <SettingRow
+          label="局域网密码"
+          last
+          compact
+          wrap
+          control={
+            !editing && (
+              <div style={actionsStyle}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={pending}
+                  onClick={() => {
+                    setNotice('');
+                    setShowPassword(false);
+                    setEditing(true);
+                  }}
+                >
+                  {enabled ? '修改' : '设置'}
+                </Button>
+                {enabled && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={pending}
+                    onClick={() => {
+                      setNotice('');
+                      confirm(
+                        '停用局域网密码',
+                        '已配对的设备不受影响，后续局域网连接需使用配对链接。',
+                        { action: 'lan_password_disable' },
+                      );
+                    }}
+                  >
+                    停用
+                  </Button>
+                )}
+              </div>
+            )
+          }
+        >
+          <span style={detailStyle}>{enabled ? '已设置' : '未设置'}</span>
+          {notice && (
+            <span style={detailStyle} role="status">
+              {notice}
+            </span>
+          )}
+        </SettingRow>
+        {editing && (
+          <form method="post" style={inset} onSubmit={save}>
+            <div style={actionsStyle}>
+              <div style={{ flex: '1 1 180px', minWidth: 0, display: 'grid' }}>
+                <Input
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  aria-label="局域网密码"
+                  placeholder="至少 8 个字符"
+                  autoComplete="new-password"
+                  autoFocus
+                  required
+                  minLength={8}
+                  maxLength={256}
+                  disabled={pending}
+                  style={{ width: '100%', minWidth: 0 }}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                aria-pressed={showPassword}
+                disabled={pending}
+                onClick={() => setShowPassword(!showPassword)}
+              >
+                {showPassword ? '隐藏' : '显示'}
+              </Button>
+            </div>
+            <span style={detailStyle}>
+              {local
+                ? '局域网内其他设备可用此密码登录，同时可在标题栏连接面板查看。'
+                : '局域网内其他设备可用此密码登录；主机仅保存校验值，不提供明文查看。'}
+            </span>
+            <div style={actionsStyle}>
+              <Button
+                size="sm"
+                type="submit"
+                variant="primary"
+                disabled={pending}
+              >
+                保存
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pending}
+                onClick={() => {
+                  setEditing(false);
+                  setShowPassword(false);
+                }}
+              >
+                取消
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
+    );
+  }
+
   function ShareHost({
     status,
     lanPair,
@@ -285,14 +417,13 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const [localLink, setLocalLink] = useState('');
     const [duration, setDuration] = useState('5m');
     const local = Boolean(bridge.connectRemote);
+    const access = local ? 'local' : status.access;
     const tunnel = status.tunnel;
     const selectedMode = mode ?? tunnel?.mode ?? 'quick';
     const named = selectedMode === 'named';
     const running = Boolean(tunnel?.url);
     const switching = running && tunnel.mode !== selectedMode;
-    const canManageQuick =
-      status.quick_tunnel_control && tunnel?.mode !== 'named';
-    const quick = { action: 'quick_tunnel' };
+    const replacingQuick = running && !switching && !named;
     const progress = tunnel?.progress;
     const percent = progress?.total
       ? Math.min(100, Math.floor((progress.received * 100) / progress.total))
@@ -306,15 +437,27 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         : (stages[progress?.stage] ??
           (running
             ? `运行中 · ${tunnel.mode === 'named' ? '具名隧道' : '临时隧道'}`
-            : !local && tunnel?.mode === 'named'
-              ? '已启用 · 具名隧道'
-              : '已关闭')));
+            : '已关闭')));
     const startLabel = switching
       ? '切换并重启'
-      : running
-        ? '重启隧道'
-        : '开启隧道';
+      : replacingQuick
+        ? '更换公网地址'
+        : running
+          ? '重启隧道'
+          : '开启隧道';
     const start = { action: 'tunnel_start', mode: selectedMode };
+    const startNotice =
+      access === 'public'
+        ? named
+          ? '你当前正通过公网隧道连接，操作后会立即断开，隧道恢复后可从具名域名重新连接。'
+          : '你当前正通过公网隧道连接，操作后会立即断开。临时隧道重启后会分配新地址，需从本机、SSH 或局域网重新获取配对链接。'
+        : replacingQuick
+          ? '旧地址和邀请会失效，当前公网连接会断开，需使用新链接重新配对。'
+          : '当前公网连接会断开。';
+    const stopNotice =
+      access === 'public'
+        ? '你当前正通过公网隧道连接，关闭后会立即断开。之后需通过本机、SSH 或局域网重新开启。'
+        : '当前公网连接会断开。';
     const addresses = status.lan_addresses?.length
       ? status.lan_addresses
       : [status.address];
@@ -373,38 +516,34 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             last
             compact
             control={
-              local && (
-                <Switch
-                  label="允许局域网访问"
-                  checked={Boolean(status.address)}
-                  disabled={pending}
-                  onChange={(enabled) =>
-                    enabled
-                      ? run({ action: 'enable', address: null })
-                      : confirm('关闭局域网分享', '当前局域网连接会断开。', {
-                          action: 'disable',
-                        })
-                  }
-                />
-              )
+              <Switch
+                label="允许局域网访问"
+                checked={Boolean(status.address)}
+                disabled={pending}
+                onChange={(enabled) =>
+                  enabled
+                    ? run({ action: 'enable', address: null })
+                    : confirm(
+                        '关闭局域网分享',
+                        access === 'lan'
+                          ? '你当前正通过局域网连接，关闭后会立即断开。'
+                          : '当前局域网连接会断开。',
+                        { action: 'disable' },
+                      )
+                }
+              />
             }
           >
-            <span style={detailStyle}>
-              {local
-                ? '通过 HTTP 连接，适用于可信网络。'
-                : status.address
-                  ? '已开启'
-                  : '已关闭'}
-            </span>
+            <span style={detailStyle}>通过 HTTP 连接，适用于可信网络。</span>
           </SettingRow>
           <div style={{ display: 'grid', gap: 10, paddingInlineStart: 12 }}>
-            {local && (
-              <SettingRow label="局域网密码" last compact>
-                <span style={detailStyle}>
-                  {status.lan_password_enabled ? '已设置' : '未设置'}
-                </span>
-              </SettingRow>
-            )}
+            <LanPassword
+              enabled={Boolean(status.lan_password_enabled)}
+              local={local}
+              pending={pending}
+              run={run}
+              confirm={confirm}
+            />
             {status.address && (
               <SettingRow
                 label="局域网配对"
@@ -438,7 +577,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             compact
             wrap
             control={
-              local && tunnel ? (
+              tunnel && (
                 <div style={actionsStyle}>
                   <select
                     aria-label="隧道模式"
@@ -450,29 +589,27 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                     <option value="quick">临时隧道</option>
                     <option value="named">具名隧道</option>
                   </select>
-                  {!progress &&
-                    !(named && !tunnel.hostname) &&
-                    !(running && !switching && !named) && (
-                      <Button
-                        size="sm"
-                        variant={running ? 'outline' : 'primary'}
-                        disabled={pending}
-                        onClick={() =>
-                          running
-                            ? confirm(startLabel, '当前公网连接会断开。', start)
-                            : run(start)
-                        }
-                      >
-                        {startLabel}
-                      </Button>
-                    )}
+                  {!progress && !(named && !tunnel.hostname) && (
+                    <Button
+                      size="sm"
+                      variant={running ? 'outline' : 'primary'}
+                      disabled={pending}
+                      onClick={() =>
+                        running
+                          ? confirm(startLabel, startNotice, start)
+                          : run(start)
+                      }
+                    >
+                      {startLabel}
+                    </Button>
+                  )}
                   {tunnel.mode && (
                     <Button
                       size="sm"
                       disabled={pending}
                       onClick={() => {
                         setMode(selectedMode);
-                        confirm('关闭隧道', '当前公网连接会断开。', {
+                        confirm('关闭隧道', stopNotice, {
                           action: 'tunnel_stop',
                         });
                       }}
@@ -481,65 +618,11 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                     </Button>
                   )}
                 </div>
-              ) : canManageQuick ? (
-                <div style={actionsStyle}>
-                  {!running && !progress && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={pending}
-                      onClick={() => run({ ...quick, operation: 'start' })}
-                    >
-                      {tunnel?.mode === 'quick' && tunnel.error
-                        ? '重试开启'
-                        : '开启临时隧道'}
-                    </Button>
-                  )}
-                  {running && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() =>
-                        confirm(
-                          '更换公网地址',
-                          '旧地址和邀请会失效。公网设备需使用新链接重新配对。',
-                          {
-                            ...quick,
-                            operation: 'replace_address',
-                            expected_url: tunnel.url,
-                          },
-                        )
-                      }
-                    >
-                      更换公网地址
-                    </Button>
-                  )}
-                  {tunnel?.mode === 'quick' && (
-                    <Button
-                      size="sm"
-                      disabled={pending}
-                      onClick={() =>
-                        confirm(
-                          '关闭隧道',
-                          '当前公网设备会断开，仍可从此页面重新开启。',
-                          {
-                            ...quick,
-                            operation: 'stop',
-                            expected_url: tunnel.url,
-                          },
-                        )
-                      }
-                    >
-                      关闭隧道
-                    </Button>
-                  )}
-                </div>
-              ) : undefined
+              )
             }
           >
             <span style={detailStyle} role="status">
-              {tunnel || !local ? tunnelStatus : '请更新 Wingmate 管理服务'}
+              {tunnel ? tunnelStatus : '请更新 Wingmate 管理服务'}
             </span>
             {tunnel?.url && <code style={valueStyle}>{tunnel.url}</code>}
           </SettingRow>
@@ -548,22 +631,21 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           )}
           {tunnel && (
             <>
-              {local &&
-                (named ? (
-                  <NamedTunnel
-                    tunnel={tunnel}
-                    pending={pending}
-                    run={run}
-                    expanded={expanded}
-                  />
-                ) : (
-                  running &&
-                  !switching && (
-                    <span style={detailStyle}>
-                      临时隧道重启后会分配新地址，需要重新配对。
-                    </span>
-                  )
-                ))}
+              {named ? (
+                <NamedTunnel
+                  tunnel={tunnel}
+                  pending={pending}
+                  run={run}
+                  expanded={expanded}
+                />
+              ) : (
+                running &&
+                !switching && (
+                  <span style={detailStyle}>
+                    临时隧道重启后会分配新地址，需要重新配对。
+                  </span>
+                )
+              )}
               {((running && !switching) ||
                 (named && status.tunnel_invite_expires_at)) && (
                 <SettingRow
@@ -1391,59 +1473,87 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 {status.devices.length === 0 && (
                   <span style={detailStyle}>暂无已配对设备</span>
                 )}
-                {status.devices.map((device, index) => (
-                  <SettingRow
-                    key={device.device_id}
-                    label={
-                      {
-                        desktop: 'Wingmate 桌面',
-                        android: 'Wingmate Android',
-                        browser: '浏览器',
-                      }[device.kind]
-                    }
-                    last={index === status.devices.length - 1}
-                    control={
-                      <div style={actionsStyle}>
-                        <Copy value={device.device_id}>复制设备 ID</Copy>
-                        {device.device_id !== status.current_device_id && (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={pending}
-                            onClick={() =>
-                              confirm(
-                                '撤销设备',
-                                '该设备的连接会断开，再次访问时需重新配对。',
-                                {
-                                  action: 'revoke',
-                                  device_id: device.device_id,
-                                },
-                              )
-                            }
-                          >
-                            撤销
-                          </Button>
-                        )}
-                      </div>
-                    }
-                  >
-                    <span style={detailStyle} title={device.device_id}>
-                      {device.device_id.slice(0, 8)}
-                      {' · '}
-                      {device.access
-                        .map(
-                          (entry) =>
-                            ({ local: '本机', lan: '局域网', public: '公网' })[
-                              entry
-                            ],
-                        )
-                        .join('、')}{' '}
-                      · {new Date(device.paired_at * 1000).toLocaleString()}
-                      {device.device_id === status.current_device_id &&
-                        ' · 当前设备'}
-                    </span>
-                  </SettingRow>
-                ))}
+                {status.devices.map((device, index) => {
+                  const canRevokeLocal =
+                    Boolean(bridge.connectRemote) || status.access === 'local';
+                  const isCurrent =
+                    device.device_id === status.current_device_id;
+                  const hasLocal = device.access.includes('local');
+                  const hasRemote = device.access.some(
+                    (entry) => entry !== 'local',
+                  );
+                  const localOnlyBlocked =
+                    !canRevokeLocal && hasLocal && !hasRemote;
+                  const partialRevoke =
+                    !canRevokeLocal && hasLocal && hasRemote;
+                  return (
+                    <SettingRow
+                      key={device.device_id}
+                      wrap
+                      label={
+                        {
+                          desktop: 'Wingmate 桌面',
+                          android: 'Wingmate Android',
+                          browser: '浏览器',
+                        }[device.kind]
+                      }
+                      last={index === status.devices.length - 1}
+                      control={
+                        <div style={actionsStyle}>
+                          <Copy value={device.device_id}>复制设备 ID</Copy>
+                          {!isCurrent && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={pending || localOnlyBlocked}
+                                title={
+                                  localOnlyBlocked
+                                    ? '本机设备请在主机上撤销'
+                                    : undefined
+                                }
+                                onClick={() =>
+                                  confirm(
+                                    '撤销设备',
+                                    partialRevoke
+                                      ? '该设备的远程连接会断开，再次远程访问时需重新配对；本机授权将保留。'
+                                      : '该设备的连接会断开，再次访问时需重新配对。',
+                                    {
+                                      action: 'revoke',
+                                      device_id: device.device_id,
+                                    },
+                                  )
+                                }
+                              >
+                                撤销
+                              </Button>
+                              {localOnlyBlocked && (
+                                <span style={detailStyle}>仅限本机撤销</span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      }
+                    >
+                      <span style={detailStyle} title={device.device_id}>
+                        {device.device_id.slice(0, 8)}
+                        {' · '}
+                        {device.access
+                          .map(
+                            (entry) =>
+                              ({
+                                local: '本机',
+                                lan: '局域网',
+                                public: '公网',
+                              })[entry],
+                          )
+                          .join('、')}{' '}
+                        · {new Date(device.paired_at * 1000).toLocaleString()}
+                        {isCurrent && ' · 当前设备'}
+                      </span>
+                    </SettingRow>
+                  );
+                })}
                 {status.devices.some(
                   (device) =>
                     device.device_id === status.current_device_id &&

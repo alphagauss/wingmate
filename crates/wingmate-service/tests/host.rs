@@ -162,7 +162,8 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
     let visible: Value = web_share(&lan, &lan_cookie, json!({"action":"status"}))?
         .error_for_status()?
         .json()?;
-    assert_eq!(visible["devices"][0]["access"], json!(["lan"]));
+    assert_eq!(visible["access"], "lan");
+    assert_eq!(visible["devices"][0]["access"], json!(["local", "lan"]));
     let logout = client
         .post(format!("{lan}/_wingmate/logout"))
         .header("Origin", &lan)
@@ -223,7 +224,7 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
 
 #[test]
 fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
-    use host::{ShareCommand as Share, TunnelMode};
+    use host::ShareCommand as Share;
     use serde_json::{json, Value};
     let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());
 
@@ -299,12 +300,12 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
             .json(&command)
             .send()
     };
-    let start = json!({"action": "quick_tunnel", "operation": "start"});
+    let start = json!({"action": "tunnel_start", "mode": "quick"});
     assert_eq!(share_web(&loopback, "", start.clone())?.status(), 401);
     let started: Value = share_web(&loopback, &local_cookie, start.clone())?
         .error_for_status()?
         .json()?;
-    assert_eq!(started["quick_tunnel_control"], true);
+    assert_eq!(started["access"], "local");
     assert_eq!(started["tunnel"]["mode"], "quick");
     let public = tunnel_ready(&endpoint)?;
     let quick = routes(initial_routes["version"].as_str())?;
@@ -314,11 +315,11 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     );
     let authority = public.trim_start_matches("https://");
     assert_eq!(fs::read_to_string(&origin_path)?, loopback);
-    let repeated: Value = share_web(&lan, &lan_cookie, start.clone())?
+    let lan_status: Value = share_web(&lan, &lan_cookie, json!({"action": "status"}))?
         .error_for_status()?
         .json()?;
-    assert_eq!(repeated["quick_tunnel_control"], true);
-    assert_eq!(repeated["tunnel"]["url"], public);
+    assert_eq!(lan_status["access"], "lan");
+    assert_eq!(lan_status["tunnel"]["url"], public);
     assert_eq!(client.get(&loopback).send()?.status(), 401);
     let identity = |host: Option<&str>| -> Result<serde_json::Value> {
         let mut request = client.get(format!("{loopback}/_wingmate"));
@@ -414,17 +415,9 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     let status: Value = public_share(json!({"action": "status"}))?
         .error_for_status()?
         .json()?;
-    assert_eq!(status["quick_tunnel_control"], false);
+    assert_eq!(status["access"], "public");
     assert_eq!(status["tunnel"]["url"], public);
-    for operation in ["start", "replace_address", "stop"] {
-        assert_eq!(
-            public_share(
-                json!({"action": "quick_tunnel", "operation": operation, "expected_url": public})
-            )?
-            .status(),
-            403
-        );
-    }
+    assert_eq!(status["tunnel"]["named_service"], loopback);
     assert_eq!(exchange(&public)?.status(), 401);
     let reopen = client
         .get(format!("{loopback}/?auth={code}"))
@@ -482,9 +475,7 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         .split_once("/?auth=")
         .unwrap()
         .1;
-    let replace =
-        json!({"action": "quick_tunnel", "operation": "replace_address", "expected_url": public});
-    assert_eq!(share_web(&lan, &lan_cookie, replace.clone())?.status(), 200);
+    assert_eq!(share_web(&lan, &lan_cookie, start)?.status(), 200);
     let replacement = tunnel_ready(&endpoint)?;
     assert_ne!(replacement, public);
     let current: Value = share_web(&lan, &lan_cookie, json!({"action": "status"}))?
@@ -492,9 +483,6 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         .json()?;
     assert_eq!(current["tunnel"]["url"], replacement);
     assert!(current["tunnel_pairing_id"].is_null());
-    assert_eq!(share_web(&loopback, &local_cookie, replace)?.status(), 409);
-    let stale_stop = json!({"action": "quick_tunnel", "operation": "stop", "expected_url": public});
-    assert_eq!(share_web(&lan, &lan_cookie, stale_stop)?.status(), 409);
     let replacement_authority = replacement.strip_prefix("https://").unwrap();
     assert_eq!(
         client
@@ -529,20 +517,21 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     );
 
     let named = "wingmate.example.test";
-    let configured = host::share(
-        &endpoint,
-        &Share::TunnelConfigure {
-            hostname: named.into(),
-            token: Some("test-tunnel-token".into()),
-        },
-    )?;
+    let configured: Value = share_web(
+        &lan,
+        &lan_cookie,
+        json!({
+            "action": "tunnel_configure",
+            "hostname": named,
+            "token": "test-tunnel-token",
+        }),
+    )?
+    .error_for_status()?
+    .json()?;
     assert!(!serde_json::to_string(&configured)?.contains("test-tunnel-token"));
-    assert_eq!(
-        configured.tunnel.unwrap().url.as_deref(),
-        Some(replacement.as_str())
-    );
-    let stop = json!({"action": "quick_tunnel", "operation": "stop", "expected_url": replacement});
-    let stopped: Value = share_web(&lan, &lan_cookie, stop.clone())?
+    assert_eq!(configured["tunnel"]["hostname"], named);
+    assert_eq!(configured["tunnel"]["url"], replacement);
+    let stopped: Value = share_web(&lan, &lan_cookie, json!({"action": "tunnel_stop"}))?
         .error_for_status()?
         .json()?;
     assert!(stopped["tunnel"]["url"].is_null());
@@ -552,19 +541,17 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         stopped_routes["routes"],
         json!([{"kind": "lan", "origin": lan}])
     );
-    host::share(
-        &endpoint,
-        &Share::TunnelStart {
-            mode: TunnelMode::Named,
-        },
-    )?;
+    share_web(
+        &lan,
+        &lan_cookie,
+        json!({"action": "tunnel_start", "mode": "named"}),
+    )?
+    .error_for_status()?;
     assert_eq!(tunnel_ready(&endpoint)?, format!("https://{named}"));
     assert_eq!(
         routes(stopped_routes["version"].as_str())?["routes"][1],
         json!({"kind": "named", "origin": format!("https://{named}")})
     );
-    assert_eq!(share_web(&lan, &lan_cookie, start)?.status(), 409);
-    assert_eq!(share_web(&loopback, &local_cookie, stop)?.status(), 409);
     assert_eq!(
         client
             .get(&loopback)
@@ -647,6 +634,14 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
         .tunnel_pairing_id
         .is_none());
     assert_eq!(redeem(second_code)?.status(), 401);
+    let reconfigured: serde_json::Value = web_share(serde_json::json!({
+        "action": "tunnel_configure",
+        "hostname": named,
+    }))?
+    .error_for_status()?
+    .json()?;
+    assert_eq!(reconfigured["tunnel"]["hostname"], named);
+    assert!(!serde_json::to_string(&reconfigured)?.contains("test-tunnel-token"));
     let logout = web_request("logout").send()?;
     assert_eq!(logout.status(), 204);
     let expired_cookie = logout.headers()["set-cookie"].to_str()?;
@@ -666,7 +661,28 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
             .status(),
         404
     );
-    host::share(&endpoint, &Share::TunnelStop)?;
+    let final_invite = host::share(&endpoint, &Share::TunnelPair { long_lived: false })?
+        .pairing_url
+        .unwrap();
+    let final_code = final_invite.split_once("?auth=").unwrap().1;
+    let final_session = redeem(final_code)?;
+    assert_eq!(final_session.status(), 204);
+    let final_cookie = final_session.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap();
+    let stopped_public: serde_json::Value = client
+        .post(format!("{loopback}/_wingmate/share"))
+        .header("Host", named)
+        .header("Origin", &named_origin)
+        .header("Cookie", final_cookie)
+        .json(&serde_json::json!({ "action": "tunnel_stop" }))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert!(stopped_public["tunnel"]["mode"].is_null());
+    assert!(stopped_public["tunnel"]["url"].is_null());
     assert_eq!(identity(None)?["transport"], "local");
     assert_eq!(
         client.get(&loopback).header("Host", named).send()?.status(),
@@ -987,15 +1003,7 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
         .status(),
         403
     );
-    for action in [
-        "enable",
-        "disable",
-        "pair_local",
-        "lan_password_reveal",
-        "tunnel_start",
-        "tunnel_stop",
-        "tunnel_configure",
-    ] {
+    for action in ["pair_local", "lan_password_reveal", "desktop_session"] {
         assert_eq!(share_from_lan(json!({"action": action}))?.status(), 400);
     }
     let info: Value = client
@@ -1008,15 +1016,18 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     let local = format!("http://{}", enabled.local_address.unwrap());
     let local_link = share(PairLocal)?.pairing_url.unwrap();
     let local_code = local_link.split_once("?auth=").unwrap().1;
-    assert_eq!(
-        client
-            .post(format!("{local}/?auth"))
-            .header("Origin", &local)
-            .body(local_code.to_owned())
-            .send()?
-            .status(),
-        204
-    );
+    let local_paired = client
+        .post(format!("{local}/?auth"))
+        .header("Origin", &local)
+        .body(local_code.to_owned())
+        .send()?;
+    assert_eq!(local_paired.status(), 204);
+    let local_cookie = local_paired.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
     let status: Value = share_from_lan(json!({"action": "status"}))?
         .error_for_status()?
         .json()?;
@@ -1027,10 +1038,18 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
         .into_iter()
         .find(|device| device.device_id != current_id)
         .unwrap();
-    assert_eq!(status["devices"].as_array().unwrap().len(), 1);
-    assert_eq!(*current, status["devices"][0]["device_id"]);
+    assert_eq!(status["access"], "lan");
+    assert_eq!(status["lan_password_enabled"], false);
+    let visible_devices = status["devices"].as_array().unwrap();
+    assert_eq!(visible_devices.len(), 2);
+    assert!(visible_devices
+        .iter()
+        .any(|device| device["device_id"] == *current));
+    assert!(visible_devices
+        .iter()
+        .any(|device| device["device_id"] == local_device.device_id.to_string()));
     assert!(status.get("local_address").is_none());
-    assert!(status["tunnel"].get("named_service").is_none());
+    assert_eq!(status["tunnel"]["named_service"], local);
     assert_eq!(
         share_from_lan(json!({"action": "revoke", "device_id": current}))?.status(),
         400
@@ -1038,6 +1057,36 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     assert_eq!(
         share_from_lan(json!({"action": "revoke", "device_id": local_device.device_id}))?.status(),
         409
+    );
+    let with_password: Value = share_from_lan(json!({
+        "action": "lan_password_set",
+        "password": "remote-lan-password",
+    }))?
+    .error_for_status()?
+    .json()?;
+    assert_eq!(with_password["lan_password_enabled"], true);
+    assert!(share(host::ShareCommand::LanPasswordReveal).is_err());
+    assert_eq!(
+        client
+            .post(url("/_wingmate/login"))
+            .header("Origin", &origin)
+            .body("wrong-password")
+            .send()?
+            .status(),
+        401
+    );
+    let without_password: Value = share_from_lan(json!({"action": "lan_password_disable"}))?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(without_password["lan_password_enabled"], false);
+    assert_eq!(
+        client
+            .post(url("/_wingmate/login"))
+            .header("Origin", &origin)
+            .body("remote-lan-password")
+            .send()?
+            .status(),
+        404
     );
 
     let invitation: Value = share_from_lan(json!({"action": "pair"}))?
@@ -1064,10 +1113,11 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
         .error_for_status()?
         .json()?;
     let devices = status["devices"].as_array().unwrap();
-    assert_eq!(devices.len(), 2);
+    assert_eq!(devices.len(), 3);
+    let local_device_id = local_device.device_id.to_string();
     let invited_id = &devices
         .iter()
-        .find(|device| &device["device_id"] != current)
+        .find(|device| &device["device_id"] != current && device["device_id"] != local_device_id)
         .unwrap()["device_id"];
     assert_eq!(
         client
@@ -1203,6 +1253,31 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
         .to_str()?
         .contains("Max-Age=0"));
     assert_eq!(session_status(cookie)?.status(), 401);
+    let share_from_local = |command: Value| {
+        client
+            .post(format!("{local}/_wingmate/share"))
+            .header("Origin", &local)
+            .header("Cookie", &local_cookie)
+            .json(&command)
+            .send()
+    };
+    let local_status: Value = share_from_local(json!({"action": "status"}))?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(local_status["access"], "local");
+    let disabled_lan: Value = share_from_local(json!({"action": "disable"}))?
+        .error_for_status()?
+        .json()?;
+    assert!(disabled_lan["address"].is_null());
+    assert!(disabled_lan["lan_addresses"].as_array().unwrap().is_empty());
+    let reenabled_lan: Value = share_from_local(json!({"action": "enable", "address": null}))?
+        .error_for_status()?
+        .json()?;
+    assert!(reenabled_lan["address"].is_string());
+    assert!(!reenabled_lan["lan_addresses"]
+        .as_array()
+        .unwrap()
+        .is_empty());
     assert_eq!(
         host::call(&endpoint, "status", None)?
             .business
