@@ -365,7 +365,7 @@ jobs:
           ANDROID_SOURCES_SHA256: ${{ needs.android.outputs.sources_sha256 }}
         run: |
           tag="$GITHUB_REF_NAME"
-          [[ "$(gh api "repos/$GH_REPO/commits/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
 
           sources_tag="android-runtime-sources"
           [[ -n "$ANDROID_SOURCES_NAME" ]]
