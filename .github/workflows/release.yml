@@ -133,7 +133,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     outputs:
-      sources_name: ${{ steps.sources.outputs.name }}
+      sources_id: ${{ steps.sources.outputs.id }}
       sources_needed: ${{ steps.sources.outputs.needed }}
       sources_sha256: ${{ steps.sources.outputs.sha256 }}
     defaults:
@@ -206,6 +206,7 @@ jobs:
             fi
           fi
           {
+            echo "id=$sources_id"
             echo "name=$asset_name"
             echo "needed=$needed"
             echo "sha256=$sha256"
@@ -360,7 +361,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          ANDROID_SOURCES_NAME: ${{ needs.android.outputs.sources_name }}
+          ANDROID_SOURCES_ID: ${{ needs.android.outputs.sources_id }}
           ANDROID_SOURCES_NEEDED: ${{ needs.android.outputs.sources_needed }}
           ANDROID_SOURCES_SHA256: ${{ needs.android.outputs.sources_sha256 }}
         run: |
@@ -368,7 +369,11 @@ jobs:
           [[ "$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha)" == "$GITHUB_SHA" ]]
 
           sources_tag="android-runtime-sources"
-          [[ -n "$ANDROID_SOURCES_NAME" ]]
+          if [[ ! "$ANDROID_SOURCES_ID" =~ ^[0-9a-f]{12}$ ]]; then
+            echo "::error::Missing or invalid Android runtime sources fingerprint."
+            exit 1
+          fi
+          ANDROID_SOURCES_NAME="wingmate-android-runtime-sources-$ANDROID_SOURCES_ID.tar"
           sources_url="https://github.com/$GH_REPO/releases/download/$sources_tag/$ANDROID_SOURCES_NAME"
           sources_sha256="$ANDROID_SOURCES_SHA256"
           if [[ "$ANDROID_SOURCES_NEEDED" == true ]]; then
