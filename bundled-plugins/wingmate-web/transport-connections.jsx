@@ -1,4 +1,7 @@
-import { detailHeading, detailSection } from './preinstalled.tsx';
+/**
+ * SSH 与 WSL 连接表单和列表：复用 DSH SegmentedControl、SelectMenu、Checkbox、
+ * ProgressBar、StateDot、AnimatedRows 与视图缓存。
+ */
 
 const stageLabels = {
   check: '正在检查连接',
@@ -11,12 +14,7 @@ const stageLabels = {
 };
 const progressEvent = 'wingmate:transport-progress';
 const recordsEvent = 'wingmate:connection-records';
-const fields = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))',
-  gap: 12,
-};
-const inputStyle = { width: '100%', minWidth: 0 };
+const sshProfilesCacheKey = 'connections.sshProfiles';
 let sequence = 0;
 
 function address({ username, host, port }) {
@@ -25,23 +23,20 @@ function address({ username, host, port }) {
   return username + '@' + name + ':' + port;
 }
 
-export function createTransportConnections(
-  react,
-  primitives,
-  SettingRow,
-  RemoveRecord,
-  styles,
-) {
+export function createTransportConnections(react, primitives, ui, viewCache) {
   const { createElement: h, useId, useEffect, useRef, useState } = react;
-  const { AnimatedRows, Button, Input } = primitives;
   const {
-    actionsStyle,
-    alertStyle,
-    detailStyle,
-    valueStyle,
-    inset,
-    selectStyle,
-  } = styles;
+    AnimatedRows,
+    Button,
+    Checkbox,
+    IconEyeOffOutlineRegular,
+    IconEyeOutlineRegular,
+    Input,
+    SegmentedControl,
+    Tag,
+  } = primitives;
+  const { ProgressBar, RemoveRecord, SelectMenu, SettingRow, StatusIndicator } =
+    ui;
 
   function useConnection(bridge, onBusy) {
     const active = useRef(null);
@@ -131,51 +126,48 @@ export function createTransportConnections(
     return (
       <>
         {progress && (
-          <div style={detailSection} role="status">
-            <span style={detailStyle}>
-              {stageLabels[progress.stage] ?? '正在取消连接'}
-              {measured &&
-                ' · ' +
-                  mib(progress.completed) +
-                  ' / ' +
-                  mib(progress.total) +
-                  ' MiB'}
-            </span>
-            <progress
-              aria-label="连接进度"
+          <div className="wm-progress" role="status">
+            <StatusIndicator state="ongoing">
+              <span className="wm-tabular">
+                {stageLabels[progress.stage] ?? '正在取消连接'}
+                {measured &&
+                  ' · ' +
+                    mib(progress.completed) +
+                    ' / ' +
+                    mib(progress.total) +
+                    ' MiB'}
+              </span>
+            </StatusIndicator>
+            <ProgressBar
+              label="连接进度"
               max={measured ? progress.total : undefined}
               value={measured ? progress.completed : undefined}
-              style={{
-                width: '100%',
-                height: 6,
-                accentColor: 'var(--dsw-alias-brand-primary)',
-              }}
             />
           </div>
         )}
         {confirmation?.status === 'confirm_host' && (
-          <div style={inset}>
-            <strong>核对 SSH 主机指纹</strong>
-            <code style={valueStyle}>{confirmation.fingerprint}</code>
+          <div className="wm-inset wm-reveal">
+            <span className="wm-sub-title">核对 SSH 主机指纹</span>
+            <code className="wm-code">{confirmation.fingerprint}</code>
           </div>
         )}
         {confirmation?.status === 'install' && (
-          <div style={inset}>
-            <strong>安装 Wingmate 后连接</strong>
-            <span style={detailStyle}>
+          <div className="wm-inset wm-reveal">
+            <span className="wm-sub-title">安装 Wingmate 后连接</span>
+            <span className="wm-detail wm-tabular">
               {confirmation.offer.tag} ·{' '}
               {Math.ceil(confirmation.offer.size / 1048576)} MiB
             </span>
-            <code style={valueStyle}>{confirmation.path}</code>
+            <code className="wm-code">{confirmation.path}</code>
           </div>
         )}
         {message && (
-          <span
-            role={message.error ? 'alert' : 'status'}
-            style={message.error ? alertStyle : detailStyle}
+          <StatusIndicator
+            state={message.error ? 'error' : undefined}
+            error={message.error}
           >
             {message.text}
-          </span>
+          </StatusIndicator>
         )}
       </>
     );
@@ -186,6 +178,7 @@ export function createTransportConnections(
     return (
       progress && (
         <Button
+          size="sm"
           variant="outline"
           disabled={!progress.ready || progress.stage === 'verify'}
           onClick={connection.cancel}
@@ -198,8 +191,8 @@ export function createTransportConnections(
 
   function Field({ label, children }) {
     return (
-      <label style={{ ...detailStyle, display: 'grid', gap: 4, minWidth: 0 }}>
-        <span>{label}</span>
+      <label className="wm-field">
+        <span className="wm-field-label">{label}</span>
         {children}
       </label>
     );
@@ -214,11 +207,13 @@ export function createTransportConnections(
     onConnected,
     onBusy,
   }) {
+    const authId = useId();
     const { mode, profile } = selection;
     const editing = mode === 'edit';
     const saved = mode === 'saved';
     const target = profile?.target;
     const [auth, setAuth] = useState(target?.auth ?? 'password');
+    const [rememberSecret, setRememberSecret] = useState(true);
     const [confirmation, setConfirmation] = useState(null);
     const [fingerprint, setFingerprint] = useState();
     const [secretVisible, setSecretVisible] = useState(false);
@@ -268,7 +263,7 @@ export function createTransportConnections(
           target: saved ? undefined : options,
           profileId: saved ? profile.id : undefined,
           secret: form.get('secret') ?? undefined,
-          rememberSecret: form.has('remember-secret'),
+          rememberSecret,
           fingerprint,
           approved: confirmation?.offer,
           progressId,
@@ -292,20 +287,20 @@ export function createTransportConnections(
       <form
         ref={formElement}
         method="post"
-        style={inset}
+        className="wm-inset wm-reveal"
         onSubmit={submit}
         onChange={(event) => {
-          if (!['secret', 'remember-secret'].includes(event.target.name))
+          if (event.target.name && event.target.name !== 'secret')
             clearConfirmation();
         }}
       >
-        <h2 style={detailHeading}>
+        <h3 className="wm-section-title">
           {editing
             ? '编辑 SSH 主机'
             : saved
               ? address(target)
               : '新建 SSH 连接'}
-        </h2>
+        </h3>
         {!saved && (
           <>
             {editing && (
@@ -315,11 +310,11 @@ export function createTransportConnections(
                   defaultValue={profile.label}
                   maxLength={60}
                   disabled={busy}
-                  style={inputStyle}
+                  className="wm-input-full"
                 />
               </Field>
             )}
-            <div style={fields}>
+            <div className="wm-form-grid">
               <Field label="主机">
                 <Input
                   name="host"
@@ -329,7 +324,7 @@ export function createTransportConnections(
                   maxLength={253}
                   autoComplete="off"
                   disabled={busy}
-                  style={inputStyle}
+                  className="wm-input-full"
                 />
               </Field>
               <Field label="端口">
@@ -341,7 +336,7 @@ export function createTransportConnections(
                   defaultValue={target?.port ?? 22}
                   required
                   disabled={busy}
-                  style={inputStyle}
+                  className="wm-input-full"
                 />
               </Field>
               <Field label="用户名">
@@ -352,27 +347,31 @@ export function createTransportConnections(
                   maxLength={256}
                   autoComplete="off"
                   disabled={busy}
-                  style={inputStyle}
+                  className="wm-input-full"
                 />
               </Field>
             </div>
-            <Field label="认证方式">
-              <select
-                name="auth"
-                style={selectStyle}
-                value={auth}
-                required
-                disabled={busy}
-                onChange={(event) => {
-                  setAuth(event.target.value);
-                  if (secret.current) secret.current.value = '';
-                  setSecretVisible(false);
-                }}
-              >
-                <option value="password">密码</option>
-                <option value="key">私钥</option>
-              </select>
-            </Field>
+            <div className="wm-field">
+              <span className="wm-field-label">认证方式</span>
+              <div className="wm-subtabs-bar">
+                <SegmentedControl
+                  id={authId}
+                  label="认证方式"
+                  value={auth}
+                  disabled={busy}
+                  options={[
+                    { value: 'password', label: '密码' },
+                    { value: 'key', label: '私钥' },
+                  ]}
+                  onChange={(next) => {
+                    setAuth(next);
+                    clearConfirmation();
+                    if (secret.current) secret.current.value = '';
+                    setSecretVisible(false);
+                  }}
+                />
+              </div>
+            </div>
             {auth === 'key' && (
               <Field label="本机私钥路径">
                 <Input
@@ -382,7 +381,7 @@ export function createTransportConnections(
                   maxLength={4096}
                   autoComplete="off"
                   disabled={busy}
-                  style={inputStyle}
+                  className="wm-input-full"
                 />
               </Field>
             )}
@@ -394,16 +393,16 @@ export function createTransportConnections(
                 maxLength={4096}
                 autoComplete="off"
                 disabled={busy}
-                style={inputStyle}
+                className="wm-input-full"
               />
             </Field>
           </>
         )}
         {usingCredential && (
-          <div style={actionsStyle}>
-            <span style={detailStyle}>
+          <div className="wm-actions">
+            <Tag tone="success">
               {auth === 'key' ? '已保存私钥口令' : '已保存密码'}
-            </span>
+            </Tag>
             <Button
               size="sm"
               variant="outline"
@@ -416,8 +415,8 @@ export function createTransportConnections(
         )}
         {hasSecretField && (
           <>
-            <div style={{ ...actionsStyle, alignItems: 'end' }}>
-              <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+            <div className="wm-inline-form-end">
+              <div className="wm-input-grow">
                 <Field
                   label={auth === 'password' ? '密码' : '私钥口令（可选）'}
                 >
@@ -429,40 +428,44 @@ export function createTransportConnections(
                     maxLength={4096}
                     autoComplete="off"
                     disabled={busy}
-                    style={inputStyle}
+                    className="wm-input-full"
                   />
                 </Field>
               </div>
               <Button
                 size="sm"
                 variant="outline"
+                className="wm-icon-btn"
+                aria-label={secretVisible ? '隐藏密码' : '显示密码'}
+                title={secretVisible ? '隐藏' : '显示'}
                 aria-pressed={secretVisible}
                 disabled={busy}
+                icon={
+                  secretVisible ? (
+                    <IconEyeOffOutlineRegular size={16} />
+                  ) : (
+                    <IconEyeOutlineRegular size={16} />
+                  )
+                }
                 onClick={() => setSecretVisible(!secretVisible)}
-              >
-                {secretVisible ? '隐藏' : '显示'}
-              </Button>
-            </div>
-            <label style={{ ...actionsStyle, ...detailStyle }}>
-              <input
-                type="checkbox"
-                name="remember-secret"
-                defaultChecked
-                disabled={busy}
-                style={{ margin: 0 }}
               />
-              {auth === 'key' ? '保存私钥口令' : '保存密码'}
-            </label>
+            </div>
+            <Checkbox
+              checked={rememberSecret}
+              onChange={setRememberSecret}
+              disabled={busy}
+              label={auth === 'key' ? '保存私钥口令' : '保存密码'}
+            />
           </>
         )}
         {confirmation?.status === 'credential_required' && (
-          <span role="alert" style={alertStyle}>
+          <StatusIndicator state="error" error>
             {confirmation.message}
-          </span>
+          </StatusIndicator>
         )}
         <Feedback connection={connection} confirmation={confirmation} />
-        <div style={actionsStyle}>
-          <Button type="submit" variant="primary" disabled={busy}>
+        <div className="wm-actions">
+          <Button type="submit" size="sm" variant="primary" disabled={busy}>
             {editing
               ? '保存更改'
               : confirmation?.status === 'confirm_host'
@@ -474,7 +477,12 @@ export function createTransportConnections(
           {connection.progress ? (
             <CancelConnection connection={connection} />
           ) : (
-            <Button variant="outline" disabled={busy} onClick={onClose}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={onClose}
+            >
               {editing ? '取消编辑' : '收起'}
             </Button>
           )}
@@ -484,7 +492,9 @@ export function createTransportConnections(
   }
 
   function SshConnections({ bridge, onBusy, busy, initialProfile }) {
-    const [profiles, setProfiles] = useState(null);
+    const [profiles, setProfiles] = useState(() =>
+      viewCache.get(sshProfilesCacheKey),
+    );
     const [selection, setSelection] = useState(
       initialProfile ? { mode: 'saved', id: initialProfile } : null,
     );
@@ -499,6 +509,7 @@ export function createTransportConnections(
         .transportProfiles()
         .then((result) => {
           if (id !== loading.current) return;
+          viewCache.set(sshProfilesCacheKey, result.ssh);
           setProfiles(result.ssh);
           setError('');
         })
@@ -526,6 +537,7 @@ export function createTransportConnections(
       try {
         const result = await operation();
         loading.current++;
+        viewCache.set(sshProfilesCacheKey, result.ssh);
         setProfiles(result.ssh);
         next();
       } catch (reason) {
@@ -553,11 +565,10 @@ export function createTransportConnections(
     }
 
     return (
-      <div style={detailSection}>
+      <div className="wm-stack">
         <SettingRow
           label="已保存的 SSH 主机"
           compact
-          last
           control={
             <Button
               ref={newButton}
@@ -571,13 +582,13 @@ export function createTransportConnections(
           }
         />
         {error && (
-          <span role="alert" style={alertStyle}>
+          <StatusIndicator state="error" error>
             {error}
-          </span>
+          </StatusIndicator>
         )}
         {selection?.id && profiles && !selected && (
-          <span role="status" style={detailStyle}>
-            所选 SSH 配置已删除，请重新选择。
+          <span role="status" className="wm-detail">
+            所选 SSH 配置已删除，请重新选择
           </span>
         )}
         {(selected || selection?.mode === 'new') && (
@@ -597,26 +608,26 @@ export function createTransportConnections(
             }
           />
         )}
-        {profiles && (
+        {profiles && profiles.length > 0 && (
           <AnimatedRows
             rowKeys={profiles.map(({ id }) => id)}
-            style={{ position: 'relative' }}
+            className="wm-animated-list"
           >
             {profiles.map((profile) => {
               const endpoint = address(profile.target);
               const { id, label } = profile;
               return (
-                <div key={id} data-row-key={id} style={{ paddingBlock: 4 }}>
+                <div
+                  key={id}
+                  data-row-key={id}
+                  className="wm-animated-item wm-animated-item-padded"
+                >
                   <SettingRow
                     compact
                     wrap
-                    label={
-                      <span style={{ overflowWrap: 'anywhere' }}>
-                        {label || endpoint}
-                      </span>
-                    }
+                    label={label || endpoint}
                     control={
-                      <div style={actionsStyle}>
+                      <div className="wm-actions">
                         <Button
                           size="sm"
                           variant="outline"
@@ -652,7 +663,7 @@ export function createTransportConnections(
                       </div>
                     }
                   >
-                    {label && <code style={valueStyle}>{endpoint}</code>}
+                    {label && <code className="wm-code">{endpoint}</code>}
                   </SettingRow>
                 </div>
               );
@@ -660,9 +671,9 @@ export function createTransportConnections(
           </AnimatedRows>
         )}
         {!profiles?.length && !error && (
-          <span role="status" style={detailStyle}>
+          <StatusIndicator state={profiles ? undefined : 'ongoing'}>
             {profiles ? '暂无保存的 SSH 主机' : '正在读取 SSH 主机…'}
-          </span>
+          </StatusIndicator>
         )}
       </div>
     );
@@ -715,9 +726,9 @@ export function createTransportConnections(
             );
           setStatus(
             !items.length
-              ? '请先在 Windows 中安装 WSL 发行版。'
+              ? '请先在 Windows 中安装 WSL 发行版'
               : requested && !next
-                ? '所选发行版已不可用，请重新选择。'
+                ? '所选发行版已不可用，请重新选择'
                 : '',
           );
         })
@@ -754,23 +765,26 @@ export function createTransportConnections(
     return (
       <form
         method="post"
-        style={detailSection}
+        className="wm-stack"
         onSubmit={submit}
         onChange={() => {
           setConfirmation(null);
           connection.reset();
         }}
       >
-        <div style={{ ...actionsStyle, alignItems: 'end' }}>
-          <div style={{ flex: '1 1 180px', minWidth: 0 }}>
-            <Field label="WSL 发行版">
-              <select
-                style={selectStyle}
-                required
-                disabled={busy || distros.length === 0}
+        <div className="wm-inline-form-end">
+          <div className="wm-input-grow">
+            <div className="wm-field wm-input-full">
+              <span className="wm-field-label">WSL 发行版</span>
+              <SelectMenu
+                label="WSL 发行版"
+                placeholder="选择发行版"
                 value={distro}
-                onChange={(event) => {
-                  const name = event.target.value;
+                disabled={busy || distros.length === 0}
+                options={distros.map((name) => ({ value: name, label: name }))}
+                onChange={(name) => {
+                  setConfirmation(null);
+                  connection.reset();
                   setDistro(name);
                   setExecutable(
                     name === initialDistro
@@ -780,17 +794,8 @@ export function createTransportConnections(
                         : '',
                   );
                 }}
-              >
-                <option value="" disabled>
-                  选择发行版
-                </option>
-                {distros.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+              />
+            </div>
           </div>
           <Button
             size="sm"
@@ -806,14 +811,14 @@ export function createTransportConnections(
           </Button>
         </div>
         {status && (
-          <span style={detailStyle} role="status">
+          <StatusIndicator state={loading ? 'ongoing' : undefined}>
             {status}
-          </span>
+          </StatusIndicator>
         )}
         {error && (
-          <span style={alertStyle} role="alert">
+          <StatusIndicator state="error" error>
             {error}
-          </span>
+          </StatusIndicator>
         )}
         {distros.length > 0 && (
           <>
@@ -825,13 +830,14 @@ export function createTransportConnections(
                 maxLength={4096}
                 autoComplete="off"
                 disabled={busy}
-                style={inputStyle}
+                className="wm-input-full"
               />
             </Field>
             <Feedback connection={connection} confirmation={confirmation} />
-            <div style={actionsStyle}>
+            <div className="wm-actions">
               <Button
                 type="submit"
+                size="sm"
                 variant="primary"
                 disabled={busy || !distro}
               >

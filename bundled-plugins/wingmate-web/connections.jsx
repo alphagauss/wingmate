@@ -1,4 +1,8 @@
-import { detailHeading, detailSection } from './preinstalled.tsx';
+/**
+ * Wingmate 后台服务详情页主体：分享此主机、连接主机、已配对设备。
+ * 对齐 DSH 0.2.2-rc.5 SettingsCard 材质、原语控件与低重绘动效约束。
+ */
+
 import { createTransportConnections } from './transport-connections.jsx';
 
 const tabLabels = {
@@ -6,34 +10,20 @@ const tabLabels = {
   connect: '连接主机',
   devices: '已配对设备',
 };
-const panels = { display: 'grid', gap: 16 };
-const section = {
-  ...detailSection,
-  borderTop: '0.5px solid var(--dsw-alias-border-l2)',
-  paddingTop: 14,
-};
-const inset = {
-  ...detailSection,
-  padding: '12px 16px',
-  background: 'var(--dsw-alias-bg-module-platform)',
-  borderRadius: 'var(--dsw-radius-md)',
-};
-const selectStyle = {
-  minHeight: 28,
-  maxWidth: '100%',
-  border: '1px solid var(--dsw-alias-border-l2)',
-  borderRadius: 'var(--dsw-radius-sm)',
-  background: 'var(--dsw-alias-bg-layer-3)',
-  color: 'var(--dsw-alias-label-primary)',
-  font: 'inherit',
-  fontSize: 13,
-  padding: '0 6px',
-};
+
 const stages = {
   check: '正在检查 cloudflared…',
   extract: '正在解压 cloudflared…',
   verify: '正在校验 cloudflared…',
   connect: '正在连接 Cloudflare…',
+};
+
+const cacheKeys = {
+  tab: 'connections.tab',
+  mode: 'connections.mode',
+  status: 'connections.status',
+  method: 'connections.connectMethod',
+  savedHosts: 'connections.savedHosts',
 };
 
 let scanId = 0;
@@ -61,70 +51,40 @@ function currentPairing(pairing, id) {
     : null;
 }
 
-export function createConnectionDetails(react, primitives, SettingRow, styles) {
+export function createConnectionDetails(react, primitives, ui, viewCache) {
   const { createElement: h, useEffect, useId, useRef, useState } = react;
   const {
     AnimatedRows,
     Button,
-    IconTrashOutlineRegular,
+    IconCheckOutlineRegular,
+    IconCopyOutlineRegular,
+    IconEyeOffOutlineRegular,
+    IconEyeOutlineRegular,
     Input,
     Modal,
+    SegmentedControl,
     SegmentedTabs,
+    StateDot,
     Switch,
+    Tag,
+    writeClipboard,
   } = primitives;
-  const { actionsStyle, alertStyle, detailStyle, valueStyle } = styles;
-
-  function RemoveRecord({ name, disabled, onClick }) {
-    const label = '删除 ' + name;
-    return (
-      <Button
-        size="sm"
-        variant="ghost"
-        icon={<IconTrashOutlineRegular size={16} />}
-        title={label}
-        aria-label={label}
-        disabled={disabled}
-        onClick={onClick}
-      />
-    );
-  }
+  const {
+    CopyButton,
+    DisclosureSection,
+    ProgressBar,
+    RemoveRecord,
+    SelectMenu,
+    SettingRow,
+    StatusIndicator,
+  } = ui;
 
   const { SshConnections, WslConnections } = createTransportConnections(
     react,
     primitives,
-    SettingRow,
-    RemoveRecord,
-    { ...styles, inset, selectStyle },
+    ui,
+    viewCache,
   );
-
-  function Copy({ value, children = '复制链接' }) {
-    const [message, setMessage] = useState('');
-    useEffect(() => setMessage(''), [value]);
-    return (
-      <div style={detailSection}>
-        <div style={actionsStyle}>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(value);
-                setMessage('已复制');
-              } catch {
-                setMessage('请手动复制');
-              }
-            }}
-          >
-            {children}
-          </Button>
-          <span style={detailStyle} role="status">
-            {message}
-          </span>
-        </div>
-        {message === '请手动复制' && <code style={valueStyle}>{value}</code>}
-      </div>
-    );
-  }
 
   function Pairing({ pairing }) {
     const [address, setAddress] = useState('');
@@ -132,56 +92,50 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const entry =
       entries.find((item) => new URL(item.url).origin === address) ??
       entries[0];
+    const origin = new URL(entry.url).origin;
+
     return (
-      <div
-        style={{
-          ...inset,
-          gridTemplateColumns:
-            'repeat(auto-fit, minmax(min(100%, 140px), 1fr))',
-          alignItems: 'center',
-        }}
-      >
-        <img
-          width={116}
-          height={116}
-          style={{ background: 'white' }}
-          alt="配对二维码"
-          src={'data:image/svg+xml,' + encodeURIComponent(entry.qr)}
-        />
-        <div style={{ ...detailSection, minWidth: 0 }}>
+      <div className="wm-inset wm-pairing wm-reveal">
+        <div className="wm-qr-frame">
+          <img
+            width={112}
+            height={112}
+            className="wm-qr-img"
+            alt="配对二维码"
+            src={'data:image/svg+xml,' + encodeURIComponent(entry.qr)}
+          />
+        </div>
+        <div className="wm-pairing-info">
           {entries.length > 1 ? (
-            <select
-              aria-label="配对地址"
-              style={selectStyle}
-              value={new URL(entry.url).origin}
-              onChange={(event) => setAddress(event.target.value)}
-            >
-              {entries.map((item) => {
-                const origin = new URL(item.url).origin;
-                return (
-                  <option key={origin} value={origin}>
-                    {origin}
-                  </option>
-                );
+            <SelectMenu
+              label="配对地址"
+              value={origin}
+              options={entries.map((item) => {
+                const itemOrigin = new URL(item.url).origin;
+                return { value: itemOrigin, label: itemOrigin };
               })}
-            </select>
+              onChange={setAddress}
+            />
           ) : (
-            <code style={valueStyle}>{new URL(entry.url).origin}</code>
+            <code className="wm-code">{origin}</code>
           )}
-          <span style={detailStyle}>
+          <span className="wm-muted wm-tabular">
             可用一次 · {inviteTime(pairing.expires)} 到期
           </span>
-          <Copy value={entry.url} />
+          <CopyButton value={entry.url} />
         </div>
       </div>
     );
   }
 
   function NamedTunnel({ tunnel, expanded, pending, run }) {
-    const details = useRef(null);
+    const [open, setOpen] = useState(() =>
+      Boolean(expanded || !tunnel.hostname),
+    );
     const [notice, setNotice] = useState('');
+
     useEffect(() => {
-      if (expanded || !tunnel.hostname) details.current.open = true;
+      if (expanded || !tunnel.hostname) setOpen(true);
     }, [expanded, tunnel.hostname]);
 
     async function save(event) {
@@ -197,25 +151,20 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         })
       ) {
         form.elements.namedItem('token').value = '';
-        setNotice('已保存，下次开启或重启隧道时生效。');
+        setNotice('已保存，下次开启或重启隧道时生效');
       }
     }
 
     return (
-      <details ref={details} style={inset}>
-        <summary style={{ cursor: 'pointer' }}>
-          具名隧道配置{' '}
-          <span style={detailStyle}>
-            {tunnel.hostname ? '已配置' : '未配置'}
-          </span>
-        </summary>
-        <form
-          method="post"
-          style={{ ...detailSection, marginTop: 12, maxWidth: 420 }}
-          onSubmit={save}
-        >
-          <label style={detailSection}>
-            公开域名
+      <DisclosureSection
+        title="具名隧道配置"
+        summary={tunnel.hostname ? '已配置' : '未配置'}
+        open={open}
+        onToggle={() => setOpen((prev) => !prev)}
+      >
+        <form method="post" className="wm-stack wm-form-narrow" onSubmit={save}>
+          <label className="wm-field">
+            <span className="wm-field-label">公开域名</span>
             <Input
               name="hostname"
               key={tunnel.hostname}
@@ -225,16 +174,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               spellCheck={false}
               autoComplete="off"
               disabled={pending}
+              className="wm-input-full"
             />
           </label>
-          <label style={detailSection}>
-            Tunnel Token
+          <label className="wm-field">
+            <span className="wm-field-label">Tunnel Token</span>
             <Input
               name="token"
               type="password"
               autoComplete="off"
               disabled={pending}
               required={!tunnel.hostname}
+              className="wm-input-full"
               placeholder={
                 tunnel.hostname
                   ? '留空保留已保存的 Token'
@@ -242,16 +193,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               }
             />
           </label>
-          <div style={detailSection}>
-            <span style={detailStyle}>Cloudflare 发布路由的 Service URL</span>
-            <code style={valueStyle}>
+          <div className="wm-field">
+            <span className="wm-field-label">
+              Cloudflare 发布路由的 Service URL
+            </span>
+            <code className="wm-code">
               {tunnel.named_service ?? '本机 Web 入口不可用'}
             </code>
             {tunnel.named_service && (
-              <Copy value={tunnel.named_service}>复制地址</Copy>
+              <CopyButton value={tunnel.named_service}>复制地址</CopyButton>
             )}
           </div>
-          <div style={actionsStyle}>
+          <div className="wm-actions">
             <Button
               type="submit"
               size="sm"
@@ -260,12 +213,14 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             >
               保存配置
             </Button>
-            <span role="status" style={detailStyle}>
-              {notice}
-            </span>
+            {notice && (
+              <span role="status" className="wm-detail">
+                {notice}
+              </span>
+            )}
           </div>
         </form>
-      </details>
+      </DisclosureSection>
     );
   }
 
@@ -292,15 +247,21 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }
 
     return (
-      <div style={detailSection}>
+      <div className="wm-stack">
         <SettingRow
-          label="局域网密码"
-          last
+          label={
+            <>
+              <span>局域网密码</span>
+              <Tag tone={enabled ? 'success' : 'neutral'}>
+                {enabled ? '已设置' : '未设置'}
+              </Tag>
+            </>
+          }
           compact
           wrap
           control={
             !editing && (
-              <div style={actionsStyle}>
+              <div className="wm-actions">
                 <Button
                   size="sm"
                   variant="outline"
@@ -317,6 +278,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   <Button
                     size="sm"
                     variant="ghost"
+                    className="wm-danger-outline"
                     disabled={pending}
                     onClick={() => {
                       setNotice('');
@@ -334,17 +296,16 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             )
           }
         >
-          <span style={detailStyle}>{enabled ? '已设置' : '未设置'}</span>
           {notice && (
-            <span style={detailStyle} role="status">
+            <span className="wm-detail" role="status">
               {notice}
             </span>
           )}
         </SettingRow>
         {editing && (
-          <form method="post" style={inset} onSubmit={save}>
-            <div style={actionsStyle}>
-              <div style={{ flex: '1 1 180px', minWidth: 0, display: 'grid' }}>
+          <form method="post" className="wm-inset wm-reveal" onSubmit={save}>
+            <div className="wm-inline-form">
+              <div className="wm-input-grow">
                 <Input
                   name="password"
                   type={showPassword ? 'text' : 'password'}
@@ -356,25 +317,33 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   minLength={8}
                   maxLength={256}
                   disabled={pending}
-                  style={{ width: '100%', minWidth: 0 }}
+                  className="wm-input-full"
                 />
               </div>
               <Button
                 size="sm"
                 variant="outline"
+                className="wm-icon-btn"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                title={showPassword ? '隐藏' : '显示'}
                 aria-pressed={showPassword}
                 disabled={pending}
+                icon={
+                  showPassword ? (
+                    <IconEyeOffOutlineRegular size={16} />
+                  ) : (
+                    <IconEyeOutlineRegular size={16} />
+                  )
+                }
                 onClick={() => setShowPassword(!showPassword)}
-              >
-                {showPassword ? '隐藏' : '显示'}
-              </Button>
+              />
             </div>
-            <span style={detailStyle}>
+            <span className="wm-muted">
               {local
-                ? '局域网内其他设备可用此密码登录，同时可在标题栏连接面板查看。'
-                : '局域网内其他设备可用此密码登录；主机仅保存校验值，不提供明文查看。'}
+                ? '局域网内其他设备可用此密码登录，同时可在标题栏连接面板查看'
+                : '局域网内其他设备可用此密码登录；主机仅保存校验值，不提供明文查看'}
             </span>
-            <div style={actionsStyle}>
+            <div className="wm-actions">
               <Button
                 size="sm"
                 type="submit"
@@ -413,9 +382,21 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     run,
     confirm,
   }) {
+    const modeId = useId();
+    const durationId = useId();
+    const [localCopied, setLocalCopied] = useState(false);
     const [localNotice, setLocalNotice] = useState('');
     const [localLink, setLocalLink] = useState('');
     const [duration, setDuration] = useState('5m');
+    const localTimer = useRef(null);
+
+    useEffect(
+      () => () => {
+        if (localTimer.current !== null) clearTimeout(localTimer.current);
+      },
+      [],
+    );
+
     const local = Boolean(bridge.connectRemote);
     const access = local ? 'local' : status.access;
     const tunnel = status.tunnel;
@@ -428,6 +409,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const percent = progress?.total
       ? Math.min(100, Math.floor((progress.received * 100) / progress.total))
       : undefined;
+
     const tunnelStatus =
       tunnel?.error ??
       (progress?.stage === 'download'
@@ -438,6 +420,23 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           (running
             ? `运行中 · ${tunnel.mode === 'named' ? '具名隧道' : '临时隧道'}`
             : '已关闭')));
+
+    const tunnelDot = tunnel?.error
+      ? 'error'
+      : progress
+        ? 'ongoing'
+        : running
+          ? 'done'
+          : 'idle';
+
+    const tunnelTag = tunnel?.error
+      ? { label: '异常', tone: 'danger' }
+      : progress
+        ? { label: '准备中', tone: 'warning' }
+        : running
+          ? { label: '运行中', tone: 'success' }
+          : { label: '已关闭', tone: 'neutral' };
+
     const startLabel = switching
       ? '切换并重启'
       : replacingQuick
@@ -467,128 +466,160 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       setLocalLink('');
       const reply = await run({ action: 'pair_local' });
       if (!reply?.pairing_url) return;
-      try {
-        await navigator.clipboard.writeText(reply.pairing_url);
+      const ok = writeClipboard
+        ? await writeClipboard(reply.pairing_url)
+        : await navigator.clipboard
+            ?.writeText(reply.pairing_url)
+            .then(() => true)
+            .catch(() => false);
+      if (ok) {
+        setLocalCopied(true);
         setLocalNotice('已复制 · 5 分钟内可用一次');
-      } catch {
+        if (localTimer.current !== null) clearTimeout(localTimer.current);
+        localTimer.current = setTimeout(() => {
+          localTimer.current = null;
+          setLocalCopied(false);
+        }, 1200);
+      } else {
         setLocalLink(reply.pairing_url);
         setLocalNotice('请手动复制 · 5 分钟内可用一次');
       }
     }
 
     return (
-      <div style={panels}>
-        {local && (
-          <section aria-label="本机浏览器">
+      <div className="wm-stack-lg">
+        <section aria-label="局域网分享" className="wm-card">
+          {local && (
             <SettingRow
               label="本机浏览器"
-              last
               compact
+              wrap
               control={
                 <Button
                   size="sm"
                   variant="outline"
                   aria-label="复制本机配对链接"
                   disabled={pending || !status.local_address}
+                  icon={
+                    localCopied ? (
+                      <IconCheckOutlineRegular size={14} />
+                    ) : (
+                      <IconCopyOutlineRegular size={14} />
+                    )
+                  }
                   onClick={localPair}
                 >
-                  复制配对链接
+                  {localCopied ? '已复制' : '复制配对链接'}
                 </Button>
               }
             >
-              <code style={valueStyle}>
+              <code className="wm-code">
                 {status.local_address
                   ? `http://${status.local_address}`
                   : '本机 Web 入口不可用'}
               </code>
               {localNotice && (
-                <span style={detailStyle} role="status">
+                <span className="wm-muted" role="status">
                   {localNotice}
                 </span>
               )}
-              {localLink && <code style={valueStyle}>{localLink}</code>}
+              {localLink && <code className="wm-code">{localLink}</code>}
             </SettingRow>
-          </section>
-        )}
-        <section aria-label="局域网分享" style={section}>
-          <SettingRow
-            label="局域网分享"
-            last
-            compact
-            control={
-              <Switch
-                label="允许局域网访问"
-                checked={Boolean(status.address)}
-                disabled={pending}
-                onChange={(enabled) =>
-                  enabled
-                    ? run({ action: 'enable', address: null })
-                    : confirm(
-                        '关闭局域网分享',
-                        access === 'lan'
-                          ? '你当前正通过局域网连接，关闭后会立即断开。'
-                          : '当前局域网连接会断开。',
-                        { action: 'disable' },
-                      )
-                }
+          )}
+          <div className={local ? 'wm-sub-block' : 'wm-stack'}>
+            <SettingRow
+              label={
+                <>
+                  <span>局域网分享</span>
+                  <Tag tone={status.address ? 'success' : 'neutral'}>
+                    {status.address ? '已开启' : '已关闭'}
+                  </Tag>
+                </>
+              }
+              compact
+              control={
+                <Switch
+                  label="允许局域网访问"
+                  checked={Boolean(status.address)}
+                  disabled={pending}
+                  onChange={(enabled) =>
+                    enabled
+                      ? run({ action: 'enable', address: null })
+                      : confirm(
+                          '关闭局域网分享',
+                          access === 'lan'
+                            ? '你当前正通过局域网连接，关闭后会立即断开。'
+                            : '当前局域网连接会断开。',
+                          { action: 'disable' },
+                        )
+                  }
+                />
+              }
+            >
+              <span className="wm-muted">通过 HTTP 连接，适用于可信网络</span>
+            </SettingRow>
+            <div className="wm-sub-block">
+              <LanPassword
+                enabled={Boolean(status.lan_password_enabled)}
+                local={local}
+                pending={pending}
+                run={run}
+                confirm={confirm}
               />
-            }
-          >
-            <span style={detailStyle}>通过 HTTP 连接，适用于可信网络。</span>
-          </SettingRow>
-          <div style={{ display: 'grid', gap: 10, paddingInlineStart: 12 }}>
-            <LanPassword
-              enabled={Boolean(status.lan_password_enabled)}
-              local={local}
-              pending={pending}
-              run={run}
-              confirm={confirm}
-            />
-            {status.address && (
-              <SettingRow
-                label="局域网配对"
-                last
-                compact
-                control={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => run({ action: 'pair' })}
-                  >
-                    {lanPair ? '重新生成' : '生成配对链接'}
-                  </Button>
-                }
-              >
-                {addresses.map((address) => (
-                  <code key={address} style={valueStyle}>
-                    http://{address}
-                  </code>
-                ))}
-              </SettingRow>
-            )}
+              {status.address && (
+                <SettingRow
+                  label="局域网配对"
+                  compact
+                  wrap
+                  control={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={pending}
+                      onClick={() => run({ action: 'pair' })}
+                    >
+                      {lanPair ? '重新生成' : '生成配对链接'}
+                    </Button>
+                  }
+                >
+                  {addresses.map((address) => (
+                    <code key={address} className="wm-code">
+                      http://{address}
+                    </code>
+                  ))}
+                </SettingRow>
+              )}
+              {lanPair && <Pairing pairing={lanPair} />}
+            </div>
           </div>
-          {lanPair && <Pairing pairing={lanPair} />}
         </section>
-        <section aria-label="公网隧道" style={section}>
+
+        <section aria-label="公网隧道" className="wm-card">
           <SettingRow
-            label="公网隧道"
-            last
+            label={
+              <>
+                <span>公网隧道</span>
+                {tunnel && <Tag tone={tunnelTag.tone}>{tunnelTag.label}</Tag>}
+              </>
+            }
             compact
             wrap
             control={
               tunnel && (
-                <div style={actionsStyle}>
-                  <select
-                    aria-label="隧道模式"
-                    style={selectStyle}
-                    value={selectedMode}
-                    disabled={pending || Boolean(progress)}
-                    onChange={(event) => setMode(event.target.value)}
-                  >
-                    <option value="quick">临时隧道</option>
-                    <option value="named">具名隧道</option>
-                  </select>
+                <div className="wm-actions">
+                  <div className="wm-segmented-inline">
+                    <SegmentedControl
+                      id={modeId}
+                      label="隧道模式"
+                      value={selectedMode}
+                      disabled={pending || Boolean(progress)}
+                      options={[
+                        { value: 'quick', label: '临时隧道' },
+                        { value: 'named', label: '具名隧道' },
+                      ]}
+                      onChange={setMode}
+                    />
+                  </div>
                   {!progress && !(named && !tunnel.hostname) && (
                     <Button
                       size="sm"
@@ -606,6 +637,8 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   {tunnel.mode && (
                     <Button
                       size="sm"
+                      variant="outline"
+                      className="wm-danger-outline"
                       disabled={pending}
                       onClick={() => {
                         setMode(selectedMode);
@@ -621,14 +654,25 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               )
             }
           >
-            <span style={detailStyle} role="status">
-              {tunnel ? tunnelStatus : '请更新 Wingmate 管理服务'}
-            </span>
-            {tunnel?.url && <code style={valueStyle}>{tunnel.url}</code>}
+            <StatusIndicator
+              state={tunnel ? tunnelDot : 'warning'}
+              error={Boolean(tunnel?.error)}
+            >
+              <span className="wm-tabular">
+                {tunnel ? tunnelStatus : '请更新 Wingmate 管理服务'}
+              </span>
+            </StatusIndicator>
+            {tunnel?.url && <code className="wm-code">{tunnel.url}</code>}
           </SettingRow>
+
           {progress?.stage === 'download' && (
-            <progress aria-label="连接器下载进度" max={100} value={percent} />
+            <ProgressBar
+              label="连接器下载进度"
+              max={percent === undefined ? undefined : 100}
+              value={percent}
+            />
           )}
+
           {tunnel && (
             <>
               {named ? (
@@ -641,82 +685,86 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               ) : (
                 running &&
                 !switching && (
-                  <span style={detailStyle}>
-                    临时隧道重启后会分配新地址，需要重新配对。
+                  <span className="wm-muted">
+                    临时隧道重启后会分配新地址，需要重新配对
                   </span>
                 )
               )}
               {((running && !switching) ||
                 (named && status.tunnel_invite_expires_at)) && (
-                <SettingRow
-                  label="公网配对"
-                  compact
-                  last
-                  wrap
-                  control={
-                    <div style={actionsStyle}>
-                      {running && !switching && (
-                        <>
-                          {named && (
-                            <select
-                              aria-label="邀请有效期"
-                              style={selectStyle}
-                              value={duration}
+                <div className="wm-sub-block">
+                  <SettingRow
+                    label="公网配对"
+                    compact
+                    wrap
+                    control={
+                      <div className="wm-actions">
+                        {running && !switching && (
+                          <>
+                            {named && (
+                              <div className="wm-segmented-inline">
+                                <SegmentedControl
+                                  id={durationId}
+                                  label="邀请有效期"
+                                  value={duration}
+                                  disabled={pending}
+                                  options={[
+                                    { value: '5m', label: '5 分钟' },
+                                    { value: '24h', label: '24 小时' },
+                                  ]}
+                                  onChange={setDuration}
+                                />
+                              </div>
+                            )}
+                            <Button
+                              size="sm"
+                              variant="primary"
                               disabled={pending}
-                              onChange={(event) =>
-                                setDuration(event.target.value)
+                              onClick={() =>
+                                run({
+                                  action: 'tunnel_pair',
+                                  long_lived: named && duration === '24h',
+                                })
                               }
                             >
-                              <option value="5m">5 分钟</option>
-                              <option value="24h">24 小时</option>
-                            </select>
-                          )}
+                              {publicPair ||
+                              (named && status.tunnel_invite_expires_at)
+                                ? '重新生成'
+                                : '生成配对链接'}
+                            </Button>
+                          </>
+                        )}
+                        {named && status.tunnel_invite_expires_at && (
                           <Button
                             size="sm"
-                            variant="primary"
+                            variant="outline"
+                            className="wm-danger-outline"
                             disabled={pending}
-                            onClick={() =>
-                              run({
-                                action: 'tunnel_pair',
-                                long_lived: named && duration === '24h',
-                              })
-                            }
+                            onClick={() => run({ action: 'tunnel_revoke' })}
                           >
-                            {publicPair ||
-                            (named && status.tunnel_invite_expires_at)
-                              ? '重新生成'
-                              : '生成配对链接'}
+                            撤销邀请
                           </Button>
-                        </>
-                      )}
-                      {named && status.tunnel_invite_expires_at && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={pending}
-                          onClick={() => run({ action: 'tunnel_revoke' })}
-                        >
-                          撤销邀请
-                        </Button>
-                      )}
-                    </div>
-                  }
-                >
-                  <span style={detailStyle}>
-                    {named && status.tunnel_invite_expires_at
-                      ? `未使用的邀请 · ${inviteTime(status.tunnel_invite_expires_at)} 到期`
-                      : `可用一次 · ${named && duration === '24h' ? '24 小时' : '5 分钟'}有效`}
-                  </span>
-                </SettingRow>
+                        )}
+                      </div>
+                    }
+                  >
+                    <span className="wm-muted wm-tabular">
+                      {named && status.tunnel_invite_expires_at
+                        ? `未使用的邀请 · ${inviteTime(status.tunnel_invite_expires_at)} 到期`
+                        : `可用一次 · ${named && duration === '24h' ? '24 小时' : '5 分钟'}有效`}
+                    </span>
+                  </SettingRow>
+                </div>
               )}
               {!switching && publicPair && <Pairing pairing={publicPair} />}
             </>
           )}
         </section>
+
         {status.web_error && (
-          <div role="alert" style={alertStyle}>
+          <StatusIndicator state="error" error>
             {status.web_error}
-          </div>
+          </StatusIndicator>
         )}
       </div>
     );
@@ -732,6 +780,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const active = useRef(null);
+
     useEffect(() => {
       const reportHost = (id, host) => {
         if (active.current?.id !== id) return;
@@ -787,7 +836,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         }
         const result = scan.count
           ? `找到 ${scan.count} 台主机`
-          : '未发现主机，请确认在同一局域网且已开启分享。';
+          : '未发现主机，请确认在同一局域网且已开启分享';
         setScanStatus(timedOut ? `搜索超时 · ${result}` : result);
       } catch (reason) {
         if (active.current === scan) setScanStatus(String(reason));
@@ -846,7 +895,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           {auth?.row === row &&
             (auth.needs_pairing || auth.mode === 'pair') && (
               <form
-                style={actionsStyle}
+                className="wm-inset wm-inline-form wm-reveal"
                 onSubmit={(event) => {
                   event.preventDefault();
                   connect(
@@ -859,15 +908,23 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   );
                 }}
               >
-                <Input
-                  name="invitation"
-                  type="url"
-                  required
-                  autoComplete="off"
-                  aria-label="此入口的配对链接"
-                  placeholder="此入口的配对链接"
-                />
-                <Button size="sm" type="submit" disabled={busy}>
+                <div className="wm-input-grow">
+                  <Input
+                    name="invitation"
+                    type="url"
+                    required
+                    autoComplete="off"
+                    aria-label="此入口的配对链接"
+                    placeholder="粘贴此入口的配对链接"
+                    className="wm-input-full"
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  type="submit"
+                  variant="primary"
+                  disabled={busy}
+                >
                   配对
                 </Button>
               </form>
@@ -875,7 +932,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           {auth?.row === row && auth.needs_password && (
             <form
               method="post"
-              style={inset}
+              className="wm-inset wm-inline-form wm-reveal"
               onSubmit={(event) => {
                 event.preventDefault();
                 const password =
@@ -891,7 +948,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 password.value = '';
               }}
             >
-              <div style={actionsStyle}>
+              <div className="wm-input-grow">
                 <Input
                   name="password"
                   type={showPassword ? 'text' : 'password'}
@@ -902,29 +959,34 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                   required
                   maxLength={256}
                   disabled={busy}
+                  className="wm-input-full"
                 />
-                <Button
-                  size="sm"
-                  aria-pressed={showPassword}
-                  onClick={() => setShowPassword(!showPassword)}
-                >
-                  {showPassword ? '隐藏密码' : '显示密码'}
-                </Button>
-                <Button
-                  size="sm"
-                  type="submit"
-                  variant="primary"
-                  disabled={busy}
-                >
-                  连接
-                </Button>
               </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="wm-icon-btn"
+                aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                title={showPassword ? '隐藏密码' : '显示密码'}
+                aria-pressed={showPassword}
+                onClick={() => setShowPassword(!showPassword)}
+                icon={
+                  showPassword ? (
+                    <IconEyeOffOutlineRegular size={16} />
+                  ) : (
+                    <IconEyeOutlineRegular size={16} />
+                  )
+                }
+              />
+              <Button size="sm" type="submit" variant="primary" disabled={busy}>
+                连接
+              </Button>
             </form>
           )}
           {error?.row === row && (
-            <div style={alertStyle} role="alert">
+            <StatusIndicator state="error" error>
               {error.message}
-            </div>
+            </StatusIndicator>
           )}
         </>
       );
@@ -932,15 +994,17 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
 
     function hostRow({ origin, name, host_id }, row) {
       return (
-        <div key={row} data-row-key={origin}>
+        <div
+          key={origin}
+          data-row-key={origin}
+          className="wm-animated-item wm-animated-item-padded wm-stack"
+        >
           <SettingRow
-            label={
-              <span style={{ overflowWrap: 'anywhere' }}>{name || origin}</span>
-            }
+            label={name || origin}
             compact
             wrap
             control={
-              <div style={actionsStyle}>
+              <div className="wm-actions">
                 <Button
                   size="sm"
                   variant="outline"
@@ -960,7 +1024,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               </div>
             }
           >
-            {name && <code style={valueStyle}>{origin}</code>}
+            {name && <code className="wm-code">{origin}</code>}
           </SettingRow>
           {authFor(row)}
         </div>
@@ -968,25 +1032,25 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     }
 
     return (
-      <div style={panels}>
+      <div className="wm-stack-lg">
         <form
           method="post"
-          style={detailSection}
+          className="wm-stack"
           onSubmit={(event) => {
             event.preventDefault();
             connect(address, '');
           }}
         >
-          <h2 style={detailHeading}>连接地址或配对链接</h2>
-          <div style={actionsStyle}>
-            <div style={{ flex: '1 1 220px', minWidth: 0, display: 'grid' }}>
+          <h3 className="wm-sub-title">连接地址或配对链接</h3>
+          <div className="wm-inline-form">
+            <div className="wm-input-grow">
               <Input
                 aria-label="连接地址或配对链接"
                 type="url"
                 required
                 autoComplete="off"
                 placeholder="http://192.168.1.10:8746 或 https://域名/"
-                style={{ width: '100%', minWidth: 0 }}
+                className="wm-input-full"
                 value={address}
                 disabled={busy}
                 onChange={(event) => {
@@ -996,23 +1060,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 }}
               />
             </div>
-            <Button type="submit" variant="primary" disabled={busy}>
+            <Button type="submit" size="sm" variant="primary" disabled={busy}>
               连接
             </Button>
           </div>
-          {busy && (
-            <span style={detailStyle} role="status">
-              正在连接…
-            </span>
-          )}
+          {busy && <StatusIndicator state="ongoing">正在连接…</StatusIndicator>}
         </form>
         {authFor('')}
         {authFor('saved')}
-        <section aria-label="局域网主机" style={detailSection}>
+        <section aria-label="局域网主机" className="wm-sub-block">
           <SettingRow
             label="局域网主机"
             compact
-            last
             control={
               <Button
                 size="sm"
@@ -1024,28 +1083,134 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               </Button>
             }
           >
-            <span style={detailStyle} role="status">
-              {scanStatus || '搜索同一网络中的 Wingmate 主机。'}
-            </span>
+            <StatusIndicator state={searching ? 'ongoing' : undefined}>
+              {scanStatus || '搜索同一网络中的 Wingmate 主机'}
+            </StatusIndicator>
           </SettingRow>
-          {hosts.map((host) => hostRow(host, `scan:${host.origin}`))}
+          {hosts.length > 0 && (
+            <AnimatedRows
+              rowKeys={hosts.map((host) => host.origin)}
+              className="wm-animated-list"
+            >
+              {hosts.map((host) => hostRow(host, `scan:${host.origin}`))}
+            </AnimatedRows>
+          )}
         </section>
       </div>
     );
   }
 
+  function SavedHostRow({ host, busy, removing, routeName, select, remove }) {
+    const [open, setOpen] = useState(false);
+    const [primary] = host.routes;
+    const routes = host.routes.map((route) => ({
+      ...route,
+      mode: host.advertised?.find((item) => item.origin === route.origin)?.kind,
+    }));
+    for (const item of host.advertised || []) {
+      if (!routes.some((route) => route.origin === item.origin))
+        routes.push({
+          kind: 'web',
+          mode: item.kind,
+          origin: item.origin,
+          unpaired: true,
+        });
+    }
+    const name =
+      host.name || primary.origin || primary.address || primary.distro;
+    const routeSummary = [...new Set(routes.map(routeName))].join(' · ');
+
+    return (
+      <div
+        data-row-key={host.host_id}
+        className="wm-animated-item wm-animated-item-padded wm-stack"
+      >
+        <SettingRow
+          label={name}
+          compact
+          wrap
+          control={
+            <div className="wm-actions">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || removing}
+                onClick={() => select(primary, host.host_id, 'auto')}
+              >
+                连接
+              </Button>
+              <RemoveRecord
+                name={name}
+                disabled={busy || removing}
+                onClick={() => remove(host.host_id)}
+              />
+            </div>
+          }
+        >
+          <DisclosureSection
+            variant="inline"
+            title={routeSummary}
+            open={open}
+            onToggle={() => setOpen((prev) => !prev)}
+          >
+            <CopyButton value={host.host_id}>
+              复制主机 ID · {host.host_id.slice(0, 8)}
+            </CopyButton>
+            <div className="wm-route-list">
+              {routes.map((route) => {
+                const endpoint = route.origin || route.address || route.distro;
+                return (
+                  <div
+                    key={route.origin || route.profile_id || route.distro}
+                    className="wm-route-item"
+                  >
+                    <div className="wm-route-meta">
+                      <Tag tone="neutral">{routeName(route)}</Tag>
+                      {route.unpaired && <Tag tone="warning">需配对</Tag>}
+                      <code className="wm-code">{endpoint}</code>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy || removing}
+                      onClick={() =>
+                        select(
+                          route,
+                          host.host_id,
+                          route.unpaired ? 'pair' : 'exact',
+                        )
+                      }
+                    >
+                      {route.unpaired ? '配对' : '连接'}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </DisclosureSection>
+        </SettingRow>
+      </div>
+    );
+  }
+
   function SavedHosts({ bridge, busy, select }) {
-    const [hosts, setHosts] = useState([]);
+    const [hosts, setHosts] = useState(
+      () => viewCache.get(cacheKeys.savedHosts) ?? [],
+    );
     const [error, setError] = useState('');
     const [removing, setRemoving] = useState(false);
     const request = useRef(0);
+
     useEffect(() => {
       function refresh() {
         const id = ++request.current;
         bridge
           .connectionHistory()
           .then((items) => {
-            if (id === request.current) setHosts(items);
+            if (id === request.current) {
+              viewCache.set(cacheKeys.savedHosts, items);
+              setHosts(items);
+            }
           })
           .catch((reason) => {
             if (id === request.current) setError(String(reason));
@@ -1060,6 +1225,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         window.removeEventListener('wingmate:connection-records', refresh);
       };
     }, [bridge]);
+
     function routeName(route) {
       const label = { lan: '局域网', quick: '临时隧道', named: '具名隧道' }[
         route.mode
@@ -1073,12 +1239,16 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
           : route.kind.toUpperCase())
       );
     }
+
     async function remove(key) {
       setRemoving(true);
       const id = ++request.current;
       try {
         const items = await bridge.forgetHost(key);
-        if (id === request.current) setHosts(items);
+        if (id === request.current) {
+          viewCache.set(cacheKeys.savedHosts, items);
+          setHosts(items);
+        }
         setError('');
       } catch (reason) {
         setError(String(reason));
@@ -1086,89 +1256,37 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         setRemoving(false);
       }
     }
+
+    if (!hosts.length && !error) return null;
+
     return (
-      <section aria-label="我的主机" style={detailSection}>
-        <h2 style={detailHeading}>我的主机</h2>
+      <section aria-label="我的主机" className="wm-card">
+        <div className="wm-card-head">
+          <div className="wm-card-title-group">
+            <h2 className="wm-section-title">我的主机</h2>
+            <Tag tone="neutral">{hosts.length}</Tag>
+          </div>
+        </div>
         {error && (
-          <span style={alertStyle} role="alert">
+          <StatusIndicator state="error" error>
             {error}
-          </span>
+          </StatusIndicator>
         )}
-        <AnimatedRows rowKeys={hosts.map((host) => host.host_id)}>
-          {hosts.map((host) => {
-            const [primary] = host.routes;
-            const routes = host.routes.map((route) => ({
-              ...route,
-              mode: host.advertised?.find(
-                (item) => item.origin === route.origin,
-              )?.kind,
-            }));
-            for (const item of host.advertised || []) {
-              if (!routes.some((route) => route.origin === item.origin))
-                routes.push({
-                  kind: 'web',
-                  mode: item.kind,
-                  origin: item.origin,
-                  unpaired: true,
-                });
-            }
-            const name =
-              host.name || primary.origin || primary.address || primary.distro;
-            return (
-              <div key={host.host_id} data-row-key={host.host_id}>
-                <SettingRow
-                  label={name}
-                  compact
-                  wrap
-                  control={
-                    <div style={actionsStyle}>
-                      <Button
-                        size="sm"
-                        disabled={busy || removing}
-                        onClick={() => select(primary, host.host_id, 'auto')}
-                      >
-                        连接
-                      </Button>
-                      <RemoveRecord
-                        name={name}
-                        disabled={busy || removing}
-                        onClick={() => remove(host.host_id)}
-                      />
-                    </div>
-                  }
-                >
-                  <details>
-                    <summary style={detailStyle}>
-                      {[...new Set(routes.map(routeName))].join(' · ')}
-                    </summary>
-                    <Copy value={host.host_id}>
-                      复制主机 ID · {host.host_id.slice(0, 8)}
-                    </Copy>
-                    <div style={actionsStyle}>
-                      {routes.map((route) => (
-                        <Button
-                          key={route.origin || route.profile_id || route.distro}
-                          size="sm"
-                          disabled={busy || removing}
-                          onClick={() =>
-                            select(
-                              route,
-                              host.host_id,
-                              route.unpaired ? 'pair' : 'exact',
-                            )
-                          }
-                        >
-                          {routeName(route)} ·{' '}
-                          {route.origin || route.address || route.distro}
-                          {route.unpaired && ' · 需配对'}
-                        </Button>
-                      ))}
-                    </div>
-                  </details>
-                </SettingRow>
-              </div>
-            );
-          })}
+        <AnimatedRows
+          rowKeys={hosts.map((host) => host.host_id)}
+          className="wm-animated-list"
+        >
+          {hosts.map((host) => (
+            <SavedHostRow
+              key={host.host_id}
+              host={host}
+              busy={busy}
+              removing={removing}
+              routeName={routeName}
+              select={select}
+              remove={remove}
+            />
+          ))}
         </AnimatedRows>
       </section>
     );
@@ -1176,10 +1294,18 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
 
   function ConnectMethods({ bridge }) {
     const id = useId();
-    const [method, setMethod] = useState('web');
+    const [method, setMethod] = useState(
+      () => viewCache.get(cacheKeys.method) ?? 'web',
+    );
     const [selection, setSelection] = useState(null);
     const selectionId = useRef(0);
     const [busy, setBusy] = useState(false);
+
+    function changeMethod(next) {
+      viewCache.set(cacheKeys.method, next);
+      setMethod(next);
+    }
+
     const tabs = [
       { value: 'web', label: '网页' },
       { value: 'ssh', label: 'SSH' },
@@ -1190,74 +1316,155 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       panelId: id + '-' + item.value + '-panel',
       disabled: busy && item.value !== method,
     }));
+
     return (
-      <div style={panels}>
+      <div className="wm-stack-lg">
         <SavedHosts
           bridge={bridge}
           busy={busy}
           select={(route, hostId, mode) => {
-            setMethod(route.kind);
+            changeMethod(route.kind);
             setSelection({ route, hostId, mode, id: ++selectionId.current });
           }}
         />
-        <div style={{ width: 'min(100%, 240px)' }}>
-          <SegmentedTabs
-            items={tabs}
-            value={method}
-            onChange={(value) => {
-              if (!busy) {
-                setSelection(null);
-                setMethod(value);
-              }
-            }}
-            label="连接方式"
-            size="sm"
-          />
-        </div>
-        {tabs.map(({ value, id, panelId }) => (
-          <div
-            key={value}
-            id={panelId}
-            role="tabpanel"
-            aria-labelledby={id}
-            hidden={method !== value}
-          >
-            {method === value &&
-              (value === 'web' ? (
-                <ConnectHost bridge={bridge} selection={selection} />
-              ) : value === 'ssh' ? (
-                <SshConnections
-                  key={selection?.id}
-                  bridge={bridge}
-                  onBusy={setBusy}
-                  busy={busy}
-                  initialProfile={selection?.route.profile_id}
-                />
-              ) : (
-                <WslConnections
-                  key={selection?.id}
-                  bridge={bridge}
-                  onBusy={setBusy}
-                  initialDistro={selection?.route.distro}
-                  initialExecutable={selection?.route.executable}
-                />
-              ))}
+        <section aria-label="连接方式" className="wm-card">
+          <div className="wm-subtabs-bar">
+            <SegmentedTabs
+              items={tabs}
+              value={method}
+              onChange={(value) => {
+                if (!busy) {
+                  setSelection(null);
+                  changeMethod(value);
+                }
+              }}
+              label="连接方式"
+              size="sm"
+            />
           </div>
-        ))}
+          {tabs.map(({ value, id: tabId, panelId }) => (
+            <div
+              key={value}
+              id={panelId}
+              role="tabpanel"
+              aria-labelledby={tabId}
+              hidden={method !== value}
+            >
+              {method === value &&
+                (value === 'web' ? (
+                  <ConnectHost bridge={bridge} selection={selection} />
+                ) : value === 'ssh' ? (
+                  <SshConnections
+                    key={selection?.id}
+                    bridge={bridge}
+                    onBusy={setBusy}
+                    busy={busy}
+                    initialProfile={selection?.route.profile_id}
+                  />
+                ) : (
+                  <WslConnections
+                    key={selection?.id}
+                    bridge={bridge}
+                    onBusy={setBusy}
+                    initialDistro={selection?.route.distro}
+                    initialExecutable={selection?.route.executable}
+                  />
+                ))}
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  function LinkBrowserCard({ deviceLink, linkingDevice, linkBrowser }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <section aria-label="关联到已有设备" className="wm-card">
+        <DisclosureSection
+          title="关联到已有设备"
+          summary="将不同地址上的浏览器会话合并为同一设备"
+          open={open}
+          onToggle={() => setOpen((prev) => !prev)}
+        >
+          <p className="wm-muted">
+            在已配对的另一个入口生成关联码，再在这里输入。关联码五分钟内有效
+          </p>
+          <div className="wm-actions">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={linkingDevice}
+              onClick={() => linkBrowser()}
+            >
+              生成关联码
+            </Button>
+            {deviceLink && (
+              <CopyButton value={deviceLink}>复制关联码</CopyButton>
+            )}
+          </div>
+          <form
+            className="wm-inline-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const input = event.currentTarget.elements.namedItem('code');
+              linkBrowser(input.value.trim());
+            }}
+          >
+            <div className="wm-input-grow">
+              <Input
+                name="code"
+                aria-label="关联码"
+                placeholder="输入关联码"
+                autoComplete="off"
+                required
+                className="wm-input-full"
+              />
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              disabled={linkingDevice}
+            >
+              关联
+            </Button>
+          </form>
+        </DisclosureSection>
+      </section>
+    );
+  }
+
+  function LoadingSkeleton() {
+    return (
+      <div className="wm-stack-lg" role="status" aria-label="正在读取分享状态">
+        <div className="wm-skeleton-card">
+          <div className="wm-skeleton-bar wm-skeleton-title" />
+          <div className="wm-skeleton-bar wm-skeleton-line" />
+          <div className="wm-skeleton-bar wm-skeleton-short" />
+        </div>
+        <div className="wm-skeleton-card">
+          <div className="wm-skeleton-bar wm-skeleton-title" />
+          <div className="wm-skeleton-bar wm-skeleton-line" />
+        </div>
       </div>
     );
   }
 
   return function ConnectionDetails({ bridge }) {
     const baseId = useId();
-    const [tab, setTab] = useState('share');
-    const [status, setStatus] = useState(null);
+    const [tab, setTab] = useState(
+      () => viewCache.get(cacheKeys.tab) ?? 'share',
+    );
+    const [status, setStatus] = useState(
+      () => viewCache.get(cacheKeys.status) ?? null,
+    );
     const [pending, setPending] = useState(false);
     const [error, setError] = useState('');
     const [statusError, setStatusError] = useState('');
     const [lanPair, setLanPair] = useState(null);
     const [publicPair, setPublicPair] = useState(null);
-    const [mode, setMode] = useState();
+    const [mode, setModeState] = useState(() => viewCache.get(cacheKeys.mode));
     const [expanded, setExpanded] = useState(0);
     const [confirmation, setConfirmation] = useState(null);
     const [deviceLink, setDeviceLink] = useState('');
@@ -1267,6 +1474,17 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
     const report = (reason) => setError(String(reason));
     const confirm = (label, description, command) =>
       setConfirmation({ label, description, command });
+
+    function selectTab(next) {
+      viewCache.set(cacheKeys.tab, next);
+      setError('');
+      setTab(next);
+    }
+
+    function setMode(next) {
+      viewCache.set(cacheKeys.mode, next);
+      setModeState(next);
+    }
 
     async function linkBrowser(code) {
       setError('');
@@ -1296,10 +1514,11 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       try {
         const reply = await bridge.share(command);
         if (id !== sequence.current) return;
+        viewCache.set(cacheKeys.status, reply);
         setStatus(reply);
         setStatusError('');
-        const pair = (id, entries) => ({
-          id,
+        const pair = (pairId, entries) => ({
+          id: pairId,
           entries,
           expires: reply.pairing_expires_at,
         });
@@ -1360,7 +1579,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
       function openTunnel() {
         if (!requestTunnelSettings) return;
         requestTunnelSettings = false;
-        setTab('share');
+        selectTab('share');
         setMode('named');
         setExpanded((value) => value + 1);
       }
@@ -1387,40 +1606,58 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         id: `${baseId}-${value}`,
         panelId: `${baseId}-${value}-panel`,
       }));
+    const activeTab = tabs.some((item) => item.value === tab)
+      ? tab
+      : tabs[0].value;
+
+    const isBrowserDevice = Boolean(
+      status?.devices.some(
+        (device) =>
+          device.device_id === status.current_device_id &&
+          device.kind === 'browser',
+      ),
+    );
+
     return (
-      <div style={detailSection}>
+      <div className="wm-stack-lg">
         {status?.host_id && (
-          <SettingRow
-            label={status.host_name || '当前主机'}
-            compact
-            control={
-              <Copy value={status.host_id}>
-                复制主机 ID · {status.host_id.slice(0, 8)}
-              </Copy>
-            }
-          />
+          <section aria-label="当前主机标识" className="wm-card">
+            <SettingRow
+              label={status.host_name || '当前主机'}
+              compact
+              wrap
+              control={
+                <CopyButton value={status.host_id}>
+                  复制主机 ID · {status.host_id.slice(0, 8)}
+                </CopyButton>
+              }
+            >
+              <span className="wm-muted wm-tabular">
+                主机 ID {status.host_id.slice(0, 8)}
+              </span>
+            </SettingRow>
+          </section>
         )}
-        <div style={{ width: 'min(100%, 390px)', marginBottom: 4 }}>
+
+        <div className="wm-tabs-bar">
           <SegmentedTabs
             items={tabs}
-            value={tab}
-            onChange={(value) => {
-              setError('');
-              setTab(value);
-            }}
+            value={activeTab}
+            onChange={selectTab}
             label="后台服务功能"
             size="sm"
           />
         </div>
+
         {tabs.map(({ value, id, panelId }) => (
           <div
             key={value}
             id={panelId}
             role="tabpanel"
             aria-labelledby={id}
-            hidden={tab !== value}
+            hidden={activeTab !== value}
           >
-            {value === 'share' && status && (
+            {activeTab === value && value === 'share' && status && (
               <ShareHost
                 {...{
                   status,
@@ -1436,188 +1673,205 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                 }}
               />
             )}
-            {value === 'connect' &&
-              tab === value &&
+            {activeTab === value &&
+              value === 'connect' &&
               (bridge.connectRemote ? (
                 <ConnectMethods bridge={bridge} />
               ) : (
-                <Button
-                  onClick={() => window.location.assign('/_wingmate/hosts')}
-                >
-                  打开我的主机
-                </Button>
-              ))}
-            {value === 'devices' && status && (
-              <section aria-label="已配对设备" style={detailSection}>
-                <SettingRow
-                  label="已配对设备"
-                  compact
-                  last
-                  control={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => run()}
-                    >
-                      刷新
-                    </Button>
-                  }
-                />
-                {status.devices.length === 0 && (
-                  <span style={detailStyle}>暂无已配对设备</span>
-                )}
-                {status.devices.map((device, index) => {
-                  const canRevokeLocal =
-                    Boolean(bridge.connectRemote) || status.access === 'local';
-                  const isCurrent =
-                    device.device_id === status.current_device_id;
-                  const hasLocal = device.access.includes('local');
-                  const hasRemote = device.access.some(
-                    (entry) => entry !== 'local',
-                  );
-                  const localOnlyBlocked =
-                    !canRevokeLocal && hasLocal && !hasRemote;
-                  const partialRevoke =
-                    !canRevokeLocal && hasLocal && hasRemote;
-                  return (
-                    <SettingRow
-                      key={device.device_id}
-                      wrap
-                      label={
-                        {
-                          desktop: 'Wingmate 桌面',
-                          android: 'Wingmate Android',
-                          browser: '浏览器',
-                        }[device.kind]
-                      }
-                      last={index === status.devices.length - 1}
-                      control={
-                        <div style={actionsStyle}>
-                          <Copy value={device.device_id}>复制设备 ID</Copy>
-                          {!isCurrent && (
-                            <>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={pending || localOnlyBlocked}
-                                title={
-                                  localOnlyBlocked
-                                    ? '本机设备请在主机上撤销'
-                                    : undefined
-                                }
-                                onClick={() =>
-                                  confirm(
-                                    '撤销设备',
-                                    partialRevoke
-                                      ? '该设备的远程连接会断开，再次远程访问时需重新配对；本机授权将保留。'
-                                      : '该设备的连接会断开，再次访问时需重新配对。',
-                                    {
-                                      action: 'revoke',
-                                      device_id: device.device_id,
-                                    },
-                                  )
-                                }
-                              >
-                                撤销
-                              </Button>
-                              {localOnlyBlocked && (
-                                <span style={detailStyle}>仅限本机撤销</span>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      }
-                    >
-                      <span style={detailStyle} title={device.device_id}>
-                        {device.device_id.slice(0, 8)}
-                        {' · '}
-                        {device.access
-                          .map(
-                            (entry) =>
-                              ({
-                                local: '本机',
-                                lan: '局域网',
-                                public: '公网',
-                              })[entry],
-                          )
-                          .join('、')}{' '}
-                        · {new Date(device.paired_at * 1000).toLocaleString()}
-                        {isCurrent && ' · 当前设备'}
-                      </span>
-                    </SettingRow>
-                  );
-                })}
-                {status.devices.some(
-                  (device) =>
-                    device.device_id === status.current_device_id &&
-                    device.kind === 'browser',
-                ) && (
-                  <details>
-                    <summary>关联到已有设备</summary>
-                    <p style={detailStyle}>
-                      在已配对的另一个入口生成关联码，再在这里输入。关联码五分钟内有效。
-                    </p>
-                    <div style={actionsStyle}>
+                <section aria-label="我的主机" className="wm-card">
+                  <SettingRow
+                    label="我的主机"
+                    compact
+                    control={
                       <Button
                         size="sm"
-                        disabled={linkingDevice}
-                        onClick={() => linkBrowser()}
+                        variant="outline"
+                        onClick={() =>
+                          window.location.assign('/_wingmate/hosts')
+                        }
                       >
-                        生成关联码
+                        打开我的主机
                       </Button>
-                      {deviceLink && <Copy value={deviceLink}>复制关联码</Copy>}
-                    </div>
-                    <form
-                      style={actionsStyle}
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const input =
-                          event.currentTarget.elements.namedItem('code');
-                        linkBrowser(input.value.trim());
-                      }}
+                    }
+                  >
+                    <span className="wm-muted">
+                      在独立页面查看并切换已配对的主机入口
+                    </span>
+                  </SettingRow>
+                </section>
+              ))}
+            {activeTab === value && value === 'devices' && status && (
+              <div className="wm-stack-lg">
+                <section aria-label="已配对设备" className="wm-card">
+                  <SettingRow
+                    label={
+                      <>
+                        <span>已配对设备</span>
+                        <Tag tone="neutral">{status.devices.length}</Tag>
+                      </>
+                    }
+                    compact
+                    control={
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => run()}
+                      >
+                        刷新
+                      </Button>
+                    }
+                  />
+                  {status.devices.length === 0 ? (
+                    <span className="wm-muted">暂无已配对设备</span>
+                  ) : (
+                    <AnimatedRows
+                      rowKeys={status.devices.map((device) => device.device_id)}
+                      className="wm-animated-list"
                     >
-                      <Input
-                        name="code"
-                        aria-label="关联码"
-                        placeholder="关联码"
-                        autoComplete="off"
-                        required
-                      />
-                      <Button type="submit" size="sm" disabled={linkingDevice}>
-                        关联
-                      </Button>
-                    </form>
-                  </details>
+                      {status.devices.map((device) => {
+                        const canRevokeLocal =
+                          Boolean(bridge.connectRemote) ||
+                          status.access === 'local';
+                        const isCurrent =
+                          device.device_id === status.current_device_id;
+                        const hasLocal = device.access.includes('local');
+                        const hasRemote = device.access.some(
+                          (entry) => entry !== 'local',
+                        );
+                        const localOnlyBlocked =
+                          !canRevokeLocal && hasLocal && !hasRemote;
+                        const partialRevoke =
+                          !canRevokeLocal && hasLocal && hasRemote;
+                        const kindLabel =
+                          {
+                            desktop: 'Wingmate 桌面',
+                            android: 'Wingmate Android',
+                            browser: '浏览器',
+                          }[device.kind] ?? device.kind;
+
+                        return (
+                          <div
+                            key={device.device_id}
+                            data-row-key={device.device_id}
+                            className="wm-animated-item wm-animated-item-padded"
+                          >
+                            <SettingRow
+                              compact
+                              wrap
+                              label={
+                                <>
+                                  <span>{kindLabel}</span>
+                                  {isCurrent && <Tag tone="info">当前设备</Tag>}
+                                </>
+                              }
+                              control={
+                                <div className="wm-actions">
+                                  <CopyButton value={device.device_id}>
+                                    复制设备 ID
+                                  </CopyButton>
+                                  {!isCurrent && (
+                                    <>
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="wm-danger-outline"
+                                        disabled={pending || localOnlyBlocked}
+                                        title={
+                                          localOnlyBlocked
+                                            ? '本机设备请在主机上撤销'
+                                            : undefined
+                                        }
+                                        onClick={() =>
+                                          confirm(
+                                            '撤销设备',
+                                            partialRevoke
+                                              ? '该设备的远程连接会断开，再次远程访问时需重新配对；本机授权将保留。'
+                                              : '该设备的连接会断开，再次访问时需重新配对。',
+                                            {
+                                              action: 'revoke',
+                                              device_id: device.device_id,
+                                            },
+                                          )
+                                        }
+                                      >
+                                        撤销
+                                      </Button>
+                                      {localOnlyBlocked && (
+                                        <span className="wm-muted">
+                                          仅限本机撤销
+                                        </span>
+                                      )}
+                                    </>
+                                  )}
+                                </div>
+                              }
+                            >
+                              <span
+                                className="wm-muted wm-tabular"
+                                title={device.device_id}
+                              >
+                                {device.device_id.slice(0, 8)}
+                                {' · '}
+                                {device.access
+                                  .map(
+                                    (entry) =>
+                                      ({
+                                        local: '本机',
+                                        lan: '局域网',
+                                        public: '公网',
+                                      })[entry],
+                                  )
+                                  .join('、')}{' '}
+                                ·{' '}
+                                {new Date(
+                                  device.paired_at * 1000,
+                                ).toLocaleString()}
+                              </span>
+                            </SettingRow>
+                          </div>
+                        );
+                      })}
+                    </AnimatedRows>
+                  )}
+                </section>
+                {isBrowserDevice && (
+                  <LinkBrowserCard
+                    deviceLink={deviceLink}
+                    linkingDevice={linkingDevice}
+                    linkBrowser={linkBrowser}
+                  />
                 )}
-              </section>
+              </div>
             )}
           </div>
         ))}
-        {tab !== 'connect' && !status && !statusError && (
-          <span style={detailStyle} role="status">
-            正在读取分享状态…
-          </span>
+
+        {activeTab !== 'connect' && !status && !statusError && (
+          <LoadingSkeleton />
         )}
-        {tab !== 'connect' && statusError && (
-          <span style={alertStyle} role="alert">
+        {activeTab !== 'connect' && statusError && (
+          <StatusIndicator state="error" error>
             {statusError}
-          </span>
+          </StatusIndicator>
         )}
         {error && (
-          <span style={alertStyle} role="alert">
+          <StatusIndicator state="error" error>
             {error}
-          </span>
+          </StatusIndicator>
         )}
+
         <Modal
           open={Boolean(confirmation)}
+          tone="warning"
           onClose={() => setConfirmation(null)}
           title={confirmation ? `${confirmation.label}？` : ''}
           description={confirmation?.description}
           closeLabel="关闭确认"
           footer={
-            <div style={actionsStyle}>
+            <div className="wm-actions">
               <Button
+                variant="outline"
                 data-modal-autofocus
                 onClick={() => setConfirmation(null)}
               >
@@ -1625,6 +1879,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
               </Button>
               <Button
                 variant="primary"
+                className="wm-danger-primary"
                 onClick={() => {
                   if (confirmation) run(confirmation.command);
                   setConfirmation(null);

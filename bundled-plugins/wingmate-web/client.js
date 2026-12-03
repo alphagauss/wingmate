@@ -1,8 +1,11 @@
-import { detailSection, registerPreinstalledItems } from './preinstalled.tsx';
+import { registerPreinstalledItems } from './preinstalled.tsx';
 import {
   createConnectionDetails,
   revealTunnelSettings,
 } from './connections.jsx';
+import { createUiParts } from './ui-parts.jsx';
+import { createViewCache } from './view-cache.ts';
+import styles from './style.css';
 
 // DSH loads browser plugins as lazy factories and supplies the shared React runtime.
 window.__ModuleLoader__.load({
@@ -14,22 +17,24 @@ window.__ModuleLoader__.load({
       createElement: h,
       useEffect,
       useLayoutEffect,
-      useRef,
       useState,
       useSyncExternalStore,
     } = react;
     const {
       Button,
-      IconCopyOutlineRegular,
+      IconChevronLeftOutlineRegular,
       IconFolderOpenOutlineRegular,
       IconGlobeOutlineRegular,
-      IconChevronLeftOutlineRegular,
       Menu,
       MenuItemButton,
       Modal,
+      StateDot,
       Switch,
       Tag,
     } = primitives;
+    const ui = createUiParts(react, primitives);
+    const { CopyButton, ProgressBar, SettingRow, StatusIndicator } = ui;
+
     const bridgeEvent = 'wingmate:backend-bridge';
     const getBridge = () => window.__WINGMATE_BACKEND__;
     const desktopTransport = window.__WINGMATE_TRANSPORT__;
@@ -55,67 +60,10 @@ window.__ModuleLoader__.load({
         return response.json();
       },
     };
-    const detailStyle = {
-      color: 'var(--dsw-alias-label-secondary)',
-      fontSize: 12,
-      lineHeight: '18px',
-    };
-    const alertStyle = {
-      ...detailStyle,
-      color: 'var(--dsw-alias-state-error-primary)',
-    };
-    const valueStyle = {
-      display: 'block',
-      ...detailStyle,
-      overflowWrap: 'anywhere',
-    };
-    const actionsStyle = {
-      display: 'flex',
-      flexWrap: 'wrap',
-      alignItems: 'center',
-      gap: 8,
-    };
-    const rowStyle = {
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-      gap: 24,
-      padding: '16px 0',
-    };
 
     function subscribe(update) {
       window.addEventListener(bridgeEvent, update);
       return () => window.removeEventListener(bridgeEvent, update);
-    }
-
-    function SettingRow({ label, children, control, last, compact, wrap }) {
-      return h(
-        'div',
-        {
-          style: {
-            ...rowStyle,
-            ...(wrap && { flexWrap: 'wrap', gap: '8px 16px' }),
-            padding: compact ? 0 : rowStyle.padding,
-            borderBottom: last
-              ? undefined
-              : '0.5px solid var(--dsw-alias-border-l2)',
-          },
-        },
-        h(
-          'div',
-          {
-            style: {
-              display: 'grid',
-              gap: 4,
-              minWidth: 0,
-              flex: wrap ? '1 1 140px' : 1,
-            },
-          },
-          h('div', { style: { fontSize: 14, lineHeight: '20px' } }, label),
-          children,
-        ),
-        h('div', { style: { flexShrink: 0, maxWidth: '100%' } }, control),
-      );
     }
 
     function RegistrationRow({
@@ -165,6 +113,7 @@ window.__ModuleLoader__.load({
         SettingRow,
         {
           label,
+          divider: true,
           control: h(Switch, {
             label,
             checked: status?.enabled ?? false,
@@ -172,12 +121,12 @@ window.__ModuleLoader__.load({
             onChange: change,
           }),
         },
-        h('div', { style: detailStyle }, description),
+        h('span', { className: 'wm-muted' }, description),
         status?.needsUpdate &&
           h(
             'div',
-            { style: { ...actionsStyle, ...detailStyle } },
-            updateMessage,
+            { className: 'wm-actions' },
+            h('span', { className: 'wm-detail' }, updateMessage),
             h(
               Button,
               {
@@ -191,106 +140,8 @@ window.__ModuleLoader__.load({
           ),
         status?.registered &&
           !status.enabled &&
-          h('div', { style: detailStyle }, '此启动项当前未启用。'),
-        error && h('div', { role: 'alert', style: alertStyle }, error),
-      );
-    }
-
-    const ConnectionDetails = createConnectionDetails(
-      react,
-      primitives,
-      SettingRow,
-      {
-        actionsStyle,
-        alertStyle,
-        detailStyle,
-        valueStyle,
-      },
-    );
-
-    function ShareSettings({ openSettings }) {
-      const bridge = useSyncExternalStore(subscribe, getBridge);
-      const host = useSyncExternalStore(subscribe, getRemoteHost);
-      const [leaving, setLeaving] = useState(false);
-      const [error, setError] = useState('');
-      const sharing = bridge?.share
-        ? bridge
-        : host?.share_management
-          ? webSharing
-          : null;
-      const transport =
-        transportName[desktopTransport?.transport ?? host?.transport];
-      const address = desktopTransport?.address ?? location.origin;
-      const returnLocal = window.__WINGMATE_RETURN_LOCAL__;
-      async function leave() {
-        setLeaving(true);
-        setError('');
-        try {
-          await returnLocal();
-        } catch (failure) {
-          setError(String(failure));
-          setLeaving(false);
-        }
-      }
-      return h(
-        'div',
-        { style: { ...detailSection, gap: 20, maxWidth: 680 } },
-        !bridge &&
-          transport &&
-          h(
-            'section',
-            { 'aria-label': '当前主机', style: detailSection },
-            h(
-              SettingRow,
-              {
-                label: host?.name || transport,
-                compact: true,
-                last: true,
-                wrap: true,
-                control:
-                  returnLocal &&
-                  h(
-                    Button,
-                    {
-                      size: 'sm',
-                      variant: 'outline',
-                      onClick: leave,
-                      disabled: leaving,
-                    },
-                    '返回本机',
-                  ),
-              },
-              h('span', { style: valueStyle }, `${transport} · ${address}`),
-            ),
-            error && h('span', { role: 'alert', style: alertStyle }, error),
-          ),
-        sharing && h(ConnectionDetails, { bridge: sharing }),
-        (bridge || host) &&
-          openSettings &&
-          h(
-            'section',
-            { style: detailSection, 'aria-label': '后台服务设置' },
-            h(
-              SettingRow,
-              {
-                label: '运行与启动',
-                compact: true,
-                last: true,
-                control: h(
-                  Button,
-                  { size: 'sm', variant: 'outline', onClick: openSettings },
-                  '打开设置',
-                ),
-              },
-              h(
-                'div',
-                { style: detailStyle },
-                bridge
-                  ? '查看运行状态，管理后台启停和本机命令。'
-                  : '查看运行状态，管理后台启停。',
-              ),
-            ),
-          ),
+          h('span', { className: 'wm-muted' }, '此启动项当前未启用'),
+        error && h(StatusIndicator, { state: 'error', error: true }, error),
       );
     }
 
@@ -308,6 +159,7 @@ window.__ModuleLoader__.load({
       const title = desktopTransport
         ? `${transportName[desktopTransport.transport]} · ${desktopTransport.address}`
         : `远程 · ${host.name || location.host}`;
+
       async function leave() {
         setLeaving(true);
         setError('');
@@ -340,35 +192,21 @@ window.__ModuleLoader__.load({
           style: { minWidth: 0, maxWidth: '100%' },
         },
         wide
-          ? h(
-              'span',
-              {
-                style: {
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                },
-              },
-              title,
-            )
+          ? h('span', { className: 'wm-remote-label' }, title)
           : h(IconGlobeOutlineRegular, { size: 16 }),
       );
 
       return h(
         'div',
         {
-          style: { marginInlineStart: wide ? 'auto' : undefined, minWidth: 0 },
+          className: wide
+            ? 'wm-remote-footer wm-remote-footer-wide'
+            : 'wm-remote-footer',
         },
         wide
           ? h(
-              'div',
-              {
-                style: {
-                  display: 'flex',
-                  alignItems: 'center',
-                  color: detailStyle.color,
-                },
-              },
+              react.Fragment,
+              null,
               hostButton,
               canLeave &&
                 h(
@@ -405,6 +243,7 @@ window.__ModuleLoader__.load({
             }),
         h(Modal, {
           open: Boolean(error),
+          tone: 'warning',
           title: '无法退出主机',
           description: error,
           closeLabel: '关闭',
@@ -488,7 +327,7 @@ window.__ModuleLoader__.load({
               },
           );
         } catch (failure) {
-          setError(failure.message || '主机更新未启动，请重试。');
+          setError(failure.message || '主机更新未启动，请重试');
         } finally {
           setSending(false);
         }
@@ -502,13 +341,13 @@ window.__ModuleLoader__.load({
         : 0;
       const message = {
         checking: '正在检查更新…',
-        current: '当前已是最新正式版。',
+        current: '当前已是最新正式版',
         verifying: '正在校验更新包…',
         installing: '正在替换主机发行文件…',
-        restarting: '正在重启后台，连接恢复后可继续使用。',
-        updated: '主机已更新。',
+        restarting: '正在重启后台，连接恢复后可继续使用',
+        updated: '主机已更新',
         failed: status?.message,
-        unsupported: '此主机的版本尚不支持远程更新。',
+        unsupported: '此主机的版本尚不支持远程更新',
       }[phase];
       const disabled = active || sending || disconnected || !status?.enabled;
 
@@ -516,10 +355,11 @@ window.__ModuleLoader__.load({
         SettingRow,
         {
           label: 'Wingmate 版本',
+          divider: true,
           wrap: true,
           control: h(
             'div',
-            { style: actionsStyle },
+            { className: 'wm-actions' },
             status?.enabled &&
               h(
                 Button,
@@ -547,50 +387,73 @@ window.__ModuleLoader__.load({
         },
         h(
           'span',
-          { style: detailStyle },
+          { className: 'wm-detail wm-tabular' },
           status?.version ? `v${status.version}` : '—',
         ),
         offer &&
           h(
             'span',
-            { style: detailStyle },
+            { className: 'wm-muted wm-tabular' },
             `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
             h(
               'a',
-              { href: offer.notes_url, target: '_blank', rel: 'noreferrer' },
+              {
+                className: 'wm-link',
+                href: offer.notes_url,
+                target: '_blank',
+                rel: 'noreferrer',
+              },
               '发行说明',
             ),
             offer.unavailable
-              ? `。 ${offer.unavailable}。`
-              : '。安装时会中断正在运行的 DSH 任务。',
+              ? ` · ${offer.unavailable}`
+              : ' · 安装时会中断正在运行的 DSH 任务',
           ),
         download &&
           h(
             'div',
-            { style: detailStyle },
-            h('progress', {
+            { className: 'wm-progress' },
+            h(ProgressBar, {
+              label: '更新下载进度',
               max: 100,
               value: percent,
-              'aria-label': '更新下载进度',
-              style: { width: '100%' },
             }),
-            `${mib(status.completed)} / ${mib(status.total)} MiB · ${percent}% · ${mib(status.bytes_per_second)} MiB/s`,
+            h(
+              'span',
+              { className: 'wm-muted wm-tabular' },
+              `${mib(status.completed)} / ${mib(status.total)} MiB · ${percent}% · ${mib(status.bytes_per_second)} MiB/s`,
+            ),
           ),
         !status?.enabled &&
           status?.version &&
           h(
             'span',
-            { style: detailStyle },
-            '请通过发行入口启动管理服务后检查更新。',
+            { className: 'wm-muted' },
+            '请通过发行入口启动管理服务后检查更新',
           ),
-        message && h('span', { role: 'status', style: detailStyle }, message),
+        message &&
+          h(
+            StatusIndicator,
+            {
+              state:
+                phase === 'failed'
+                  ? 'error'
+                  : active
+                    ? 'ongoing'
+                    : phase === 'updated' || phase === 'current'
+                      ? 'done'
+                      : undefined,
+              error: phase === 'failed',
+            },
+            message,
+          ),
         disconnected &&
           h(
-            'span',
-            { role: 'status', style: detailStyle },
-            '暂时无法连接主机，正在重连。',
+            StatusIndicator,
+            { state: 'warning' },
+            '暂时无法连接主机，正在重连',
           ),
-        error && h('span', { role: 'alert', style: alertStyle }, error),
+        error && h(StatusIndicator, { state: 'error', error: true }, error),
       );
     }
 
@@ -602,8 +465,6 @@ window.__ModuleLoader__.load({
       const [action, setAction] = useState(null);
       const [pending, setPending] = useState(false);
       const [error, setError] = useState('');
-      const [copyStatus, setCopyStatus] = useState('');
-      const connectionText = useRef(null);
       const dshOrigin =
         bridge?.dshOrigin ?? (!desktopTransport && remote?.dsh_origin);
       const connectionAddress =
@@ -629,34 +490,6 @@ window.__ModuleLoader__.load({
         } catch (failure) {
           setError(String(failure));
         }
-      }
-
-      async function copyConnectionAddress() {
-        if (navigator.clipboard) {
-          try {
-            await navigator.clipboard.writeText(connectionAddress);
-            setCopyStatus('已复制');
-            return;
-          } catch {
-            /* Fall back to selecting the address. */
-          }
-        }
-        const selection = window.getSelection();
-        if (!selection || !connectionText.current) return;
-        const range = document.createRange();
-        range.selectNodeContents(connectionText.current);
-        selection.removeAllRanges();
-        selection.addRange(range);
-        try {
-          if (document.execCommand('copy')) {
-            selection.removeAllRanges();
-            setCopyStatus('已复制');
-            return;
-          }
-        } catch {
-          /* Keep the selected address available for manual copying. */
-        }
-        setCopyStatus('请手动复制已选中的地址');
       }
 
       function choose(kind) {
@@ -692,160 +525,157 @@ window.__ModuleLoader__.load({
 
       return h(
         'section',
-        { 'aria-label': '后台服务' },
+        { 'aria-label': '后台服务', className: 'wm-settings' },
         h(
-          SettingRow,
-          {
-            label: '运行状态',
-            control: canManage && h(Tag, { tone: 'success' }, '运行中'),
-          },
-          h(
-            'div',
-            { role: 'status', style: detailStyle },
-            bridge
-              ? 'DSH ' + bridge.dshVersion
-              : remote?.phase === 'unavailable'
-                ? '连接已失效，请从主机获取新的配对链接。'
-                : remote
-                  ? '当前主机'
-                  : '正在连接 Wingmate 桌面…',
-          ),
-          updates &&
-            h(
-              'div',
-              { role: 'status', style: { ...actionsStyle, ...detailStyle } },
-              h(Tag, { tone: 'warning' }, '待更新'),
-              h('span', null, updates),
-            ),
-        ),
-        h(HostUpdateRow),
-        dshOrigin &&
-          h(
-            SettingRow,
-            { label: 'DSH 本机地址' },
-            h('code', { style: valueStyle }, dshOrigin),
-          ),
-        (desktopTransport || connectionAddress) &&
+          'div',
+          { className: 'wm-card wm-card-tight' },
           h(
             SettingRow,
             {
-              label: desktopTransport
-                ? 'Wingmate 连接目标'
-                : 'Wingmate 连接地址',
-              control:
-                connectionAddress &&
+              label: '运行状态',
+              control: canManage
+                ? h(Tag, { tone: 'success' }, '运行中')
+                : h(StateDot, { state: 'ongoing' }),
+            },
+            h(
+              'span',
+              { role: 'status', className: 'wm-muted wm-tabular' },
+              bridge
+                ? 'DSH ' + bridge.dshVersion
+                : remote?.phase === 'unavailable'
+                  ? '连接已失效，请从主机获取新的配对链接'
+                  : remote
+                    ? '当前主机'
+                    : '正在连接 Wingmate 桌面…',
+            ),
+            updates &&
+              h(
+                'div',
+                { role: 'status', className: 'wm-actions' },
+                h(Tag, { tone: 'warning' }, '待更新'),
+                h('span', { className: 'wm-detail' }, updates),
+              ),
+          ),
+          h(HostUpdateRow),
+          dshOrigin &&
+            h(
+              SettingRow,
+              { label: 'DSH 本机地址', divider: true },
+              h('code', { className: 'wm-code' }, dshOrigin),
+            ),
+          (desktopTransport || connectionAddress) &&
+            h(
+              SettingRow,
+              {
+                label: desktopTransport
+                  ? 'Wingmate 连接目标'
+                  : 'Wingmate 连接地址',
+                divider: true,
+                wrap: true,
+                control:
+                  connectionAddress &&
+                  h(CopyButton, { value: connectionAddress }, '复制地址'),
+              },
+              h(
+                'code',
+                { className: 'wm-code' },
+                desktopTransport
+                  ? `${transportName[desktopTransport.transport]} · ${desktopTransport.address}`
+                  : connectionAddress,
+              ),
+            ),
+          bridge?.openDshHome &&
+            h(
+              SettingRow,
+              {
+                label: 'DSH 数据目录',
+                divider: true,
+                wrap: true,
+                control: h(
+                  Button,
+                  {
+                    size: 'sm',
+                    variant: 'outline',
+                    icon: h(IconFolderOpenOutlineRegular, { size: 14 }),
+                    disabled: pending,
+                    onClick: openDshHome,
+                  },
+                  '打开文件夹',
+                ),
+              },
+              h('code', { className: 'wm-code' }, bridge.dshHome),
+            ),
+          bridge?.loginStartup &&
+            h(RegistrationRow, {
+              label: '登录系统后启动后台',
+              description: '登录后在后台运行，不打开工作台',
+              configure: bridge.loginStartup,
+              pending,
+              updateMessage: '启动项指向的程序路径已变化',
+            }),
+          bridge?.dshCommand &&
+            h(RegistrationRow, {
+              label: '启用终端命令',
+              description:
+                '在新开的终端中使用 wingmate 管理后台，或用 dsh 访问当前后台的运行时和数据目录',
+              configure: bridge.dshCommand,
+              pending,
+              updateMessage: '命令注册需要更新',
+            }),
+          h(
+            SettingRow,
+            {
+              label: '后台管理',
+              divider: true,
+              wrap: true,
+              control: h(
+                'div',
+                { className: 'wm-actions' },
                 h(
                   Button,
                   {
                     size: 'sm',
                     variant: 'outline',
-                    icon: h(IconCopyOutlineRegular),
-                    onClick: copyConnectionAddress,
+                    className: 'wm-danger-outline',
+                    disabled: !canManage || pending,
+                    onClick: () => choose('stop'),
                   },
-                  '复制地址',
+                  '停止 DSH',
                 ),
-            },
-            h(
-              'code',
-              { ref: connectionText, style: valueStyle },
-              desktopTransport
-                ? `${transportName[desktopTransport.transport]} · ${desktopTransport.address}`
-                : connectionAddress,
-            ),
-            copyStatus &&
-              h('span', { role: 'status', style: detailStyle }, copyStatus),
-          ),
-        bridge &&
-          h(
-            'div',
-            null,
-            bridge.openDshHome &&
-              h(
-                SettingRow,
-                {
-                  label: 'DSH 数据目录',
-                  control: h(
+                h(
+                  Button,
+                  {
+                    size: 'sm',
+                    variant: 'outline',
+                    disabled: !canRestart || pending,
+                    onClick: () => choose('restart'),
+                  },
+                  '重启 DSH',
+                ),
+                bridge?.update &&
+                  h(
                     Button,
                     {
                       size: 'sm',
-                      variant: 'outline',
-                      icon: h(IconFolderOpenOutlineRegular),
+                      variant: 'primary',
                       disabled: pending,
-                      onClick: openDshHome,
+                      onClick: () => choose('update'),
                     },
-                    '打开文件夹',
+                    '重启并更新',
                   ),
-                },
-                h('code', { style: valueStyle }, bridge.dshHome),
               ),
-            bridge.loginStartup &&
-              h(RegistrationRow, {
-                label: '登录系统后启动后台',
-                description: '登录后在后台运行，不打开工作台。',
-                configure: bridge.loginStartup,
-                pending,
-                updateMessage: '启动项指向的程序路径已变化。',
-              }),
-            bridge.dshCommand &&
-              h(RegistrationRow, {
-                label: '启用终端命令',
-                description:
-                  '在新开的终端中使用 wingmate 管理后台，或用 dsh 访问当前后台的运行时和数据目录。',
-                configure: bridge.dshCommand,
-                pending,
-                updateMessage: '命令注册需要更新。',
-              }),
-          ),
-        h(
-          SettingRow,
-          {
-            label: '后台管理',
-            last: true,
-            control: h(
-              'div',
-              { style: actionsStyle },
-              h(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'ghost',
-                  disabled: !canManage || pending,
-                  onClick: () => choose('stop'),
-                },
-                '停止 DSH',
-              ),
-              h(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'outline',
-                  disabled: !canRestart || pending,
-                  onClick: () => choose('restart'),
-                },
-                '重启 DSH',
-              ),
-              bridge?.update &&
-                h(
-                  Button,
-                  {
-                    size: 'sm',
-                    variant: 'outline',
-                    disabled: pending,
-                    onClick: () => choose('update'),
-                  },
-                  '重启并更新',
-                ),
+            },
+            h(
+              'span',
+              { className: 'wm-muted' },
+              '关闭窗口后，后台和正在运行的任务会继续',
             ),
-          },
-          h(
-            'div',
-            { style: detailStyle },
-            '关闭窗口后，后台和正在运行的任务会继续。',
+            error && h(StatusIndicator, { state: 'error', error: true }, error),
           ),
-          error && h('div', { role: 'alert', style: alertStyle }, error),
         ),
         h(Modal, {
           open: action !== null,
+          tone: 'warning',
           onClose: () => {
             if (!pending) setAction(null);
           },
@@ -860,10 +690,11 @@ window.__ModuleLoader__.load({
           closeLabel: '关闭确认',
           footer: h(
             'div',
-            { style: { display: 'flex', gap: 8 } },
+            { className: 'wm-actions' },
             h(
               Button,
               {
+                variant: 'outline',
                 'data-modal-autofocus': true,
                 disabled: pending,
                 onClick: () => setAction(null),
@@ -874,6 +705,7 @@ window.__ModuleLoader__.load({
               Button,
               {
                 variant: 'primary',
+                className: stopping ? 'wm-danger-primary' : undefined,
                 disabled: pending || !canConfirm,
                 onClick: confirm,
               },
@@ -947,14 +779,131 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        const viewCache = createViewCache();
+        ctx.effect(() => () => viewCache.clear(), 'Wingmate view cache');
+
+        ctx.effect(() => {
+          const styleId = 'dsh-wingmate-web-style';
+          let element = document.getElementById(styleId);
+          if (!element) {
+            element = document.createElement('style');
+            element.id = styleId;
+            document.head.appendChild(element);
+          }
+          element.textContent = styles;
+          return () => {
+            element?.remove();
+          };
+        }, 'Wingmate web styles');
+
+        const ConnectionDetails = createConnectionDetails(
+          react,
+          primitives,
+          ui,
+          viewCache,
+        );
+
+        function ShareSettings({ openSettings }) {
+          const bridge = useSyncExternalStore(subscribe, getBridge);
+          const host = useSyncExternalStore(subscribe, getRemoteHost);
+          const [leaving, setLeaving] = useState(false);
+          const [error, setError] = useState('');
+          const sharing = bridge?.share
+            ? bridge
+            : host?.share_management
+              ? webSharing
+              : null;
+          const transport =
+            transportName[desktopTransport?.transport ?? host?.transport];
+          const address = desktopTransport?.address ?? location.origin;
+          const returnLocal = window.__WINGMATE_RETURN_LOCAL__;
+
+          async function leave() {
+            setLeaving(true);
+            setError('');
+            try {
+              await returnLocal();
+            } catch (failure) {
+              setError(String(failure));
+              setLeaving(false);
+            }
+          }
+
+          return h(
+            'div',
+            { className: 'wm-page' },
+            !bridge &&
+              transport &&
+              h(
+                'section',
+                { 'aria-label': '当前主机', className: 'wm-card' },
+                h(
+                  SettingRow,
+                  {
+                    label: h(
+                      react.Fragment,
+                      null,
+                      h('span', null, host?.name || transport),
+                      h(Tag, { tone: 'info' }, transport),
+                    ),
+                    compact: true,
+                    wrap: true,
+                    control:
+                      returnLocal &&
+                      h(
+                        Button,
+                        {
+                          size: 'sm',
+                          variant: 'outline',
+                          onClick: leave,
+                          disabled: leaving,
+                        },
+                        '返回本机',
+                      ),
+                  },
+                  h('code', { className: 'wm-code' }, address),
+                ),
+                error &&
+                  h(StatusIndicator, { state: 'error', error: true }, error),
+              ),
+            sharing && h(ConnectionDetails, { bridge: sharing }),
+            (bridge || host) &&
+              openSettings &&
+              h(
+                'section',
+                { className: 'wm-card', 'aria-label': '后台服务设置' },
+                h(
+                  SettingRow,
+                  {
+                    label: '运行与启动',
+                    compact: true,
+                    control: h(
+                      Button,
+                      { size: 'sm', variant: 'outline', onClick: openSettings },
+                      '打开设置',
+                    ),
+                  },
+                  h(
+                    'span',
+                    { className: 'wm-muted' },
+                    bridge
+                      ? '查看运行状态，管理后台启停和本机命令'
+                      : '查看运行状态，管理后台启停',
+                  ),
+                ),
+              ),
+          );
+        }
+
         const desktop =
           typeof window.__TAURI_INTERNALS__?.invoke === 'function';
         ctx.inject(['remote', 'remote.pluginInventory'], (itemContext) => {
           registerPreinstalledItems(
             itemContext,
             react,
-            { Button, Tag },
+            { Button, StateDot, Tag },
             ShareSettings,
+            viewCache,
           );
         });
         const registerSettings = () =>
