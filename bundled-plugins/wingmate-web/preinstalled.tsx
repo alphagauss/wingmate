@@ -88,7 +88,7 @@ const formatGroups: ReadonlyArray<{
 }> = [
   { label: '文档', extensions: ['docx', 'doc', 'rtf', 'odt'] },
   { label: '演示文稿', extensions: ['pptx', 'ppt', 'odp'] },
-  { label: '电子书', extensions: ['epub'] },
+  { label: '电子书', extensions: ['epub', 'fb2', 'umd'] },
   { label: '邮件', extensions: ['eml', 'msg'] },
   {
     label: '音视频与媒体',

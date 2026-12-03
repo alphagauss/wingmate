@@ -419,7 +419,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         : (stages[progress?.stage] ??
           (running
             ? `运行中 · ${tunnel.mode === 'named' ? '具名隧道' : '临时隧道'}`
-            : '已关闭')));
+            : '通过 Cloudflare 隧道提供公网访问')));
 
     const tunnelDot = tunnel?.error
       ? 'error'
@@ -427,7 +427,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         ? 'ongoing'
         : running
           ? 'done'
-          : 'idle';
+          : undefined;
 
     const tunnelTag = tunnel?.error
       ? { label: '异常', tone: 'danger' }
