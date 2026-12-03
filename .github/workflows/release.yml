@@ -153,7 +153,7 @@ jobs:
       - name: Prepare Android native gateway toolchain
         run: |
           rustup target add aarch64-linux-android
-          sdkmanager 'ndk;27.1.12297006'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.1.12297006'
       - name: Check Android runtime sources archive
         id: sources
         env:
