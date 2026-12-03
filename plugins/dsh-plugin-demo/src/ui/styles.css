@@ -2,8 +2,14 @@
 .plugin-demo-details {
   --demo-text: var(--dsw-alias-label-primary, #0f1115);
   --demo-muted: var(--dsw-alias-label-tertiary, #727680);
-  --demo-border: var(--dsw-alias-border-l4, #e4e6e9);
-  --demo-surface: var(--dsw-alias-bg-layer-1, #fff);
+  --demo-border: var(
+    --dsw-alias-settings-card-stroke,
+    var(--dsw-alias-border-l4, #e4e6e9)
+  );
+  --demo-surface: var(
+    --dsw-alias-settings-card-fill,
+    var(--dsw-alias-bg-layer-1, #fff)
+  );
   --demo-subtle: var(--dsw-alias-bg-module-platform, #f5f6f7);
   color: var(--demo-text);
   font-family: inherit;
@@ -25,6 +31,9 @@
   max-width: 880px;
   margin: 0 auto;
   padding: 40px 32px;
+}
+[data-platform="darwin"] .plugin-demo {
+  padding-top: calc(40px + var(--dsh-frame-top-clearance, 0px));
 }
 .plugin-demo h1,
 .plugin-demo h2,
@@ -78,12 +87,16 @@
 }
 .plugin-demo-editor {
   border: 0.5px solid var(--demo-border);
-  border-radius: var(--dsw-radius-lg, 16px);
+  border-radius: var(--dsw-radius-xl, 20px);
   overflow: hidden;
   background: var(--demo-surface);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   transition:
-    border-color 150ms ease-out,
-    box-shadow 150ms ease-out;
+    border-color var(--ds-transition-duration, 150ms)
+    var(--ds-ease-in-out, ease-out),
+    box-shadow var(--ds-transition-duration, 150ms)
+    var(--ds-ease-in-out, ease-out);
 }
 .plugin-demo-editor:focus-within {
   border-color: var(--dsw-alias-state-business-primary, #4d6bfe);
@@ -143,7 +156,7 @@
 .plugin-demo-metric {
   padding: 16px;
   border: 0.5px solid var(--demo-border);
-  border-radius: var(--dsw-radius-md, 12px);
+  border-radius: var(--dsw-radius-lg, 16px);
   background: var(--demo-surface);
 }
 .plugin-demo-metric dt {
@@ -185,9 +198,10 @@
 }
 .plugin-demo-details {
   flex-wrap: wrap;
-  padding: 16px;
+  padding: 16px 20px;
   border: 0.5px solid var(--demo-border);
-  border-radius: var(--dsw-radius-md, 12px);
+  border-radius: var(--dsw-radius-xl, 20px);
+  background: var(--demo-surface);
 }
 .plugin-demo-details p {
   margin-top: 3px;
@@ -236,7 +250,11 @@
   cursor: not-allowed;
 }
 .plugin-demo-button:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe);
+  outline: var(--dsw-focus-ring-width, 2px) solid
+    var(
+      --dsw-focus-ring-color,
+      var(--dsw-alias-state-business-primary, #4d6bfe)
+    );
   outline-offset: 3px;
 }
 .plugin-demo-web {
@@ -288,6 +306,11 @@
   .plugin-demo-results-heading {
     flex-wrap: wrap;
     gap: 4px;
+  }
+}
+@media (pointer: coarse) {
+  .plugin-demo textarea {
+    font-size: 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

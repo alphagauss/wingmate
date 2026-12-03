@@ -3,7 +3,7 @@ import { statisticsPath } from '../types.ts';
 import type { Statistics } from '../types.ts';
 import { StatisticsIcon } from './controls.tsx';
 import type { ButtonComponent } from './controls.tsx';
-import { useCachedState } from './view-cache.ts';
+import { useCachedScroll, useCachedState } from './view-cache.ts';
 
 export function App({
   openDetails,
@@ -12,6 +12,7 @@ export function App({
   openDetails?: () => void;
   Button: ButtonComponent;
 }) {
+  const scrollRef = useCachedScroll<HTMLDivElement>('page.scrollTop');
   const [text, setText] = useCachedState(
     'editor.text',
     '你好，Wingmate!\n让插件独立生长。',
@@ -54,7 +55,7 @@ export function App({
   }
 
   return (
-    <div className="plugin-demo-shell">
+    <div ref={scrollRef} className="plugin-demo-shell">
       <section className="plugin-demo">
         <header className="plugin-demo-header">
           <div className="plugin-demo-title">
