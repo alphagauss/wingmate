@@ -119,9 +119,11 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
         let reply = client
             .post(format!("{origin}/?auth"))
             .header("Origin", origin)
+            .header("X-Wingmate-Host-Id", &host_id)
             .body(code.to_owned())
             .send()?
             .error_for_status()?;
+        assert_eq!(reply.headers().get_all("set-cookie").iter().count(), 2);
         reply
             .headers()
             .get_all("set-cookie")
@@ -172,19 +174,44 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
     assert_eq!(logout.status(), 204);
     assert_eq!(session(&lan, &lan_cookie)?.status(), 401);
     assert_eq!(session(&local, &local_cookie)?.status(), 204);
+    assert_eq!(
+        client
+            .post(format!("{local}/_wingmate/logout"))
+            .header("Origin", &local)
+            .header("Cookie", &local_cookie)
+            .send()?
+            .status(),
+        204
+    );
 
     let proof = format!("desktop:{}", uuid::Uuid::new_v4());
-    let lan_cookie = pair(&lan, Pair)?;
-    for (origin, cookie) in [(&local, &local_cookie), (&lan, &lan_cookie)] {
-        let bound = client
-            .post(format!("{origin}/_wingmate/session"))
-            .header("Origin", origin)
-            .header("Cookie", cookie)
-            .header("X-Wingmate-Host-Id", &host_id)
-            .header("X-Wingmate-Device", &proof)
-            .send()?;
-        assert_eq!(bound.status(), 204);
-    }
+    let native_pair = |origin: &str, command| -> Result<String> {
+        let link = share(command)?.pairing_url.context("缺少配对链接")?;
+        let (_, code) = link.split_once("?auth=").context("配对链接格式错误")?;
+        let exchange = |proof: &str| {
+            client
+                .post(format!("{origin}/?auth"))
+                .header("Origin", origin)
+                .header("X-Wingmate-Host-Id", &host_id)
+                .header("X-Wingmate-Device", proof)
+                .body(code.to_owned())
+                .send()
+        };
+        let invalid = exchange("desktop:invalid")?;
+        assert_eq!(invalid.status(), 400);
+        assert!(!invalid.headers().contains_key("set-cookie"));
+        let paired = exchange(&proof)?;
+        assert_eq!(paired.status(), 204);
+        assert_eq!(paired.headers().get_all("set-cookie").iter().count(), 1);
+        Ok(paired.headers()["set-cookie"]
+            .to_str()?
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned())
+    };
+    let local_cookie = native_pair(&local, PairLocal)?;
+    let lan_cookie = native_pair(&lan, Pair)?;
     let devices = share(Status)?.devices;
     assert_eq!(devices.len(), 1);
     assert_eq!(devices[0].access.len(), 2);
@@ -330,14 +357,6 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     };
     assert_eq!(identity(None)?["transport"], "local");
     assert_eq!(identity(Some(authority))?["transport"], "public");
-    let manifest = client
-        .get(format!("{loopback}/manifest.webmanifest"))
-        .header("Host", authority)
-        .header("Accept", "application/manifest+json")
-        .send()?;
-    assert_eq!(manifest.status(), 200);
-    assert_eq!(manifest.headers()["cache-control"], "no-store");
-    assert_eq!(manifest.json::<serde_json::Value>()?["short_name"], "DSH");
     let phone_pair = client
         .get(format!("{loopback}/?pair=1"))
         .header("Host", authority)
@@ -745,11 +764,39 @@ fn lan_password_issues_a_revocable_session_and_is_limited_to_lan() -> Result<()>
     assert_eq!(login(&lan, &lan, "wrong-password")?.status(), 401);
     let reply = login(&lan, &lan, password)?;
     assert_eq!(reply.status(), 204);
-    let cookie = reply.headers()["set-cookie"]
-        .to_str()?
-        .split(';')
-        .next()
-        .unwrap();
+    let set_cookies: Vec<_> = reply
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert_eq!(set_cookies.len(), 2);
+    let cookie = set_cookies[0].split(';').next().unwrap();
+    let android_proof = format!("android:{}", uuid::Uuid::new_v4());
+    let missing_host = client
+        .post(format!("{lan}/_wingmate/login"))
+        .header("Origin", &lan)
+        .header("X-Wingmate-Device", &android_proof)
+        .body(password.to_owned())
+        .send()?;
+    assert_eq!(missing_host.status(), 400);
+    assert!(!missing_host.headers().contains_key("set-cookie"));
+    let native_reply = client
+        .post(format!("{lan}/_wingmate/login"))
+        .header("Origin", &lan)
+        .header("X-Wingmate-Host-Id", configured.host_id.to_string())
+        .header("X-Wingmate-Device", &android_proof)
+        .body(password.to_owned())
+        .send()?;
+    assert_eq!(native_reply.status(), 204);
+    let native_cookies: Vec<_> = native_reply
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .collect();
+    assert_eq!(native_cookies.len(), 1);
+    assert!(native_cookies[0].starts_with("wingmate_share_"));
     let session = || {
         client
             .get(format!("{lan}/_wingmate/session"))
@@ -763,13 +810,20 @@ fn lan_password_issues_a_revocable_session_and_is_limited_to_lan() -> Result<()>
     let endpoint = wait(guard.home.path())?;
     let status = host::share(&endpoint, &Share::Status)?;
     assert!(status.lan_password_enabled);
+    assert_eq!(status.devices.len(), 2);
+    assert!(status
+        .devices
+        .iter()
+        .any(|device| serde_json::to_value(device.kind).unwrap() == "android"));
     assert_eq!(session()?.status(), 204);
-    host::share(
-        &endpoint,
-        &Share::Revoke {
-            device_id: status.devices[0].device_id,
-        },
-    )?;
+    for device in &status.devices {
+        host::share(
+            &endpoint,
+            &Share::Revoke {
+                device_id: device.device_id,
+            },
+        )?;
+    }
     assert_eq!(session()?.status(), 401);
     for _ in 0..5 {
         assert_eq!(login(&lan, &lan, "wrong-password")?.status(), 401);

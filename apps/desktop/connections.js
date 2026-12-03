@@ -100,7 +100,6 @@ const recent = invoke('connection_history').catch((error) => {
 let savedHosts = [];
 const hostRoutes = document.getElementById('host-routes');
 const hostRouteOptions = document.getElementById('host-route-options');
-const keyFor = (host) => host.host_id || host.routes[0].origin;
 const routeLabel = (route) =>
   ({
     web: route.origin?.startsWith('https:') ? '公网' : '局域网',
@@ -123,19 +122,19 @@ function renderSavedHosts(saved) {
         host.routes.some((route) => route.origin === currentOrigin),
       )
     : undefined;
-  const selected = hostPicker.value || (currentHost ? keyFor(currentHost) : '');
+  const selected = hostPicker.value || currentHost?.host_id || '';
   hostPicker.replaceChildren(
     new Option('取消选择', ''),
     ...hosts.map((host) => {
       const [preferred] = host.routes;
-      const option = new Option(host.name || preferred.origin, keyFor(host));
+      const option = new Option(host.name || preferred.origin, host.host_id);
       option.dataset.detail = [...new Set(host.routes.map(routeLabel))].join(
         ' · ',
       );
       return option;
     }),
   );
-  hostPicker.value = hosts.some((host) => keyFor(host) === selected)
+  hostPicker.value = hosts.some((host) => host.host_id === selected)
     ? selected
     : '';
   document.getElementById('saved').hidden = !hosts.length;
@@ -143,27 +142,25 @@ function renderSavedHosts(saved) {
 }
 
 function showHostRoutes() {
-  const host = savedHosts.find((item) => keyFor(item) === hostPicker.value);
+  const host = savedHosts.find((item) => item.host_id === hostPicker.value);
   hostRoutes.hidden = !host;
   hostRouteOptions.replaceChildren();
   if (!host) return;
-  if (host.host_id) {
-    const id = document.createElement('code');
-    id.textContent = host.host_id;
-    id.style.userSelect = 'all';
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.textContent = '复制主机 ID';
-    copy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(host.host_id);
-        report('已复制主机 ID');
-      } catch {
-        getSelection()?.selectAllChildren(id);
-      }
-    });
-    hostRouteOptions.append(id, copy);
-  }
+  const id = document.createElement('code');
+  id.textContent = host.host_id;
+  id.style.userSelect = 'all';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.textContent = '复制主机 ID';
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(host.host_id);
+      report('已复制主机 ID');
+    } catch {
+      getSelection()?.selectAllChildren(id);
+    }
+  });
+  hostRouteOptions.append(id, copy);
   const routes = host.routes.map((route) => ({
     ...route,
     mode: host.advertised?.find((item) => item.origin === route.origin)?.kind,
@@ -213,7 +210,7 @@ window.addEventListener('wingmate:connection-records', () =>
 );
 hostPicker.addEventListener('change', () => {
   showHostRoutes();
-  const host = savedHosts.find((item) => keyFor(item) === hostPicker.value);
+  const host = savedHosts.find((item) => item.host_id === hostPicker.value);
   if (host) selectRoute(host.routes[0], host.host_id, true);
 });
 

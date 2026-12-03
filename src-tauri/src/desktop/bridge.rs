@@ -104,14 +104,12 @@ pub(super) fn expose(
         dsh_origin,
         cfg!(windows),
     ]);
-    // Old settings pages only know the version field.
     // Recheck in the document: navigation can change between PageLoad and eval.
     let _ = window.eval(&format!(
         r#"(([origin, instance, dshVersion, dshHome, runtimeUpdate, serviceUpdate, canRegisterStartup, canRegisterDsh, dshOrigin, supportsWsl]) => {{
             if (window !== window.top || location.origin !== origin || window.__WINGMATE_BACKEND__) return;
             const invoke = window.__TAURI_INTERNALS__.invoke;
             Object.defineProperty(window, '__WINGMATE_BACKEND__', {{ value: Object.freeze({{
-                version: runtimeUpdate ? `${{dshVersion}} · 新运行包将在重启后台后启用` : dshVersion,
                 dshVersion,
                 runtimeUpdate,
                 serviceUpdate,

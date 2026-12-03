@@ -53,49 +53,30 @@ const HISTORY: &str = "recent-hosts.json";
 const HOST_CHANGED: &str = "主机身份已变化。确认是另一台主机后，请移除旧记录再添加。";
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(from = "StoredHost")]
 pub(super) struct SavedHost {
-    host_id: Option<String>,
+    host_id: String,
     name: Option<String>,
     routes: Vec<HostRoute>,
+    #[serde(default)]
     advertised: Option<Vec<routes::Route>>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum StoredHost {
-    Address(String),
-    Host {
-        host_id: Option<String>,
-        name: Option<String>,
-        routes: Vec<HostRoute>,
-        #[serde(default)]
-        advertised: Option<Vec<routes::Route>>,
-    },
-}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct HostHistory(#[serde(deserialize_with = "hosts_with_identity")] Vec<SavedHost>);
 
-impl From<StoredHost> for SavedHost {
-    fn from(value: StoredHost) -> Self {
-        match value {
-            StoredHost::Address(origin) => Self {
-                host_id: None,
-                name: None,
-                routes: vec![HostRoute::Web { origin }],
-                advertised: None,
-            },
-            StoredHost::Host {
-                host_id,
-                name,
-                routes,
-                advertised,
-            } => Self {
-                host_id,
-                name,
-                routes,
-                advertised,
-            },
-        }
-    }
+fn hosts_with_identity<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SavedHost>, D::Error> {
+    let records = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(records
+        .into_iter()
+        .filter_map(|record| {
+            let host: SavedHost = serde_json::from_value(record).ok()?;
+            uuid::Uuid::parse_str(&host.host_id).ok()?;
+            Some(host)
+        })
+        .collect())
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,10 +113,8 @@ impl HostRoute {
 }
 
 impl SavedHost {
-    fn key(&self) -> Option<&str> {
-        self.host_id
-            .as_deref()
-            .or_else(|| self.routes.first().map(HostRoute::key))
+    fn key(&self) -> &str {
+        &self.host_id
     }
 
     fn origins(&self) -> impl Iterator<Item = &str> {
@@ -144,15 +123,16 @@ impl SavedHost {
 }
 
 fn read_history(home: &Path) -> Result<Vec<SavedHost>> {
-    remote_profiles::read(&home.join(HISTORY))
+    remote_profiles::read::<HostHistory>(&home.join(HISTORY)).map(|history| history.0)
 }
 
 fn change_history(home: &Path, update: impl FnOnce(&mut Vec<SavedHost>)) -> Result<Vec<SavedHost>> {
-    remote_profiles::update(home, HISTORY, |history: &mut Vec<SavedHost>| {
-        update(history);
-        history.truncate(20);
+    remote_profiles::update(home, HISTORY, |history: &mut HostHistory| {
+        update(&mut history.0);
+        history.0.truncate(20);
         Ok(())
     })
+    .map(|history| history.0)
 }
 
 #[tauri::command]
@@ -180,7 +160,7 @@ pub(super) async fn forget_host(
     let home = desktop.home.clone();
     let updated = tauri::async_runtime::spawn_blocking(move || {
         change_history(&home, |history| {
-            history.retain(|host| host.key() != Some(key.as_str()))
+            history.retain(|host| host.key() != key.as_str())
         })
     })
     .await
@@ -291,7 +271,7 @@ pub(super) struct Workbench {
     pub(super) transport: String,
     address: String,
     _relay: Option<Relay>,
-    pub(super) host_id: Option<String>,
+    pub(super) host_id: String,
     pub(super) monitor: routes::Monitor,
 }
 
@@ -340,7 +320,7 @@ pub(super) struct Identity {
     product: String,
     transport: String,
     name: Option<String>,
-    pub(super) host_id: Option<String>,
+    pub(super) host_id: String,
     #[serde(default)]
     password: bool,
 }
@@ -370,10 +350,7 @@ async fn probe(client: &reqwest::Client, url: &Url, timeout: Duration) -> Option
         body.extend_from_slice(&chunk);
     }
     let mut identity: Identity = serde_json::from_slice(&body).ok()?;
-    identity.host_id = identity
-        .host_id
-        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
-        .map(|id| id.to_string());
+    identity.host_id = uuid::Uuid::parse_str(&identity.host_id).ok()?.to_string();
     let allowed = match (url.scheme(), identity.transport.as_str()) {
         ("http", "local") => url.host_str() == Some("127.0.0.1"),
         ("http", "lan") | ("https", "public") => true,
@@ -385,7 +362,7 @@ async fn probe(client: &reqwest::Client, url: &Url, timeout: Duration) -> Option
 #[derive(serde::Serialize)]
 pub(super) struct ConnectionReply {
     origin: String,
-    host_id: Option<String>,
+    host_id: String,
     needs_password: bool,
     needs_pairing: bool,
 }
@@ -1092,12 +1069,11 @@ where
     let identity = cancellable(token, probe(&client, &url, Duration::from_secs(10)))
         .await?
         .ok_or("转发已建立，Wingmate 网关未响应")?;
-    if let Some(host_id) = &identity.host_id {
-        relay.bind_device(
-            host_id.clone(),
-            desktop_proof(&attempt.desktop.home, host_id).map_err(|error| error.to_string())?,
-        );
-    }
+    relay.bind_device(
+        identity.host_id.clone(),
+        desktop_proof(&attempt.desktop.home, &identity.host_id)
+            .map_err(|error| error.to_string())?,
+    );
     Ok((relay, url, identity))
 }
 
@@ -1185,83 +1161,66 @@ async fn web_session(
             .header(header::COOKIE, cookie_header(token))
             .send()
     };
-    let mut token = None;
     if let Some(cookie) = saved {
         let reply = verify(&cookie).await?;
         if reply.status() == StatusCode::NO_CONTENT {
             check_session_host(&reply, identity)?;
-            token = Some(cookie);
+            return Ok(true);
         }
     }
-    if token.is_none() {
-        let mut pairing = false;
-        let request = if let Some(password) = password {
-            client
-                .post(url.join("/_wingmate/login")?)
-                .body(password.to_owned())
-        } else if let Some(code) = url.query().and_then(|query| query.strip_prefix("auth=")) {
-            pairing = true;
-            client.post(url.join("/?auth")?).body(code.to_owned())
-        } else {
-            return Ok(false);
-        };
-        let mut request = request.header(header::ORIGIN, &origin);
-        if let Some(host_id) = &identity.host_id {
-            request = request.header("x-wingmate-host-id", host_id);
-        }
-        let reply = request.send().await?;
-        match reply.status() {
-            StatusCode::NO_CONTENT => {}
-            StatusCode::UNAUTHORIZED if pairing => {
-                anyhow::bail!("配对链接已失效，请从主机重新获取")
-            }
-            StatusCode::UNAUTHORIZED => anyhow::bail!("密码错误，请重试"),
-            StatusCode::TOO_MANY_REQUESTS => anyhow::bail!("尝试次数过多，请稍后重试"),
-            _ => anyhow::bail!("无法完成主机认证"),
-        }
-        let cookie = reply
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(|value| Cookie::parse(value.to_str().ok()?).ok())
-            .find(|cookie| cookie.name() == cookie_name)
-            .context("主机未返回会话")?;
-        let confirmed = uuid::Uuid::parse_str(cookie.value())?.to_string();
-        let reply = verify(&confirmed).await?;
-        anyhow::ensure!(
-            reply.status() == StatusCode::NO_CONTENT,
-            "主机返回的会话无效"
-        );
-        check_session_host(&reply, identity)?;
-        let cookie = Cookie::build((cookie_name.clone(), confirmed.clone()))
-            .domain(host.to_owned())
-            .path("/")
-            .http_only(true)
-            .secure(secure)
-            .same_site(cookie::SameSite::Strict)
-            .max_age(cookie::time::Duration::days(30))
-            .build();
-        with_cookie_store(webview, &desktop.window_label, move |main| {
-            main.set_cookie(cookie)
-        })
+    let mut pairing = false;
+    let request = if let Some(password) = password {
+        client
+            .post(url.join("/_wingmate/login")?)
+            .body(password.to_owned())
+    } else if let Some(code) = url.query().and_then(|query| query.strip_prefix("auth=")) {
+        pairing = true;
+        client.post(url.join("/?auth")?).body(code.to_owned())
+    } else {
+        return Ok(false);
+    };
+    let proof = desktop_proof(&desktop.home, &identity.host_id)?;
+    let reply = request
+        .header(header::ORIGIN, &origin)
+        .header("x-wingmate-host-id", &identity.host_id)
+        .header("x-wingmate-device", format!("desktop:{proof}"))
+        .send()
         .await?;
-        token = Some(confirmed);
+    match reply.status() {
+        StatusCode::NO_CONTENT => {}
+        StatusCode::UNAUTHORIZED if pairing => {
+            anyhow::bail!("配对链接已失效，请从主机重新获取")
+        }
+        StatusCode::UNAUTHORIZED => anyhow::bail!("密码错误，请重试"),
+        StatusCode::TOO_MANY_REQUESTS => anyhow::bail!("尝试次数过多，请稍后重试"),
+        _ => anyhow::bail!("无法完成主机认证"),
     }
-    if let Some(host_id) = &identity.host_id {
-        let proof = desktop_proof(&desktop.home, host_id)?;
-        let reply = client
-            .post(session)
-            .header(header::ORIGIN, &origin)
-            .header(header::COOKIE, cookie_header(token.as_deref().unwrap()))
-            .header("x-wingmate-host-id", host_id)
-            .header("x-wingmate-device", format!("desktop:{proof}"))
-            .send()
-            .await?;
-        anyhow::ensure!(
-            reply.status() == StatusCode::NO_CONTENT,
-            "无法确认桌面客户端身份"
-        );
-    }
+    let cookie = reply
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| Cookie::parse(value.to_str().ok()?).ok())
+        .find(|cookie| cookie.name() == cookie_name)
+        .context("主机未返回会话")?;
+    let confirmed = uuid::Uuid::parse_str(cookie.value())?.to_string();
+    let reply = verify(&confirmed).await?;
+    anyhow::ensure!(
+        reply.status() == StatusCode::NO_CONTENT,
+        "主机返回的会话无效"
+    );
+    check_session_host(&reply, identity)?;
+    let cookie = Cookie::build((cookie_name.clone(), confirmed))
+        .domain(host.to_owned())
+        .path("/")
+        .http_only(true)
+        .secure(secure)
+        .same_site(cookie::SameSite::Strict)
+        .max_age(cookie::time::Duration::days(30))
+        .build();
+    with_cookie_store(webview, &desktop.window_label, move |main| {
+        main.set_cookie(cookie)
+    })
+    .await?;
     Ok(true)
 }
 
@@ -1270,15 +1229,13 @@ fn desktop_proof(home: &Path, host_id: &str) -> Result<uuid::Uuid> {
 }
 
 fn check_session_host(reply: &reqwest::Response, identity: &Identity) -> Result<()> {
-    if let Some(host_id) = &identity.host_id {
-        anyhow::ensure!(
-            reply
-                .headers()
-                .get("x-wingmate-host-id")
-                .is_some_and(|value| value == host_id.as_str()),
-            "主机身份已变化，请重新连接"
-        );
-    }
+    anyhow::ensure!(
+        reply
+            .headers()
+            .get("x-wingmate-host-id")
+            .is_some_and(|value| value == identity.host_id.as_str()),
+        "主机身份已变化，请重新连接"
+    );
     Ok(())
 }
 
@@ -1299,12 +1256,10 @@ fn record_host(
         advertised: None,
     };
     history.retain_mut(|host| {
-        let same_id = record.host_id.is_some() && host.host_id == record.host_id;
+        let same_id = host.host_id == record.host_id;
         let same_route = host.routes.iter().any(|saved| saved.key() == route.key());
-        if same_id || (host.host_id.is_none() && same_route) {
-            if same_id {
-                record.advertised = host.advertised.take();
-            }
+        if same_id {
+            record.advertised = host.advertised.take();
             for saved in &host.routes {
                 if !record.routes.iter().any(|entry| entry.key() == saved.key()) {
                     record.routes.push(saved.clone());
@@ -1345,8 +1300,7 @@ pub(super) async fn remember_host(
         .as_mut()
         .filter(|remote| remote.host_id == host_id)
     {
-        if let (Some(host_id), Some((cookie, receiver))) = (host_id, remote.monitor.pending.take())
-        {
+        if let Some((cookie, receiver)) = remote.monitor.pending.take() {
             routes::start(remote.view.clone(), host_id, cookie, receiver);
         }
     }
@@ -1370,9 +1324,7 @@ pub(super) fn check_saved_transport(
 ) -> Result<(), String> {
     let saved = read_history(home).map_err(|error| error.to_string())?;
     if saved.iter().any(|host| {
-        host.host_id.is_some()
-            && host.host_id != identity.host_id
-            && host.routes.iter().any(|route| route.key() == key)
+        host.host_id != identity.host_id && host.routes.iter().any(|route| route.key() == key)
     }) {
         return Err(HOST_CHANGED.into());
     }
@@ -1414,7 +1366,7 @@ pub(super) async fn connect_remote(
     let by_origin = history
         .iter()
         .find(|host| host.origins().any(|origin| origin == requested_origin));
-    let saved_id = by_origin.and_then(|host| host.host_id.as_deref());
+    let saved_id = by_origin.map(|host| host.host_id.as_str());
     let selected_id = expected_host_id.as_deref();
     if saved_id
         .zip(selected_id)
@@ -1424,9 +1376,9 @@ pub(super) async fn connect_remote(
     }
     let mut expected = saved_id.or(selected_id).map(str::to_owned);
     let saved = by_origin.or_else(|| {
-        history
-            .iter()
-            .find(|host| expected.is_some() && host.host_id == expected)
+        expected
+            .as_deref()
+            .and_then(|id| history.iter().find(|host| host.host_id == id))
     });
     let can_fallback = !exact && password.is_none() && url.query().is_none();
     let mut candidates = vec![url.clone()];
@@ -1472,15 +1424,12 @@ pub(super) async fn connect_remote(
             continue;
         };
         attempt.verify()?;
-        if expected
-            .as_deref()
-            .is_some_and(|id| identity.host_id.as_deref() != Some(id))
-        {
+        if expected.as_deref().is_some_and(|id| identity.host_id != id) {
             different_host = true;
             continue;
         }
         if expected.is_none() {
-            expected.clone_from(&identity.host_id);
+            expected = Some(identity.host_id.clone());
         }
         if password.is_some()
             && (identity.transport != "lan" || !identity.password || candidate.query().is_some())
@@ -1518,17 +1467,12 @@ pub(super) async fn connect_remote(
                 needs_password: identity.password,
                 needs_pairing: !identity.password,
             });
-            if expected.is_none() {
-                break;
-            }
             continue;
         }
         attempt.verify()?;
         let mut workbench = candidate;
         workbench.set_query(None);
-        if identity.host_id.is_some() {
-            workbench.set_path("/_wingmate/open");
-        }
+        workbench.set_path("/_wingmate/open");
         if mode != Some(WebChoice::Pair) {
             open_workbench(
                 attempt,
@@ -1583,7 +1527,7 @@ pub(super) async fn open_workbench(
     url: Url,
     address: String,
     transport: String,
-    host_id: Option<String>,
+    host_id: String,
     relay: Option<Relay>,
 ) -> Result<(), String> {
     attempt.verify()?;
@@ -1644,8 +1588,7 @@ pub(super) async fn open_workbench(
         return Err(error.to_string());
     }
     let mut pending = PendingView(Some(view.clone()));
-    let replaces_web =
-        host_id.is_some() && relay.is_none() && desktop.connection.lock().unwrap().remote.is_some();
+    let replaces_web = relay.is_none() && desktop.connection.lock().unwrap().remote.is_some();
     if attempt.from_workbench || replaces_web {
         view.hide().map_err(|error| error.to_string())?;
         let restored = attempt
@@ -1820,6 +1763,36 @@ pub(super) async fn local_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_read_and_write_keep_hosts_with_an_identity() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join(HISTORY);
+        let host_id = uuid::Uuid::new_v4().to_string();
+        let current = serde_json::json!({
+            "host_id": host_id,
+            "name": "已配对主机",
+            "routes": [{"kind": "web", "origin": "https://current.example"}],
+        });
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!([
+                "https://legacy.example",
+                {"host_id": null, "routes": [{"kind": "web", "origin": "https://old.example"}]},
+                current,
+            ]))?,
+        )?;
+        let history = read_history(home.path())?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].key(), host_id);
+        change_history(home.path(), |history| {
+            history[0].name = Some("新名称".into());
+        })?;
+        let saved: Vec<SavedHost> = remote_profiles::read(&path)?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].name.as_deref(), Some("新名称"));
+        Ok(())
+    }
 
     #[test]
     fn transport_cancel_matching_protects_detached_jobs_from_panel_close() {

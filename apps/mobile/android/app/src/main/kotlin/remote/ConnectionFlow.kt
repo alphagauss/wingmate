@@ -5,7 +5,9 @@ import android.content.Intent
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import dev.wingmate.mobile.i18n.ConnectionStrings
+import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.web.WorkbenchActivity
 
 internal class ConnectionFlow(
@@ -57,24 +59,52 @@ internal class ConnectionFlow(
         Thread {
             val saved = store.entries().firstOrNull { target.origin in it.origins }
             val resolved = resolveConnection(activity, target, 5000, saved?.hostId)
+            val session = resolved != null && hasSession(resolved)
+            val code = target.inviteCode
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
-                if (resolved == null) {
-                    onNotice(
-                        labels[
-                            if (saved?.hostId != null) "connection.savedUnavailable"
-                            else "connection.connectionFailed"],
-                    )
-                    return@runOnUiThread
+                when {
+                    resolved == null ->
+                        onNotice(
+                            labels[
+                                if (saved != null) "connection.savedUnavailable"
+                                else "connection.connectionFailed"],
+                        )
+                    session -> {
+                        onNotice(null)
+                        afterSession(resolved, null)
+                    }
+                    code != null -> login(resolved, code, onNotice, invite = true)
+                    resolved.identity.password -> {
+                        onNotice(null)
+                        promptPassword(resolved)
+                    }
+                    else -> onNotice(labels["connection.pairRequired"])
                 }
-                onNotice(null)
-                launch(
-                    if (resolved.origin == target.origin) target else resolved.target,
-                    resolved.identity.id,
-                )
             }
         }
             .start()
+    }
+
+    private fun promptPassword(host: DiscoveredHost) {
+        val dialog =
+            AlertDialog.Builder(activity)
+                .setTitle(host.identity.name.ifBlank { originAuthority(host.origin) })
+                .setNegativeButton(labels["common.cancel"]) { prompt, _ -> prompt.cancel() }
+                .setOnCancelListener { attempt++ }
+                .create()
+        dialog.setView(
+            lanPasswordView(activity, ConnectionUi(activity)) { password, showResult ->
+                login(
+                    host,
+                    password,
+                    { error ->
+                        if (error == null) dialog.dismiss() else showResult(error)
+                    },
+                )
+            },
+        )
+        dialog.show()
     }
 
     fun select(host: DiscoveredHost, onResult: (String?) -> Unit) {
@@ -104,9 +134,9 @@ internal class ConnectionFlow(
         readPairingLink(manual) { raw ->
             if (raw != null) {
                 val target = ConnectionTarget.parse(raw)
-                val code = target?.let { java.net.URI(it.link).query?.removePrefix("auth=") }
-                if (target?.origin == host.origin && !code.isNullOrEmpty()) {
-                    login(host, code, { notice(it) }, notice, invite = true)
+                val code = target?.inviteCode
+                if (target?.origin == host.origin && code != null) {
+                    login(host, code, { if (it != null) notice(it) }, notice, invite = true)
                 } else notice(labels["connection.invalidRouteLink"])
             }
         }
@@ -120,15 +150,12 @@ internal class ConnectionFlow(
         val generation = ++attempt
         Thread {
             val host = runCatching { resolve() }.getOrNull()
-            val session = runCatching {
-                host != null && hasSession(host)
-            }
+            val session = host != null && hasSession(host)
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
                 when {
-                    host == null || session.isFailure ->
-                        onResult(labels["connection.connectionFailed"], null)
-                    session.getOrDefault(false) -> afterSession(host, generation, backup)
+                    host == null -> onResult(labels["connection.connectionFailed"], null)
+                    session -> afterSession(host, backup)
                     host.identity.password -> onResult(null, host)
                     else -> onResult(labels["connection.pairRequired"], host)
                 }
@@ -140,29 +167,34 @@ internal class ConnectionFlow(
     fun login(
         host: DiscoveredHost,
         password: String,
-        onError: (String) -> Unit,
+        onResult: (String?) -> Unit,
         backup: ((String?) -> Unit)? = null,
         invite: Boolean = false,
     ) {
         val generation = ++attempt
         Thread {
-            val reply = runCatching { submitPairing(host, password, invite) }.getOrNull()
+            val reply = runCatching {
+                submitPairing(host, password, invite, store.deviceProof(host.identity.id))
+            }
+                .getOrNull()
+            val cookie = reply?.cookie?.takeIf { hasSession(host, it) }
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
-                val cookie = reply?.cookie
-                if (reply?.status == 204 && cookie != null) {
+                if (cookie != null) {
                     val cookies = CookieManager.getInstance()
                     cookies.setCookie(host.origin, cookie) { stored ->
                         if (!current(generation)) return@setCookie
                         if (stored) {
                             cookies.flush()
-                            afterSession(host, generation, backup)
-                        } else onError(labels["connection.connectionFailed"])
+                            onResult(null)
+                            afterSession(host, backup)
+                        } else onResult(labels["connection.connectionFailed"])
                     }
                 } else
-                    onError(
+                    onResult(
                         labels[
                             when (reply?.status) {
+                                204 -> "connection.savedUnavailable"
                                 400,
                                 401 ->
                                     if (invite) "connection.pairRequired"
@@ -178,29 +210,21 @@ internal class ConnectionFlow(
             .start()
     }
 
-    private fun afterSession(host: DiscoveredHost, generation: Int, backup: ((String?) -> Unit)?) {
-        if (backup == null) return launch(host.target, host.identity.id)
-        val hostId = host.identity.id ?: return backup(labels["connection.savedUnavailable"])
-        Thread {
-            val confirmed = runCatching { confirmConnection(store, host) }.getOrDefault(false)
-            activity.runOnUiThread {
-                if (!current(generation)) return@runOnUiThread
-                if (confirmed) store.rememberBackup(host.origin, hostId)
-                backup(if (confirmed) null else labels["connection.savedUnavailable"])
-            }
+    private fun afterSession(host: DiscoveredHost, backup: ((String?) -> Unit)?) {
+        if (backup == null) {
+            store.remember(host.origin, host.identity)
+            activity.startActivity(
+                Intent(activity, WorkbenchActivity::class.java)
+                    .putExtra("link", "${host.origin}/")
+                    .putExtra("hostId", host.identity.id),
+            )
+            if (activity is WorkbenchActivity) activity.finish()
+        } else {
+            store.rememberBackup(host.origin, host.identity.id)
+            backup(null)
         }
-            .start()
     }
 
     private fun current(generation: Int) =
         generation == attempt && !activity.isFinishing && !activity.isDestroyed
-
-    private fun launch(target: ConnectionTarget, hostId: String?) {
-        val intent =
-            Intent(activity, WorkbenchActivity::class.java)
-                .putExtra("link", target.link)
-                .putExtra("hostId", hostId)
-        activity.startActivity(intent)
-        if (activity is WorkbenchActivity) activity.finish()
-    }
 }

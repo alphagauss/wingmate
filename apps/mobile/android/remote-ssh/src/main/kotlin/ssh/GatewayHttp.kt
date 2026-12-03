@@ -26,7 +26,7 @@ internal fun <T> withSshDeadline(close: () -> Unit, seconds: Long, action: () ->
     }
 }
 
-data class SshGatewayIdentity(val id: String?, val name: String)
+data class SshGatewayIdentity(val id: String, val name: String)
 
 class GatewayEndpoint
 internal constructor(
@@ -42,18 +42,18 @@ internal constructor(
         val (head, body) = request("GET", "/_wingmate")
         if (head.status != 200) throw IOException("Wingmate gateway is not available")
         val identity = JSONObject(body)
-        val id = identity.optString("host_id").lowercase().ifEmpty { null }
+        val id = identity.optString("host_id").lowercase()
         if (
             identity.optString("product") != "wingmate" ||
                 identity.optString("transport") != "local" ||
-                (id != null && !id.matches(UUID_PATTERN))
+                !id.matches(UUID_PATTERN)
         ) {
             throw IOException("Invalid Wingmate gateway identity")
         }
         return SshGatewayIdentity(id, identity.optString("name"))
     }
 
-    fun hasSession(hostId: String?, token: String): Boolean {
+    fun hasSession(hostId: String, token: String): Boolean {
         require(token.matches(UUID_PATTERN))
         val (reply) = request("GET", "/_wingmate/session", listOf("Cookie" to "$cookieName=$token"))
         return when (reply.status) {
@@ -68,22 +68,7 @@ internal constructor(
         return listOf("X-Wingmate-Host-Id" to hostId, "X-Wingmate-Device" to "android:$proof")
     }
 
-    fun bindSession(hostId: String, proof: String, token: String) {
-        val (reply) =
-            request(
-                "POST",
-                "/_wingmate/session",
-                binding(hostId, proof) +
-                    listOf(
-                        "Cookie" to "$cookieName=$token",
-                        "Origin" to "http://$authority",
-                    ),
-                "",
-            )
-        if (reply.status != 204 || reply["x-wingmate-host-id"] != hostId) throw SshPairRequired()
-    }
-
-    fun pair(hostId: String?, proof: (String) -> String, code: String): String {
+    fun pair(hostId: String, proof: (String) -> String, code: String): String {
         require(code.matches(UUID_PATTERN))
         val (head) =
             request(
@@ -92,7 +77,7 @@ internal constructor(
                 listOf(
                     "Origin" to "http://$authority",
                     "Content-Type" to "text/plain",
-                ) + (hostId?.let { binding(it, proof(it)) } ?: emptyList()),
+                ) + binding(hostId, proof(hostId)),
                 code,
             )
         if (head.status != 204) throw IOException("Wingmate pairing failed (${head.status})")

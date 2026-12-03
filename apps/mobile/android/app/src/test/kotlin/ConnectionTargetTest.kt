@@ -1,8 +1,15 @@
 package dev.wingmate.mobile.remote
 
+import com.sun.net.httpserver.HttpServer
+import java.net.InetSocketAddress
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConnectionTargetTest {
@@ -45,7 +52,12 @@ class ConnectionTargetTest {
     fun newlyAnnouncedPairedLanWakesTheReturnCheck() {
         val lan = WebRoute("lan", "http://192.168.1.7:8746")
         val quick = WebRoute("quick", "https://quick.example")
-        val saved = SavedConnection(quick.origin, origins = listOf(quick.origin, lan.origin))
+        val saved =
+            SavedConnection(
+                quick.origin,
+                hostId = "host",
+                origins = listOf(quick.origin, lan.origin),
+            )
         val routes = listOf(lan, quick)
         assertEquals(false, saved.hasNewPairedLan(routes))
         assertEquals(true, saved.copy(advertised = listOf(quick)).hasNewPairedLan(routes))
@@ -83,18 +95,6 @@ class ConnectionTargetTest {
                 .single()
         assertEquals(other, reconnected.confirmedRoutes().first())
         assertEquals(host.advertised, reconnected.advertised)
-    }
-
-    @Test
-    fun upgradesALegacySshEntryWhenHostIdentityBecomesAvailable() {
-        val address = "https://host.example"
-        val web = listOf(SavedConnection(address, hostId = "host"))
-        val first = rememberSshConnection(web, null, "Old gateway", "profile")
-        assertEquals("ssh:profile", first.first().key)
-        val updated = rememberSshConnection(first, "host", "New gateway", "profile").single()
-        assertEquals("host", updated.key)
-        assertEquals(listOf(address), updated.origins)
-        assertEquals("profile", updated.lastSsh)
     }
 
     @Test
@@ -155,11 +155,136 @@ class ConnectionTargetTest {
     }
 
     @Test
+    fun extractsSessionCookieAcrossMultipleSetCookieHeaders() {
+        val token = UUID.randomUUID().toString()
+        val device = UUID.randomUUID().toString()
+        val lan = "http://192.168.1.8:8746"
+        val headers =
+            mapOf(
+                null to listOf("HTTP/1.1 204 No Content"),
+                "set-cookie" to
+                    listOf(
+                        "wingmate_device_0123456789abcdef=$device; Path=/; HttpOnly",
+                        "wingmate_share_8746=$token; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict",
+                    ),
+            )
+        assertEquals(
+            "wingmate_share_8746=$token; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict",
+            extractSessionCookie(headers, lan),
+        )
+        val httpsHeaders =
+            mapOf(
+                "Set-Cookie" to listOf("wingmate_device_abc=$device; Path=/; Secure"),
+                "set-cookie" to listOf("wingmate_public=$token; Path=/; Secure"),
+            )
+        assertEquals(
+            "wingmate_public=$token; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict; Secure",
+            extractSessionCookie(httpsHeaders, "https://example.org"),
+        )
+        assertNull(
+            extractSessionCookie(
+                mapOf("set-cookie" to listOf("wingmate_share_8746=not-a-uuid; Path=/")),
+                lan,
+            ),
+        )
+    }
+
+    @Test
+    fun submitPairingDistinguishesUnreachableFromHostConflictAndSendsNativeDevice() {
+        val hostId = UUID.randomUUID().toString()
+        val otherHostId = UUID.randomUUID().toString()
+        val token = UUID.randomUUID().toString()
+        val proof = UUID.randomUUID()
+        val currentHostId = AtomicReference<String?>(hostId)
+        val loginCalled = AtomicBoolean(false)
+        val receivedDevice = AtomicReference<String?>(null)
+        val receivedHostId = AtomicReference<String?>(null)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val origin = "http://127.0.0.1:$port"
+        server.createContext("/_wingmate") { exchange ->
+            val id = currentHostId.get()
+            if (id == null) {
+                exchange.sendResponseHeaders(503, -1)
+            } else {
+                val payload =
+                    """{"product":"wingmate","transport":"lan","host_id":"$id","name":"test","password":true}"""
+                        .toByteArray()
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            }
+        }
+        server.createContext("/_wingmate/login") { exchange ->
+            loginCalled.set(true)
+            receivedHostId.set(exchange.requestHeaders.getFirst("X-Wingmate-Host-Id"))
+            receivedDevice.set(exchange.requestHeaders.getFirst("X-Wingmate-Device"))
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.add(
+                "Set-Cookie",
+                "wingmate_share_$port=$token; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict",
+            )
+            exchange.responseHeaders.add(
+                "Set-Cookie",
+                "wingmate_device_1234=${UUID.randomUUID()}; Path=/; HttpOnly; SameSite=Strict",
+            )
+            exchange.sendResponseHeaders(204, -1)
+        }
+        server.createContext("/_wingmate/session") { exchange ->
+            val id = currentHostId.get()
+            if (
+                id == null ||
+                    exchange.requestHeaders.getFirst("Cookie") != "wingmate_share_$port=$token"
+            ) {
+                exchange.sendResponseHeaders(401, -1)
+            } else {
+                exchange.responseHeaders.add("X-Wingmate-Host-Id", id)
+                exchange.sendResponseHeaders(204, -1)
+            }
+        }
+        server.start()
+        try {
+            val host = DiscoveredHost(origin, HostIdentity("test", true, hostId))
+            val ok = submitPairing(host, "sample-password", invite = false, deviceProof = proof)
+            assertEquals(204, ok.status)
+            assertEquals(
+                "wingmate_share_$port=$token; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict",
+                ok.cookie,
+            )
+            assertEquals(hostId, receivedHostId.get())
+            assertEquals("android:$proof", receivedDevice.get())
+            val cookie = requireNotNull(ok.cookie)
+            assertTrue(hasSession(host, cookie))
+
+            loginCalled.set(false)
+            currentHostId.set(otherHostId)
+            assertFalse(hasSession(host, cookie))
+            val conflict =
+                submitPairing(host, "sample-password", invite = false, deviceProof = proof)
+            assertEquals(409, conflict.status)
+            assertNull(conflict.cookie)
+            assertFalse(loginCalled.get())
+
+            loginCalled.set(false)
+            currentHostId.set(null)
+            val unavailable =
+                submitPairing(host, "sample-password", invite = false, deviceProof = proof)
+            assertEquals(0, unavailable.status)
+            assertNull(unavailable.cookie)
+            assertFalse(loginCalled.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun acceptsGatewayLinksAndManualAddresses() {
         val lan = "http://192.168.1.8:3210"
         val tunnel = "https://wingmate-test.trycloudflare.com"
         val link = "$lan/?auth=keep%2Bthis"
         assertEquals(ConnectionTarget(lan, link), ConnectionTarget.parse("""{"url":"$link"}"""))
+        assertEquals("keep+this", ConnectionTarget.parse(link)?.inviteCode)
+        assertNull(ConnectionTarget.parse(lan)?.inviteCode)
         assertEquals(link, ConnectionTarget.parse("192.168.1.8:3210/?auth=keep%2Bthis")?.link)
         assertEquals(
             "$tunnel/?auth=code",

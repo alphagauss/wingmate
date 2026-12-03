@@ -19,9 +19,9 @@ import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.DiscoveredHost
 import dev.wingmate.mobile.remote.NoLanNetwork
-import dev.wingmate.mobile.remote.SavedConnection
 import dev.wingmate.mobile.remote.discoverConnections
 import dev.wingmate.mobile.remote.lanPasswordView
+import dev.wingmate.mobile.remote.originAuthority
 import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.dp
@@ -182,7 +182,6 @@ internal class ConnectionHome(
                     fun label(host: DiscoveredHost) =
                         host to
                             (saved[host.key]?.name?.takeIf { it.isNotBlank() }
-                                ?: saved[host.previousOrigin]?.name?.takeIf { it.isNotBlank() }
                                 ?: host.identity.name)
                     discoverConnections(activity, history, recentOnly) { partial.add(label(it)) }
                         .map(::label)
@@ -243,7 +242,7 @@ internal class ConnectionHome(
                     minimumHeight = activity.dp(60)
                     setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
                     isFocusable = true
-                    val address = SavedConnection(host.origin).label
+                    val address = originAuthority(host.origin)
                     addView(ui.text(name.ifBlank { address }, 16f, bold = true))
                     if (name.isNotBlank()) addView(ui.text(address, 13f, ui.muted))
                 }

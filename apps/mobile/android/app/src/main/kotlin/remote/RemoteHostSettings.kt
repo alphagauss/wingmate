@@ -51,9 +51,8 @@ internal class RemoteHostSettings(
                     ?: ssh.connection.identity.name.ifBlank { ssh.connection.target.address }
             else
                 current?.let { origin ->
-                    (flow.store.entries().firstOrNull { origin in it.origins }
-                            ?: SavedConnection(origin))
-                        .label
+                    flow.store.entries().firstOrNull { origin in it.origins }?.label
+                        ?: originAuthority(origin)
                 }
 
     val currentMethod: String?
@@ -75,10 +74,7 @@ internal class RemoteHostSettings(
     }
 
     private fun isCurrent(entry: SavedConnection): Boolean =
-        if (ssh == null) current in entry.origins
-        else
-            ssh.connection.identity.id?.let { it == entry.hostId }
-                ?: (ssh.profileId in entry.sshProfiles)
+        if (ssh == null) current in entry.origins else ssh.connection.identity.id == entry.hostId
 
     private fun sshRoutes(entry: SavedConnection): List<SshProfile> =
         entry.sshProfiles.mapNotNull(sshProfiles::get).filter { it.hostId == entry.hostId }
@@ -124,13 +120,13 @@ internal class RemoteHostSettings(
                             entry
                                 ?: SavedConnection(
                                     current.orEmpty(),
-                                    hostId = ssh?.connection?.identity?.id,
+                                    hostId = ssh?.connection?.identity?.id.orEmpty(),
                                     hostName = currentName.orEmpty(),
                                     sshProfiles = listOfNotNull(ssh?.profileId),
                                 ),
                         ),
                     )
-                    if (entry?.hostId != null) {
+                    if (entry != null) {
                         for (route in entry.advertised.orEmpty().filter { it.origin != current }) {
                             val saved = route.origin in entry.origins
                             addView(
@@ -414,7 +410,7 @@ internal class RemoteHostSettings(
             buildList<Pair<String, () -> Unit>> {
                 add(labels["connection.rename"] to { rename(entry) })
                 add(labels["connection.delete"] to { delete(entry) })
-                if (entry.hostId != null)
+                if (entry.hostId.isNotEmpty())
                     add(labels["connection.hostDetails"] to { details(entry) })
                 val routes = sshRoutes(entry)
                 if (routes.isNotEmpty() && entry.origins.isNotEmpty()) {
@@ -458,7 +454,10 @@ internal class RemoteHostSettings(
     }
 
     private fun details(entry: SavedConnection) {
-        val id = entry.hostId ?: return
+        val id =
+            entry.hostId.ifEmpty {
+                return
+            }
         AlertDialog.Builder(activity)
             .setTitle(entry.label)
             .setMessage(

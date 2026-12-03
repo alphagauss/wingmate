@@ -238,7 +238,7 @@ async fn verified(view: &Webview, host: &str, route: &Route) -> Option<(Url, Ide
         Duration::from_millis(if route.kind == "lan" { 1200 } else { 4000 }),
     )
     .await?;
-    if identity.host_id.as_deref() != Some(host) {
+    if identity.host_id != host {
         return None;
     }
     let response = http
@@ -328,7 +328,7 @@ async fn switch(
         .unwrap_or_default()
         .iter()
         .any(|saved| {
-            saved.host_id.as_deref() == Some(host)
+            saved.host_id == host
                 && saved.origins().any(|origin| origin == route.origin)
                 && saved
                     .advertised
@@ -403,11 +403,7 @@ pub(in crate::desktop) async fn switch_remote_route(
             .clone()
             .filter(|route| route.origin == expected)
             .ok_or("可切换的入口已变化")?;
-        (
-            remote.view.clone(),
-            remote.host_id.clone().ok_or("缺少主机身份")?,
-            route,
-        )
+        (remote.view.clone(), remote.host_id.clone(), route)
     };
     switch(&view, &route, &host, true, false).await
 }
@@ -417,7 +413,7 @@ async fn recheck_gateway(http: &reqwest::Client, url: &Url, host: &str, cookie: 
     let Some(identity) = probe(http, url, Duration::from_secs(3)).await else {
         return Update::Failed;
     };
-    if identity.host_id.as_deref() != Some(host) {
+    if identity.host_id != host {
         return Update::Stop("主机身份已变化");
     }
     let Ok(reply) = http
@@ -468,20 +464,14 @@ fn apply_snapshot(view: &Webview, desktop: &Desktop, host: &str, routes: Vec<Rou
         render_header(view.app_handle());
     }
     let records = read_history(&desktop.home).unwrap_or_default();
-    let Some(saved) = records
-        .iter()
-        .find(|entry| entry.host_id.as_deref() == Some(host))
-    else {
+    let Some(saved) = records.iter().find(|entry| entry.host_id == host) else {
         return;
     };
     if saved.advertised.as_ref() == Some(&routes) {
         return;
     }
     if change_history(&desktop.home, |records| {
-        if let Some(entry) = records
-            .iter_mut()
-            .find(|entry| entry.host_id.as_deref() == Some(host))
-        {
+        if let Some(entry) = records.iter_mut().find(|entry| entry.host_id == host) {
             entry.advertised = Some(routes);
         }
     })
@@ -573,7 +563,7 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                     let saved = read_history(&desktop.home)
                         .unwrap_or_default()
                         .into_iter()
-                        .find(|record| record.host_id.as_deref() == Some(&host));
+                        .find(|record| record.host_id == host);
                     let mut found = false;
                     if let Some(saved) = saved {
                         for route in candidates(&saved, &origin, failures == 0) {
@@ -701,7 +691,7 @@ mod tests {
             product: "wingmate".into(),
             transport: "public".into(),
             name: None,
-            host_id: Some("host".into()),
+            host_id: "host".into(),
             password: false,
         };
         let route = HostRoute::Web {

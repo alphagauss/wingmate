@@ -703,7 +703,7 @@ window.__ModuleLoader__.load({
             'div',
             { role: 'status', style: detailStyle },
             bridge
-              ? 'DSH ' + (bridge.dshVersion ?? bridge.version)
+              ? 'DSH ' + bridge.dshVersion
               : remote?.phase === 'unavailable'
                 ? '连接已失效，请从主机获取新的配对链接。'
                 : remote

@@ -87,7 +87,8 @@ class SshIntegrationTest {
                             socket.soTimeout = 5000
                             val request = readHead(socket.getInputStream().buffered())
                             assertEquals("GET /_wingmate HTTP/1.1", request.line)
-                            val body = """{"product":"wingmate","transport":"local"}"""
+                            val body =
+                                """{"product":"wingmate","transport":"local","host_id":"f40ed166-ff12-4715-bbb6-209a790bab6f"}"""
                             socket
                                 .getOutputStream()
                                 .wire(
@@ -97,7 +98,7 @@ class SshIntegrationTest {
                     }
                     Thread(exchange, "fixture-gateway").apply { isDaemon = true }.start()
                     assertEquals(
-                        SshGatewayIdentity(null, ""),
+                        SshGatewayIdentity("f40ed166-ff12-4715-bbb6-209a790bab6f", ""),
                         GatewayEndpoint(ssh, upstream.localPort).inspect(),
                     )
                     exchange.get(5, TimeUnit.SECONDS)

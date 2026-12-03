@@ -70,7 +70,6 @@
           }
           if (response.status === 404) return;
           if (!response.ok) throw new Error();
-          // Older gateways may serve the DSH HTML fallback for unknown paths.
           if (
             !response.headers.get('content-type')?.includes('application/json')
           )

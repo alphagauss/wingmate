@@ -44,7 +44,6 @@ import dev.wingmate.mobile.remote.SshWorkbench
 import dev.wingmate.mobile.remote.SshWorkbenches
 import dev.wingmate.mobile.remote.WebRoute
 import dev.wingmate.mobile.remote.addManagementButton
-import dev.wingmate.mobile.remote.confirmConnection
 import dev.wingmate.mobile.remote.hasSession
 import dev.wingmate.mobile.remote.inspectConnection
 import dev.wingmate.mobile.settings.AppPreferences
@@ -73,8 +72,7 @@ class WorkbenchActivity : AppCompatActivity() {
     private lateinit var workbench: FrameLayout
     private lateinit var root: FrameLayout
     private var loadFailed = false
-    private var confirmingHost = false
-    private var confirmedHost = false
+    private var verifyingRoute = false
     private var paused = true
     private var localToken: String? = null
     private var sshWorkbench: SshWorkbench? = null
@@ -281,7 +279,6 @@ class WorkbenchActivity : AppCompatActivity() {
             appSettings::open,
         )
         if (fromStartup) loading.enter()
-        val verifiedGateway = !localCurrent && intent.getStringExtra("hostId") != null
         val ssh = sshWorkbench
         if (ssh != null) {
             WebViewCompat.getProfile(webView).cookieManager.setCookie(
@@ -293,10 +290,7 @@ class WorkbenchActivity : AppCompatActivity() {
                 else loading.error(labels["connection.connectionFailed"])
             }
         } else {
-            webView.loadUrl(
-                if (verifiedGateway && origin.query == null) "$activeOrigin/_wingmate/open"
-                else link,
-            )
+            webView.loadUrl(if (localCurrent) link else "$activeOrigin/_wingmate/open")
         }
     }
 
@@ -380,9 +374,8 @@ class WorkbenchActivity : AppCompatActivity() {
 
     private fun workbenchClient(origin: Uri) =
         object : WebViewClient() {
-            private val pairingParameter =
-                if (intent.getBooleanExtra("localAgent", false)) "token" else "auth"
-            private var clearPairingHistory = origin.getQueryParameter(pairingParameter) != null
+            private val local = intent.getBooleanExtra("localAgent", false)
+            private var clearPairingHistory = local && origin.getQueryParameter("token") != null
             private var authenticating = false
 
             private fun sameOrigin(uri: Uri): Boolean =
@@ -436,11 +429,7 @@ class WorkbenchActivity : AppCompatActivity() {
             ) {
                 val current = Uri.parse(url)
                 if (!sameOrigin(current)) return
-                if (
-                    pairingParameter == "token" &&
-                        current.path == "/" &&
-                        current.getQueryParameter("token") != null
-                ) {
+                if (local && current.path == "/" && current.getQueryParameter("token") != null) {
                     clearPairingHistory = true
                 }
                 loadFailed = false
@@ -452,7 +441,7 @@ class WorkbenchActivity : AppCompatActivity() {
                         current.path == "/" &&
                         current.query == null
                 )
-                    confirmRemoteHost()
+                    verifyStagedRoute()
                 if (!loading.entering) loading.start()
             }
 
@@ -460,16 +449,11 @@ class WorkbenchActivity : AppCompatActivity() {
                 val current = Uri.parse(url)
                 if (!sameOrigin(current)) return
                 bridge.finished()
-                if (
-                    !intent.getBooleanExtra("localAgent", false) &&
-                        current.path == "/" &&
-                        current.query == null
-                ) {
+                if (switchId != null && current.path == "/" && current.query == null) {
                     routePageFinished = true
-                    confirmRemoteHost()
-                    if (verifiedRoute != null) restoreRoute()
+                    verifyStagedRoute()
                 }
-                if (clearPairingHistory && current.getQueryParameter(pairingParameter) == null) {
+                if (clearPairingHistory && (!local || current.getQueryParameter("token") == null)) {
                     view.clearHistory()
                     CookieManager.getInstance().flush()
                     clearPairingHistory = false
@@ -518,35 +502,23 @@ class WorkbenchActivity : AppCompatActivity() {
         }
     }
 
-    private fun confirmRemoteHost() {
-        if (sshWorkbench != null || confirmingHost || confirmedHost) return
-        confirmingHost = true
+    private fun verifyStagedRoute() {
+        if (verifiedRoute != null) return restoreRoute()
+        if (verifyingRoute) return
+        val expected = intent.getStringExtra("hostId") ?: return
         val origin = activeOrigin
-        val expected = intent.getStringExtra("hostId")
-        val switching = switchId != null
+        verifyingRoute = true
         Thread {
-            val identity =
-                inspectConnection(origin)?.takeIf { expected == null || it.id == expected }
-            val confirmed = identity?.takeIf {
-                val host = DiscoveredHost(origin, it)
-                runCatching {
-                        if (switching) hasSession(host)
-                        else confirmConnection(connections.store, host)
-                    }
-                    .getOrDefault(false)
-            }
+            val confirmed =
+                inspectConnection(origin)?.takeIf {
+                    it.id == expected && hasSession(DiscoveredHost(origin, it))
+                }
             runOnUiThread {
-                confirmingHost = false
+                verifyingRoute = false
                 if (isFinishing || isDestroyed || origin != activeOrigin || confirmed == null)
                     return@runOnUiThread
-                confirmedHost = true
-                if (switchId != null) {
-                    verifiedRoute = confirmed
-                    restoreRoute()
-                } else {
-                    connections.store.remember(origin, confirmed)
-                    startRoutes()
-                }
+                verifiedRoute = confirmed
+                restoreRoute()
             }
         }
             .start()
@@ -575,8 +547,7 @@ class WorkbenchActivity : AppCompatActivity() {
                 ?: connections.store.entries().firstOrNull { activeOrigin in it.origins }?.hostId
                 ?: return
         if (
-            !confirmedHost &&
-                sshWorkbench == null &&
+            sshWorkbench == null &&
                 connections.store.entries().none {
                     it.hostId == hostId && activeOrigin in it.origins
                 }

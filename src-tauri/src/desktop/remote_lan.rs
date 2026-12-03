@@ -123,8 +123,7 @@ pub(super) async fn scan(
             _ = &mut deadline => return Ok(true),
             next = probes.next() => match next {
                 Some((url, identity)) => {
-                    let key = identity.host_id.clone().unwrap_or_else(|| url.origin().ascii_serialization());
-                    if published.insert(key) {
+                    if published.insert(identity.host_id.clone()) {
                         publish(url, identity)?;
                     }
                 }

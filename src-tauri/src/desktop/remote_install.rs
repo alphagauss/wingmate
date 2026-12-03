@@ -432,28 +432,6 @@ where
         .map_err(|error| format!("{error:#}"))
 }
 
-fn clean_old_downloads(cache: &Path) {
-    let previous = cache.join("remote");
-    if !previous
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_dir())
-    {
-        return;
-    }
-    if let Ok(entries) = previous.read_dir() {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|name| {
-                name.len() == 64 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }) && entry.file_type().is_ok_and(|kind| kind.is_file())
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-    let _ = fs::remove_dir(previous);
-}
-
 pub(super) struct Download {
     file: File,
     // Windows 不能原子替换仍打开的发行文件，传输结束后再释放缓存锁。
@@ -486,7 +464,6 @@ pub(super) async fn download(
     let path = cache.join(&offer.asset);
     let asset = offer.to_asset();
     if let Some(file) = release_assets::open_verified(&path, &asset).await? {
-        clean_old_downloads(&cache);
         return Ok(Download { file, _lock: lock });
     }
     let temp = tempfile::NamedTempFile::new_in(&cache)?;
@@ -497,7 +474,6 @@ pub(super) async fn download(
     drop(file);
     let mut file = File::from_std(temp.persist(&path)?);
     file.seek(SeekFrom::Start(0)).await?;
-    clean_old_downloads(&cache);
     Ok(Download { file, _lock: lock })
 }
 
@@ -602,12 +578,6 @@ pub(super) fn publish_script(asset_name: &str, hash: &str, keep_backup: bool) ->
             flock -x 9 || exit
             launcher="$base/"{asset}
             {swap_and_install}
-            legacy="$HOME/.wingmate/remote-install"
-            if [ -d "$legacy" ] && [ ! -L "$legacy" ] &&
-                [ -f "$legacy/wingmate" ] && [ -x "$legacy/wingmate" ] &&
-                [ ! -L "$legacy/wingmate" ]; then
-                rm -f -- "$legacy/wingmate" && rmdir -- "$legacy" 2>/dev/null || :
-            fi
             {report_backup}
         ) 9>"$base/.wingmate-install.lock"
     "#
@@ -724,21 +694,6 @@ mod tests {
         assert!(release_assets::open_verified(&path, &asset)
             .await?
             .is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn old_cache_cleanup_only_removes_completed_downloads() -> Result<()> {
-        let directory = tempfile::tempdir()?;
-        let legacy = directory.path().join("remote");
-        fs::create_dir(&legacy)?;
-        let completed = legacy.join("a".repeat(64));
-        let unrelated = legacy.join("notes");
-        fs::write(&completed, [])?;
-        fs::write(&unrelated, [])?;
-        clean_old_downloads(directory.path());
-        assert!(!completed.exists());
-        assert!(unrelated.is_file());
         Ok(())
     }
 

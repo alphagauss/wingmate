@@ -88,7 +88,7 @@ internal class SshProfiles(context: Context) {
     fun record(
         profile: SshProfile,
         fingerprint: String,
-        hostId: String?,
+        hostId: String,
         token: String,
         credential: SshCredential,
         remember: Boolean,

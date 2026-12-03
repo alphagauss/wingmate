@@ -199,10 +199,7 @@ pub(super) fn open(
                 .remote
                 .as_ref()
                 .map(|remote| remote.transport.clone()),
-            current
-                .remote
-                .as_ref()
-                .and_then(|remote| remote.host_id.clone()),
+            current.remote.as_ref().map(|remote| remote.host_id.clone()),
             current.remote.as_ref().map(|remote| remote.origin.clone()),
         )
     };

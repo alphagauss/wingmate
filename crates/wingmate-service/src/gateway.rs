@@ -308,7 +308,7 @@ enum SavedAuth {
         devices: HashMap<String, Grant>,
         named_invite: Option<NamedInvite>,
     },
-    Devices(HashMap<String, Grant>),
+    Legacy(HashMap<String, Grant>),
 }
 
 struct DesktopTicket {
@@ -318,12 +318,12 @@ struct DesktopTicket {
 
 impl Auth {
     fn load(home: &Path) -> Result<Self> {
-        let (devices, named_invite) = match read(&home.join("share-devices.json"))? {
+        let (devices, named_invite) = match read::<SavedAuth>(&home.join("share-devices.json"))? {
             Some(SavedAuth::Current {
                 devices,
                 named_invite,
             }) => (devices, named_invite),
-            Some(SavedAuth::Devices(devices)) => (devices, None),
+            Some(SavedAuth::Legacy(devices)) => (devices, None),
             None => (HashMap::new(), None),
         };
         Ok(Self {
@@ -1310,21 +1310,6 @@ impl Gateway {
         if request.method() == Method::POST && path == "/" && query == Some("auth") {
             return self.pair(request, public.as_deref()).await;
         }
-        // The DSH mobile app probes for this public manifest before opening a saved host.
-        if request.method() == Method::GET
-            && path == "/manifest.webmanifest"
-            && headers
-                .get(header::ACCEPT)
-                .is_some_and(|value| value == "application/manifest+json")
-        {
-            return content(
-                StatusCode::OK,
-                "application/manifest+json",
-                Bytes::from_static(
-                    br#"{"name":"DeepSeek Harness","short_name":"DSH","start_url":"/"}"#,
-                ),
-            );
-        }
         if request.method() == Method::GET && path == "/_wingmate" {
             return json(serde_json::json!({
                 "product": "wingmate", "transport": self.access,
@@ -1375,12 +1360,6 @@ impl Gateway {
                 response(StatusCode::UNAUTHORIZED, "")
             };
         }
-        if request.method() == Method::POST && path == "/_wingmate/session" {
-            let Some(session) = session else {
-                return response(StatusCode::UNAUTHORIZED, "");
-            };
-            return self.bind_native(headers, &session);
-        }
         if request.method() == Method::POST && path == "/_wingmate/logout" {
             if headers.get(header::ORIGIN).is_none() {
                 return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
@@ -1394,10 +1373,12 @@ impl Gateway {
             if headers.get(header::ORIGIN).is_none() {
                 return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
             }
-            if session.is_some() {
+            let Some(binding) = self.auth_binding(headers) else {
+                return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+            };
+            if session.is_some() && binding.kind == DeviceKind::Browser {
                 return response(StatusCode::NO_CONTENT, "");
             }
-            let binding = self.browser_binding(headers);
             return self.login(request.into_body(), peer, binding).await;
         }
         if request.method() == Method::GET
@@ -1778,10 +1759,7 @@ impl Gateway {
         ) {
             Ok(token) => {
                 auth.attempts.remove(&peer);
-                let mut reply = response(StatusCode::NO_CONTENT, "");
-                self.set_cookie(&mut reply, token);
-                self.set_binding_cookie(&mut reply, binding);
-                reply
+                self.auth_reply(token, binding)
             }
             Err(error) => {
                 eprintln!("无法保存局域网设备：{error:#}");
@@ -1798,9 +1776,9 @@ impl Gateway {
         if request.headers().get(header::ORIGIN).is_none() {
             return response(StatusCode::FORBIDDEN, "");
         }
-        let binding = self
-            .native_binding(request.headers())
-            .unwrap_or_else(|| self.browser_binding(request.headers()));
+        let Some(binding) = self.auth_binding(request.headers()) else {
+            return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+        };
         let Some(bytes) = bounded(request.into_body(), 36).await else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
@@ -1824,14 +1802,7 @@ impl Gateway {
             )
         };
         match token {
-            Ok(Some(token)) => {
-                let mut reply = response(StatusCode::NO_CONTENT, "");
-                self.set_cookie(&mut reply, token);
-                if binding.kind == DeviceKind::Browser {
-                    self.set_binding_cookie(&mut reply, binding);
-                }
-                reply
-            }
+            Ok(Some(token)) => self.auth_reply(token, binding),
             Ok(None) => response(StatusCode::UNAUTHORIZED, "配对链接已失效，请从主机重新获取"),
             Err(error) => {
                 eprintln!("无法保存配对设备：{error:#}");
@@ -1904,6 +1875,15 @@ impl Gateway {
         self.session_cookie(reply, &token.to_string(), SESSION_AGE);
     }
 
+    fn auth_reply(&self, token: Uuid, binding: Binding) -> Response<Body> {
+        let mut reply = response(StatusCode::NO_CONTENT, "");
+        self.set_cookie(&mut reply, token);
+        if binding.kind == DeviceKind::Browser {
+            self.set_binding_cookie(&mut reply, binding);
+        }
+        reply
+    }
+
     fn binding_cookie(&self) -> String {
         format!("wingmate_device_{}", self.manager.host_id.simple())
     }
@@ -1942,48 +1922,21 @@ impl Gateway {
         reply
     }
 
-    fn native_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
-        let host_id = headers
-            .get("x-wingmate-host-id")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| Uuid::parse_str(value).ok());
-        let binding = headers
-            .get("x-wingmate-device")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split_once(':'))
-            .and_then(|(kind, proof)| {
-                Some(Binding {
-                    proof: Uuid::parse_str(proof).ok()?,
-                    kind: match kind {
-                        "desktop" => DeviceKind::Desktop,
-                        "android" => DeviceKind::Android,
-                        _ => return None,
-                    },
-                })
-            });
-        binding.filter(|_| {
-            headers.contains_key(header::ORIGIN) && host_id == Some(self.manager.host_id)
-        })
-    }
-
-    fn bind_native(&self, headers: &header::HeaderMap, session: &Session) -> Response<Body> {
-        let Some(binding) = self.native_binding(headers) else {
-            return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+    fn auth_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
+        let Some(device) = headers.get("x-wingmate-device") else {
+            return Some(self.browser_binding(headers));
         };
-        let mut auth = self.auth.lock().unwrap();
-        if self.closed.is_cancelled() {
-            return response(StatusCode::SERVICE_UNAVAILABLE, "分享入口已关闭");
-        }
-        match auth.bind(
-            &self.manager.home,
-            session,
-            binding.id(self.manager.host_id),
-            binding.kind,
-        ) {
-            Ok(true) => self.session_status(),
-            Ok(false) => response(StatusCode::UNAUTHORIZED, ""),
-            Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存客户端身份"),
-        }
+        // handle has already checked the host ID when present.
+        headers.get("x-wingmate-host-id")?;
+        let (kind, proof) = device.to_str().ok()?.split_once(':')?;
+        Some(Binding {
+            proof: Uuid::parse_str(proof).ok()?,
+            kind: match kind {
+                "desktop" => DeviceKind::Desktop,
+                "android" => DeviceKind::Android,
+                _ => return None,
+            },
+        })
     }
 
     fn session_cookie(&self, reply: &mut Response<Body>, token: &str, age: u64) {
@@ -2092,27 +2045,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_an_active_legacy_session_until_it_is_bound() -> Result<()> {
+    fn reads_legacy_grants_without_losing_current_grants_or_named_invite() -> Result<()> {
         let home = tempfile::tempdir()?;
-        let id = Uuid::new_v4();
-        let key = session_key(Uuid::new_v4(), None);
+        let path = home.path().join("share-devices.json");
+        let legacy_id = Uuid::new_v4();
+        let current_id = Uuid::new_v4();
+        let expires_at = now() + 60;
+        let legacy = serde_json::json!({
+            "id": legacy_id, "paired_at": now(), "expires_at": expires_at, "access": "lan",
+        });
+        host::publish(&path, &serde_json::json!({"legacy": legacy}))?;
+        assert_eq!(
+            Auth::load(home.path())?.sessions["legacy"].grant.device_id,
+            legacy_id
+        );
+
         host::publish(
-            &home.path().join("share-devices.json"),
+            &path,
             &serde_json::json!({
-                "devices": {key.clone(): {
-                    "id": id, "paired_at": now(), "expires_at": now() + 60, "access": "lan"
-                }},
-                "named_invite": null
+                "devices": {
+                    "legacy": legacy,
+                    "current": {
+                        "device_id": current_id, "paired_at": now(), "expires_at": expires_at,
+                        "access": "public", "kind": "android",
+                    },
+                },
+                "named_invite": {"origin": "https://named.example", "hash": "fixture", "expires_at": expires_at},
             }),
         )?;
-        let mut auth = Auth::load(home.path())?;
-        assert_eq!(auth.devices(false)[0].device_id, id);
-        let session = auth.sessions[&key].clone();
-        let new_id = Uuid::new_v4();
-        assert!(auth.bind(home.path(), &session, new_id, DeviceKind::Android)?);
-        assert!(session.active());
-        let restored = Auth::load(home.path())?;
-        assert_eq!(restored.sessions[&key].grant.device_id, new_id);
+        let auth = Auth::load(home.path())?;
+        assert_eq!(auth.sessions["legacy"].grant.device_id, legacy_id);
+        assert_eq!(auth.sessions["current"].grant.device_id, current_id);
+        assert_eq!(auth.named_invite.as_ref().unwrap().hash, "fixture");
+        Auth::persist(home.path(), &auth.sessions, auth.named_invite.as_ref())?;
+        let saved: serde_json::Value = read(&path)?.unwrap();
+        assert_eq!(
+            saved["devices"]["legacy"]["device_id"],
+            legacy_id.to_string()
+        );
+        assert_eq!(saved["named_invite"]["origin"], "https://named.example");
         Ok(())
     }
 

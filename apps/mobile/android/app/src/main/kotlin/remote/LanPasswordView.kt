@@ -22,7 +22,7 @@ import dev.wingmate.mobile.theme.dp
 internal fun lanPasswordView(
     context: Context,
     ui: ConnectionUi,
-    submit: (String, (String) -> Unit) -> Unit,
+    submit: (String, (String?) -> Unit) -> Unit,
 ): View =
     LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -83,8 +83,10 @@ internal fun lanPasswordView(
             error.visibility = View.GONE
             submit(input.text.toString()) { message ->
                 connect.isEnabled = true
-                error.text = message
-                error.visibility = View.VISIBLE
+                if (message != null) {
+                    error.text = message
+                    error.visibility = View.VISIBLE
+                }
             }
         }
         connect.setOnClickListener { send() }

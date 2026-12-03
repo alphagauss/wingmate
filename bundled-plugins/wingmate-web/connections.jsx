@@ -1060,10 +1060,6 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
         window.removeEventListener('wingmate:connection-records', refresh);
       };
     }, [bridge]);
-    function keyFor(host) {
-      const [route] = host.routes;
-      return host.host_id || route.origin || route.profile_id || route.distro;
-    }
     function routeName(route) {
       const label = { lan: '局域网', quick: '临时隧道', named: '具名隧道' }[
         route.mode
@@ -1098,7 +1094,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             {error}
           </span>
         )}
-        <AnimatedRows rowKeys={hosts.map(keyFor)}>
+        <AnimatedRows rowKeys={hosts.map((host) => host.host_id)}>
           {hosts.map((host) => {
             const [primary] = host.routes;
             const routes = host.routes.map((route) => ({
@@ -1119,7 +1115,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
             const name =
               host.name || primary.origin || primary.address || primary.distro;
             return (
-              <div key={keyFor(host)} data-row-key={keyFor(host)}>
+              <div key={host.host_id} data-row-key={host.host_id}>
                 <SettingRow
                   label={name}
                   compact
@@ -1136,7 +1132,7 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                       <RemoveRecord
                         name={name}
                         disabled={busy || removing}
-                        onClick={() => remove(keyFor(host))}
+                        onClick={() => remove(host.host_id)}
                       />
                     </div>
                   }
@@ -1145,11 +1141,9 @@ export function createConnectionDetails(react, primitives, SettingRow, styles) {
                     <summary style={detailStyle}>
                       {[...new Set(routes.map(routeName))].join(' · ')}
                     </summary>
-                    {host.host_id && (
-                      <Copy value={host.host_id}>
-                        复制主机 ID · {host.host_id.slice(0, 8)}
-                      </Copy>
-                    )}
+                    <Copy value={host.host_id}>
+                      复制主机 ID · {host.host_id.slice(0, 8)}
+                    </Copy>
                     <div style={actionsStyle}>
                       {routes.map((route) => (
                         <Button

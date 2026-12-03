@@ -145,11 +145,6 @@ fn call_local<T: serde::de::DeserializeOwned>(
         .send()?;
     let status = response.status();
     if !status.is_success() {
-        if path == "/share" && status == reqwest::StatusCode::NOT_FOUND {
-            anyhow::bail!(
-                "当前管理服务版本不支持局域网分享，请重启后台以更新管理服务（wingmate restart）"
-            );
-        }
         let message = response.text()?;
         anyhow::ensure!(
             !message.trim().is_empty(),

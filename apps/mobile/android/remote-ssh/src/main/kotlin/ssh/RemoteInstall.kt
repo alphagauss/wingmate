@@ -130,12 +130,6 @@ class RemoteInstall(
                 launcher="${'$'}base/$ASSET"
                 mv -fT -- "${'$'}staged" "${'$'}launcher" || exit
                 "${'$'}launcher" install >/dev/null || exit
-                legacy="${'$'}HOME/.wingmate/remote-install"
-                if [ -d "${'$'}legacy" ] && [ ! -L "${'$'}legacy" ] &&
-                   [ -f "${'$'}legacy/wingmate" ] && [ -x "${'$'}legacy/wingmate" ] &&
-                   [ ! -L "${'$'}legacy/wingmate" ]; then
-                    rm -f -- "${'$'}legacy/wingmate" && rmdir -- "${'$'}legacy" 2>/dev/null || :
-                fi
             ) 9>"${'$'}base/.wingmate-install.lock"
         """
                 .trimIndent(),
