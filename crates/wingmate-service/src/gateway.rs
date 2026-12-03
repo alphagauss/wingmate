@@ -3,7 +3,7 @@ mod password;
 mod proxy;
 mod routes;
 
-use crate::{engine, host, tunnel};
+use crate::{engine, host, network, tunnel};
 use anyhow::{Context, Result};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited};
 use hyper::{
@@ -116,6 +116,10 @@ pub struct ShareStatus {
     pub suggested_address: Option<Ipv4Addr>,
     #[serde(default)]
     pub lan_addresses: Vec<SocketAddrV4>,
+    #[serde(default)]
+    pub lan_endpoints: Vec<LanEndpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_enabled: Option<bool>,
     pub pairing_url: Option<String>,
     #[serde(default)]
     pub pairing_urls: Vec<String>,
@@ -132,6 +136,13 @@ pub struct ShareStatus {
     pub devices: Vec<Device>,
     #[serde(default)]
     pub tunnel: Option<tunnel::Status>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LanEndpoint {
+    address: SocketAddrV4,
+    name: String,
+    kind: network::Kind,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -527,9 +538,16 @@ struct Gateway {
 
 struct LanShare {
     gateways: Vec<Arc<Gateway>>,
+    interfaces: Vec<network::Interface>,
 }
 
 impl LanShare {
+    fn addresses(share: &Option<Self>) -> impl Iterator<Item = SocketAddrV4> + '_ {
+        share
+            .iter()
+            .flat_map(|share| share.gateways.iter().map(|gateway| gateway.address))
+    }
+
     fn close(self) {
         for gateway in self.gateways {
             gateway.closed.cancel();
@@ -579,23 +597,6 @@ pub(super) struct Control {
     login_workers: Arc<tokio::sync::Semaphore>,
 }
 
-fn lan_addresses() -> Vec<Ipv4Addr> {
-    let Ok(interfaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-    let mut addresses: Vec<_> = interfaces
-        .into_iter()
-        .filter(|interface| interface.is_oper_up())
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(address) if address.is_private() => Some(address),
-            _ => None,
-        })
-        .collect();
-    addresses.sort_unstable();
-    addresses.dedup();
-    addresses
-}
-
 impl Control {
     pub(super) fn local_address(&self) -> Option<SocketAddrV4> {
         self.web.lock().unwrap().local_address()
@@ -617,6 +618,7 @@ impl Control {
             .worker_threads(2)
             .enable_all()
             .build()?;
+        let host_name = manager.host_name();
         let control = Arc::new_cyclic(|weak| Self {
             manager,
             weak: weak.clone(),
@@ -625,17 +627,7 @@ impl Control {
             routes: routes::Catalog::new(),
             public: Arc::default(),
             auth: Arc::new(Mutex::new(auth)),
-            host_name: hostname::get()
-                .ok()
-                .map(|name| {
-                    name.to_string_lossy()
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(72)
-                        .collect::<String>()
-                })
-                .unwrap_or_default()
-                .into(),
+            host_name: host_name.into(),
             login_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             runtime: runtime.handle().clone(),
         });
@@ -651,9 +643,9 @@ impl Control {
                 let Some(bind) = lan else {
                     return Ok(None);
                 };
-                let interfaces = lan_addresses();
+                let interfaces = control.manager.network_interfaces().unwrap_or_default();
                 control
-                    .select(&web, Self::lan_interfaces(&bind, &interfaces)?)
+                    .select(&web, &Self::lan_interfaces(bind, &interfaces)?)
                     .map(Some)
             })();
             let bindings = match restored {
@@ -697,24 +689,109 @@ impl Control {
         Ok(())
     }
 
-    fn lan_interfaces<'a>(
-        bind: &'a Ipv4Addr,
-        interfaces: &'a [Ipv4Addr],
-    ) -> Result<&'a [Ipv4Addr]> {
-        anyhow::ensure!(
-            !bind.is_loopback() && !bind.is_multicast() && !bind.is_broadcast(),
-            "请选择一个内网 IPv4 地址"
-        );
-        let addresses = if bind.is_unspecified() {
-            interfaces
+    fn lan_interfaces(
+        bind: Ipv4Addr,
+        interfaces: &[network::Interface],
+    ) -> Result<Vec<network::Interface>> {
+        let interfaces = if bind.is_unspecified() {
+            network::candidates(interfaces)
         } else {
-            std::slice::from_ref(bind)
+            anyhow::ensure!(network::usable(bind), "请选择一个本机局域网 IPv4 地址");
+            vec![interfaces
+                .iter()
+                .find(|interface| interface.address == bind)
+                .cloned()
+                .unwrap_or_else(|| network::Interface {
+                    address: bind,
+                    name: String::new(),
+                    kind: network::Kind::Unknown,
+                })]
         };
-        anyhow::ensure!(!addresses.is_empty(), "未找到可用的局域网 IPv4 地址");
-        Ok(addresses)
+        anyhow::ensure!(!interfaces.is_empty(), "未找到可用的局域网 IPv4 地址");
+        Ok(interfaces)
     }
 
-    fn select(&self, web: &Web, addresses: &[Ipv4Addr]) -> Result<Bindings> {
+    fn refresh_lan_from(&self, web: &mut Web, observed: &[network::Interface]) {
+        let Some(bind) = web.config.lan else {
+            return;
+        };
+        let interfaces = if bind.is_unspecified()
+            || observed.iter().any(|interface| interface.address == bind)
+        {
+            Self::lan_interfaces(bind, observed).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let previous = web
+            .lan
+            .as_ref()
+            .map_or(&[][..], |share| share.interfaces.as_slice());
+        if previous == interfaces && web.local.is_some() {
+            return;
+        }
+        // Keep established connections on the current port during a network refresh.
+        let bindings = if let Some(address) = web.lan.as_ref().and(web.local_address()) {
+            self.prepare(web, address.port(), &interfaces)
+        } else {
+            self.select(web, &interfaces)
+        };
+        match bindings.and_then(|bindings| self.activate_lan(web, bind, bindings)) {
+            Ok(()) if interfaces.is_empty() => {
+                web.error = Some("未找到可用的局域网 IPv4 地址".into())
+            }
+            Ok(()) => {}
+            Err(error) => {
+                if let Some(share) = &mut web.lan {
+                    let previous_count = share.gateways.len();
+                    let available = |address| {
+                        interfaces
+                            .iter()
+                            .any(|interface| interface.address == address)
+                    };
+                    share.gateways.retain(|gateway| {
+                        let keep = available(*gateway.address.ip());
+                        if !keep {
+                            gateway.closed.cancel();
+                        }
+                        keep
+                    });
+                    share
+                        .interfaces
+                        .retain(|interface| available(interface.address));
+                    if previous_count != share.gateways.len() {
+                        if share.gateways.is_empty() {
+                            web.lan = None;
+                        }
+                        self.publish_lan(web);
+                        self.auth.lock().unwrap().pairing.remove(&Access::Lan);
+                    }
+                }
+                web.error = Some(format!("无法刷新局域网分享：{error:#}"));
+            }
+        }
+    }
+
+    fn activate_lan(&self, web: &mut Web, bind: Ipv4Addr, bindings: Bindings) -> Result<()> {
+        self.save_config(
+            web,
+            WebConfig {
+                port: Some(bindings.local.address.port()),
+                lan: Some(bind),
+            },
+        )?;
+        if !LanShare::addresses(&web.lan).eq(LanShare::addresses(&bindings.lan)) {
+            self.auth.lock().unwrap().pairing.remove(&Access::Lan);
+        }
+        web.error = None;
+        let local_was_down = web.local.is_none();
+        self.activate(web, bindings);
+        if local_was_down {
+            self.restore_tunnel(web);
+        }
+        Ok(())
+    }
+
+    fn select(&self, web: &Web, interfaces: &[network::Interface]) -> Result<Bindings> {
         let current = web
             .local_address()
             .map(|address| address.port())
@@ -727,7 +804,7 @@ impl Control {
         );
         let mut conflicts = Vec::new();
         for port in ports {
-            match self.prepare(web, port, addresses) {
+            match self.prepare(web, port, interfaces) {
                 Ok(bindings) => return Ok(bindings),
                 Err(error)
                     if error.downcast_ref::<io::Error>().is_some_and(|error| {
@@ -745,7 +822,7 @@ impl Control {
         anyhow::bail!("没有可用的 Web 端口（{}）", conflicts.join("；"))
     }
 
-    fn prepare(&self, web: &Web, port: u16, addresses: &[Ipv4Addr]) -> Result<Bindings> {
+    fn prepare(&self, web: &Web, port: u16, interfaces: &[network::Interface]) -> Result<Bindings> {
         let mut listeners = Vec::new();
         let mut bind = |ip, access, existing: Option<&Arc<Gateway>>| -> Result<_> {
             let address = SocketAddrV4::new(ip, port);
@@ -763,7 +840,8 @@ impl Control {
         };
         let local = bind(Ipv4Addr::LOCALHOST, Access::Local, web.local.as_ref())?;
         let mut gateways = Vec::new();
-        for &ip in addresses {
+        for interface in interfaces {
+            let ip = interface.address;
             let existing = web.lan.as_ref().and_then(|share| {
                 share
                     .gateways
@@ -772,7 +850,10 @@ impl Control {
             });
             gateways.push(bind(ip, Access::Lan, existing)?);
         }
-        let lan = (!gateways.is_empty()).then_some(LanShare { gateways });
+        let lan = (!gateways.is_empty()).then(|| LanShare {
+            gateways,
+            interfaces: interfaces.to_vec(),
+        });
         Ok(Bindings {
             local,
             lan,
@@ -810,6 +891,14 @@ impl Control {
             let public = (gateway.access == Access::Local).then(|| self.public.clone());
             self.runtime.spawn(gateway.serve(listener, public));
         }
+        self.publish_lan(web);
+        if switched {
+            self.auth.lock().unwrap().pairing.remove(&Access::Local);
+            self.restore_tunnel(web);
+        }
+    }
+
+    fn publish_lan(&self, web: &Web) {
         self.routes.update(|routes| {
             routes.lan = web
                 .lan
@@ -818,10 +907,6 @@ impl Control {
                 .map(|gateway| gateway.origin.clone())
                 .collect();
         });
-        if switched {
-            self.auth.lock().unwrap().pairing.remove(&Access::Local);
-            self.restore_tunnel(web);
-        }
     }
 
     fn gateway(
@@ -927,12 +1012,7 @@ impl Control {
         command: Command,
         web_session: Option<(&Session, &CancellationToken)>,
     ) -> Result<ShareStatus> {
-        let local_addresses = if web_session.is_none() || matches!(command, Command::Enable { .. })
-        {
-            lan_addresses()
-        } else {
-            Vec::new()
-        };
+        let refresh = matches!(command, Command::Status | Command::Pair);
         let home = &self.manager.home;
         let mut web = self.web.lock().unwrap();
         // An entrance or session can close while a request waits for this lock.
@@ -940,7 +1020,21 @@ impl Control {
             anyhow::ensure!(!closed.is_cancelled(), "分享入口已关闭");
             anyhow::ensure!(session.active(), "配对会话已失效");
         }
-        let with_qr = matches!(command, Command::Pair | Command::TunnelPair { .. });
+        let observed =
+            if refresh || web_session.is_none() || matches!(command, Command::Enable { .. }) {
+                self.manager.network_interfaces().ok()
+            } else {
+                None
+            };
+        let interfaces = observed.as_deref().unwrap_or_default();
+        if refresh && observed.is_some() {
+            self.refresh_lan_from(&mut web, interfaces);
+            if let Some((_, closed)) = web_session {
+                anyhow::ensure!(!closed.is_cancelled(), "分享入口已关闭");
+            }
+        }
+        let with_qr = (!cfg!(target_os = "android") || web_session.is_some())
+            && matches!(command, Command::Pair | Command::TunnelPair { .. });
         let mut pairing_urls = Vec::new();
         let mut pairing_expires_at = None;
         let mut lan_password = None;
@@ -980,35 +1074,8 @@ impl Control {
                     "请选择一个本机 IPv4 地址"
                 );
                 let bind = address.unwrap_or(Ipv4Addr::UNSPECIFIED);
-                let interfaces = Self::lan_interfaces(&bind, &local_addresses)?;
-                let bindings = self.select(&web, interfaces)?;
-                self.save_config(
-                    &mut web,
-                    WebConfig {
-                        port: Some(bindings.local.address.port()),
-                        lan: Some(bind),
-                    },
-                )?;
-                let unchanged = web.lan.as_ref().is_some_and(|share| {
-                    share
-                        .gateways
-                        .iter()
-                        .map(|gateway| gateway.address)
-                        .eq(bindings
-                            .lan
-                            .iter()
-                            .flat_map(|share| &share.gateways)
-                            .map(|gateway| gateway.address))
-                });
-                if !unchanged {
-                    self.auth.lock().unwrap().pairing.remove(&Access::Lan);
-                }
-                web.error = None;
-                let local_was_down = web.local.is_none();
-                self.activate(&mut web, bindings);
-                if local_was_down {
-                    self.restore_tunnel(&mut web);
-                }
+                let bindings = self.select(&web, &Self::lan_interfaces(bind, interfaces)?)?;
+                self.activate_lan(&mut web, bind, bindings)?;
             }
             Command::Disable => {
                 let config = WebConfig {
@@ -1057,7 +1124,7 @@ impl Control {
                         .unwrap_or_else(|| "本机 Web 入口不可用".into())
                 })?;
                 anyhow::ensure!(
-                    engine::status(home)?.is_some_and(|state| {
+                    self.manager.business_status()?.is_some_and(|state| {
                         state.phase == "running" && state.instance == instance
                     }),
                     "业务后台实例已更换，请重新连接"
@@ -1155,11 +1222,17 @@ impl Control {
         }
         let auth = self.auth.lock().unwrap();
         let devices = auth.devices(true);
-        let lan_addresses: Vec<_> = web
+        let lan_addresses: Vec<_> = LanShare::addresses(&web.lan).collect();
+        let lan_endpoints = web
             .lan
-            .as_ref()
-            .into_iter()
-            .flat_map(|share| share.gateways.iter().map(|gateway| gateway.address))
+            .iter()
+            .flat_map(|share| share.interfaces.iter())
+            .zip(&lan_addresses)
+            .map(|(interface, address)| LanEndpoint {
+                address: *address,
+                name: interface.name.clone(),
+                kind: interface.kind,
+            })
             .collect();
         let tunnel = web.tunnel.status(home, web.local_address());
         let invite = auth
@@ -1178,8 +1251,12 @@ impl Control {
             address: lan_addresses.first().copied(),
             local_address: web.local_address(),
             web_error: web.error.clone(),
-            suggested_address: local_addresses.first().copied(),
+            suggested_address: network::candidates(interfaces)
+                .first()
+                .map(|interface| interface.address),
             lan_addresses,
+            lan_endpoints,
+            lan_enabled: Some(web.config.lan.is_some()),
             pairing_url: pairing_urls.first().cloned(),
             pairing_urls,
             pairings: Vec::new(),
@@ -1445,7 +1522,7 @@ impl Gateway {
             };
         }
         let manager = self.manager.clone();
-        let snapshot = tokio::task::spawn_blocking(move || engine::status(&manager.home)).await;
+        let snapshot = tokio::task::spawn_blocking(move || manager.business_status()).await;
         let Ok(Ok(snapshot)) = snapshot else {
             return response(StatusCode::BAD_GATEWAY, "无法读取业务后台状态");
         };
@@ -1518,6 +1595,8 @@ impl Gateway {
                 "access": self.access,
                 "address": status.address,
                 "lan_addresses": status.lan_addresses,
+                "lan_endpoints": status.lan_endpoints,
+                "lan_enabled": status.lan_enabled,
                 "web_error": status.web_error,
                 "lan_password_enabled": status.lan_password_enabled,
                 "pairings": status.pairings,
@@ -1827,7 +1906,7 @@ impl Gateway {
             return response(StatusCode::UNAUTHORIZED, "桌面连接凭据已失效");
         };
         let manager = self.manager.clone();
-        match tokio::task::spawn_blocking(move || engine::status(&manager.home)).await {
+        match tokio::task::spawn_blocking(move || manager.business_status()).await {
             Ok(Ok(Some(state)))
                 if state.phase == "running" && state.instance == pending.instance => {}
             Ok(Ok(_)) => return response(StatusCode::CONFLICT, "业务后台实例已更换，请重新连接"),

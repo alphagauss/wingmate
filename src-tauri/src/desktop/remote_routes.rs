@@ -18,7 +18,7 @@ impl Route {
         match self.kind.as_str() {
             "lan"
                 if url.scheme() == "http"
-                    && url.host_str()?.parse::<Ipv4Addr>().ok()?.is_private() =>
+                    && super::lan::is_lan_ip(url.host_str()?.parse().ok()?) =>
             {
                 Some(url)
             }

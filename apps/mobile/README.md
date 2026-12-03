@@ -6,7 +6,7 @@
 
 使用 Web 入口时，工作台在前台接收入口变化，切网或断线后只检查同一主机已确认的入口。公网连接期间，手机的网络路由可达已配对的局域网地址时，会检查能否切回。切换前会核验目标主机和目标入口会话。有输入草稿、文件选择或进行中的交互时，工作台保留原页面并提供手动切换按钮。退到后台会取消入口订阅和自动探测。SSH 保持用户选定的转发，可在主机列表中主动切换其他入口。
 
-首页提供「搜索局域网」「扫码连接」「最近连接」。搜索先检查已保存的局域网地址，再按[网关端口顺序](../../crates/wingmate-service/README.md#web-入口)并发探测手机所在 IPv4 网段。调试 APK 也会探测开发版端口。搜索可以随时取消并使用已发现的结果。点选局域网主机后，有效会话可直接进入；需要密码时在该行下方展开输入框，也可以使用配对链接或二维码。公网和已知地址可扫码或粘贴配对链接。
+首页提供「搜索局域网」「扫码连接」「最近连接」。搜索先检查已保存的局域网地址，再按[网关端口顺序](../../crates/wingmate-service/README.md#web-入口)并发探测手机 Wi-Fi 或有线网络的实际 IPv4 子网。对于比 `/20` 更大的子网，探测覆盖手机地址所在的 `/20`，其他地址可扫码或手输。调试 APK 也会探测开发版端口。搜索可以随时取消并使用已发现的结果。点选局域网主机后，有效会话可直接进入；需要密码时在该行下方展开输入框，也可以使用配对链接或二维码。公网和已知地址可扫码或粘贴配对链接。
 
 点按工作台的可拖动浮动按钮，从右侧滑入全屏应用设置。子页同样从右侧滑入。点顶部返回、按系统返回键或右滑，当前页向右滑出，逐级回到设置首页和原工作台。设置首页的「当前主机」显示远程主机名或「本机工作台」，点按打开「切换主机」页。点当前主机行回到原工作台，点其他主机则在确认可连接后关闭原工作台并切换。该页也可扫码、手输新地址或打开已就绪的本机工作台。设置首页右上角可直接扫码。启动页的「最近连接」也进入主机列表，支持刷新、长按重命名或删除。已连接主机右侧提供「断开」。断开后停在「切换主机」页，由用户选择下一次连接，返回时显示启动页。断开保留配对与连接记录，主机上的服务和任务继续运行。验收范围见 [D2](../../ARCHITECTURE_PLAN.md#d2-android-全屏应用设置)和 [C2](../../ARCHITECTURE_PLAN.md#c2-android-远程版)。
 
@@ -44,6 +44,8 @@ Android 工程沿用 Gradle 默认源码集，应用 Kotlin 源码在 `android/a
 
 `android/remote-ssh/` 为两种构建提供 SSH、网关中继和远端发行包安装，使用 JVM 依赖。`android/local-agent/` 提供本地运行时的安装、进程和前台服务，只有本地版依赖该模块。本机引擎页提供安装、启动、停止、重启、日志及后台运行指引。运行就绪后，应用通过 DSH 的回环地址和登录令牌打开工作台。返回首页、关闭工作台和切换远程连接都不会停止本机进程。
 
+本机引擎运行时可以在引擎设置中开启局域网分享。手机前台服务持有 [Wingmate 网关](../../crates/wingmate-service/README.md#局域网分享)，其他设备可搜索手机或扫码配对。网关转发到 DSH 回环入口，切网后更新分享地址，停止本机引擎时结束分享连接。上次启用的分享设置会在引擎重新就绪后恢复。
+
 `android/phone-control/` 提供 Android 手机操控与共用的 MCP 工具定义，可以独立构建。本机 DSH 的 MCP 启动配置、套接字桥接和技能保存由 `local-agent` 接入。应用的本地版装配两个模块，纯远程版均不打包。
 
 本机引擎的「存储」显示工作区和 DSH 数据在手机和 DSH 中的路径。启动时如缺少共享存储权限，应用先请求该权限。两处挂载均通过检查后才启动 DSH。
@@ -77,7 +79,7 @@ Android 11 及以上可用 `screen(image: true)` 请求当前应用的截图。�
 
 ## 开发与构建
 
-安装 JDK 17、Android SDK Platform 36、Build Tools 36 和 Platform Tools，并配置 `JAVA_HOME`、`ANDROID_HOME`。本地版先运行 `pnpm runtime:android` 准备载荷。连接手机后可分别用 `:app:installRemoteDebug` 和 `:app:installLocalDebug` 安装。
+安装 JDK 17、Android SDK Platform 36、Build Tools 36 和 Platform Tools，并配置 `JAVA_HOME`、`ANDROID_HOME`。本地版先运行 `pnpm runtime:android` 准备载荷，再安装 Android NDK 27.1.12297006，并为 Rust 工具链添加 `aarch64-linux-android` 目标以构建分享网关。连接手机后可分别用 `:app:installRemoteDebug` 和 `:app:installLocalDebug` 安装。
 
 ```powershell
 .\apps\mobile\android\gradlew.bat -p apps/mobile/android :app:assembleRemoteRelease

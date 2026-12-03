@@ -132,7 +132,7 @@ class ConnectionTargetTest {
 
     @Test
     fun scansThePrimaryAndBackupPortsForEachHost() {
-        val release = lanCandidates("192.168.1.8", debug = false).toList()
+        val release = lanCandidates("192.168.1.8", debug = false, prefix = 24).toList()
         assertEquals(
             listOf(
                 "http://192.168.1.1:8746",
@@ -144,7 +144,25 @@ class ConnectionTargetTest {
         )
         assertEquals(3 * 253, release.size)
         assertEquals(false, release.any { it.startsWith("http://192.168.1.8:") })
-        assertEquals("http://192.168.1.254:8749", lanCandidates("192.168.1.8", debug = true).last())
+        assertEquals(
+            "http://192.168.1.254:8749",
+            lanCandidates("192.168.1.8", debug = true, prefix = 24).last(),
+        )
+    }
+
+    @Test
+    fun scansAcrossOctetsWithinTheActualSubnet() {
+        val release = lanCandidates("192.168.42.8", debug = false, prefix = 20).toSet()
+        assertEquals(3 * 4093, release.size)
+        assertTrue("http://192.168.41.113:8746" in release)
+        assertFalse("http://192.168.32.0:8746" in release)
+        assertFalse("http://192.168.47.255:8746" in release)
+        assertFalse("http://192.168.48.1:8746" in release)
+    }
+
+    @Test
+    fun rejectsMalformedAddressesWhenBuildingScanCandidates() {
+        assertFalse(lanCandidates("192.168.bad.42.8", debug = false, prefix = 20).any())
     }
 
     @Test

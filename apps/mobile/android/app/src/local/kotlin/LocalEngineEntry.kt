@@ -1,18 +1,24 @@
 package dev.wingmate.mobile
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.MutableLiveData
+import com.google.zxing.BarcodeFormat
+import com.journeyapps.barcodescanner.BarcodeEncoder
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.runtime.LocalRuntime
+import dev.wingmate.mobile.runtime.LocalShare
 import dev.wingmate.mobile.runtime.RuntimeStatus
 import dev.wingmate.mobile.runtime.SharedStorage
 import dev.wingmate.mobile.settings.LocalEngineSettings
@@ -128,6 +134,7 @@ private class EngineSettings(
             changed()
         }
         storageChanged.observe(activity) { changed() }
+        LocalShare.status.observe(activity) { changed() }
     }
 
     override fun render(ui: SettingsUi, body: LinearLayout) =
@@ -218,6 +225,41 @@ private class EngineSettings(
                 }
                 if (controls.childCount > 0) addView(controls, -1, -2)
             }
+            if (status is RuntimeStatus.Ready) {
+                val share = LocalShare.status.value ?: LocalShare.Status()
+                body.section(labels["localAgent.lanShare"]) {
+                    share.error?.let { addView(row(it, maxSubtitleLines = Int.MAX_VALUE)) }
+                    if (share.ready) {
+                        addView(
+                            toggle(
+                                labels["localAgent.lanShare"],
+                                share.enabled,
+                                LocalShare::setEnabled,
+                            ),
+                        )
+                        share.endpoints.forEach { endpoint ->
+                            addView(
+                                row(
+                                    endpointLabel(endpoint),
+                                    subtitle = "http://${endpoint.address}",
+                                ),
+                            )
+                        }
+                        if (share.endpoints.isNotEmpty()) {
+                            addView(
+                                row(
+                                    labels["localAgent.lanPair"],
+                                    action = {
+                                        LocalShare.pair { links ->
+                                            showPairings(links, share.endpoints)
+                                        }
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
             body.section {
                 addView(
                     toggle(labels["localAgent.autoStart"], autoStartOnLaunch) {
@@ -284,6 +326,61 @@ private class EngineSettings(
                 )
             }
         }
+
+    private fun endpointLabel(endpoint: LocalShare.Endpoint): String {
+        val kind =
+            when (endpoint.kind) {
+                "wifi" -> "Wi-Fi"
+                "ethernet" -> labels["localAgent.ethernet"]
+                "vpn" -> "VPN"
+                else -> ""
+            }
+        return listOf(kind, endpoint.name)
+            .filter(String::isNotBlank)
+            .distinct()
+            .joinToString(" · ")
+            .ifBlank { endpoint.address }
+    }
+
+    private fun showPairings(links: List<String>, endpoints: List<LocalShare.Endpoint>) {
+        if (activity.isFinishing || activity.isDestroyed || links.isEmpty()) return
+        if (links.size == 1) {
+            showPairing(links.single())
+            return
+        }
+        val choices = links.map { link ->
+            val address = Uri.parse(link).authority
+            val endpoint = endpoints.find { it.address == address }
+            listOfNotNull(endpoint?.let(::endpointLabel), address).distinct().joinToString(" · ")
+        }
+        AlertDialog.Builder(activity)
+            .setTitle(labels["localAgent.lanPair"])
+            .setItems(choices.toTypedArray()) { _, index -> showPairing(links[index]) }
+            .setNegativeButton(labels["common.cancel"], null)
+            .show()
+    }
+
+    private fun showPairing(link: String) {
+        val qr =
+            ImageView(activity).apply {
+                val size = activity.dp(240)
+                setImageBitmap(
+                    BarcodeEncoder().encodeBitmap(link, BarcodeFormat.QR_CODE, size, size),
+                )
+                contentDescription = labels["localAgent.lanPair"]
+                setPadding(activity.dp(12), activity.dp(12), activity.dp(12), activity.dp(12))
+            }
+        AlertDialog.Builder(activity)
+            .setTitle(labels["localAgent.lanPair"])
+            .setView(qr)
+            .setPositiveButton(labels["localAgent.copyLink"]) { _, _ ->
+                activity
+                    .getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText(labels["localAgent.lanPair"], link))
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
 
     private fun stopButton(ui: SettingsUi) =
         ui.actionButton(labels["localAgent.stop"], R.drawable.ic_settings_stop) {

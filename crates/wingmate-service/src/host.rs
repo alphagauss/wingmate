@@ -218,10 +218,80 @@ pub(super) struct Manager {
     endpoint: Endpoint,
     stopping: AtomicBool,
     mutations: Mutex<()>,
+    #[cfg(target_os = "android")]
+    android: Option<crate::android::Host>,
 }
 
 impl Manager {
+    pub(super) fn host_name(&self) -> String {
+        #[cfg(target_os = "android")]
+        if let Some(host) = &self.android {
+            return host.name.clone();
+        }
+        hostname::get()
+            .ok()
+            .map(|name| {
+                name.to_string_lossy()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(72)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn network_interfaces(&self) -> std::io::Result<Vec<crate::network::Interface>> {
+        #[cfg(target_os = "android")]
+        return Ok(self
+            .android
+            .as_ref()
+            .map_or_else(Vec::new, |host| host.interfaces.lock().unwrap().clone()));
+        #[cfg(not(target_os = "android"))]
+        return crate::network::interfaces();
+    }
+
+    pub(super) fn business_status(&self) -> Result<Option<engine::Snapshot>> {
+        #[cfg(target_os = "android")]
+        if let Some(host) = &self.android {
+            return Ok(Some(host.business.clone()));
+        }
+        engine::status(&self.home)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn for_android(home: PathBuf, android: crate::android::Host) -> Result<Self> {
+        fs::create_dir_all(&home)?;
+        Ok(Self {
+            host_id: persistent_id(&home, "host-id.json").context("无法读取主机 ID")?,
+            home,
+            endpoint: Endpoint {
+                product: PRODUCT.into(),
+                protocol: PROTOCOL,
+                instance: uuid::Uuid::new_v4().to_string(),
+                pid: std::process::id(),
+                revision: env!("CARGO_PKG_VERSION").into(),
+                port: 0,
+                token: String::new(),
+            },
+            stopping: AtomicBool::new(false),
+            mutations: Mutex::new(()),
+            android: Some(android),
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn update_networks(&self, interfaces: Vec<crate::network::Interface>) {
+        if let Some(host) = &self.android {
+            *host.interfaces.lock().unwrap() = interfaces;
+        }
+    }
+
     pub(super) fn execute(&self, command: Request) -> Result<Status> {
+        #[cfg(target_os = "android")]
+        anyhow::ensure!(
+            self.android.is_none() || command.action == "status",
+            "请在手机上管理本机引擎"
+        );
         let home = &self.home;
         if command.action != "status" {
             let _mutation = self
@@ -262,7 +332,7 @@ impl Manager {
             instance: self.endpoint.instance.clone(),
             pid: self.endpoint.pid,
             revision: self.endpoint.revision.clone(),
-            business: engine::status(home)?,
+            business: self.business_status()?,
             web_address: None,
         })
     }
@@ -289,6 +359,8 @@ pub fn run(home: &Path, ports: &'static [u16]) -> Result<()> {
         endpoint,
         stopping: AtomicBool::new(false),
         mutations: Mutex::new(()),
+        #[cfg(target_os = "android")]
+        android: None,
     });
     let (gateway, _web_runtime) = gateway::Control::new(manager.clone(), ports)?;
     let mut workers = Vec::new();

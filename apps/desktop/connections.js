@@ -540,7 +540,7 @@ async function updateShare(action = 'status') {
     if (action === 'pair') {
       lanPairingId = status.lan_pairing_id;
       lanPairingExpires = status.pairing_expires_at;
-      renderPairings(status.pairings ?? []);
+      renderPairings(status.pairings ?? [], status.lan_endpoints ?? []);
     } else if (
       selectedPairing &&
       (!status.address ||
@@ -663,8 +663,8 @@ function selectPairing(pairing) {
     shareCode.removeAttribute('src');
     return;
   }
-  shareAddress.textContent = pairing.address;
-  shareAddressValue.textContent = pairing.address;
+  shareAddress.textContent = pairing.label;
+  shareAddressValue.textContent = pairing.label;
   shareAddressTrigger.setAttribute(
     'aria-label',
     `切换配对地址，当前 ${pairing.address}`,
@@ -679,12 +679,29 @@ function selectPairing(pairing) {
   }
 }
 
-function renderPairings(entries) {
+function renderPairings(entries, endpoints = []) {
   const previousAddress = selectedPairing?.address;
-  const pairings = entries.map((entry) => ({
-    ...entry,
-    address: new URL(entry.url).host,
-  }));
+  const pairings = entries.map((entry) => {
+    const address = new URL(entry.url).host;
+    const endpoint = endpoints.find(
+      (candidate) => candidate.address === address,
+    );
+    const kind = {
+      wifi: 'Wi-Fi',
+      ethernet: '有线',
+      bridge: '网桥',
+      bond: '链路聚合',
+      vlan: 'VLAN',
+      vpn: 'VPN / 隧道',
+      virtual: '虚拟网卡',
+      wsl: 'WSL',
+      hyper_v: 'Hyper-V',
+    }[endpoint?.kind];
+    const label = [
+      ...new Set([kind, endpoint?.name, address].filter(Boolean)),
+    ].join(' · ');
+    return { ...entry, address, label };
+  });
   shareResult.hidden = !pairings.length;
   sharePair.textContent = pairings.length ? '重新生成' : '生成配对码';
   shareAddressPicker.open = false;
@@ -696,7 +713,7 @@ function renderPairings(entries) {
       const option = document.createElement('button');
       option.type = 'button';
       option.className = 'pairing-address';
-      option.textContent = pairing.address;
+      option.textContent = pairing.label;
       option.addEventListener('click', () => {
         selectPairing(pairing);
         shareAddressPicker.open = false;

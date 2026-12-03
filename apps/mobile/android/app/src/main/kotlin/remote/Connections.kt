@@ -3,14 +3,14 @@ package dev.wingmate.mobile.remote
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.net.Network
 import android.util.AtomicFile
 import android.webkit.CookieManager
+import dev.wingmate.mobile.network.lanAddresses
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.Inet4Address
 import java.net.Proxy
 import java.net.URI
 import java.nio.ByteBuffer
@@ -20,6 +20,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -284,10 +285,14 @@ internal data class DiscoveredHost(
         get() = identity.id
 }
 
-internal fun inspectConnection(origin: String, timeout: Int = 3000): HostIdentity? = runCatching {
+internal fun inspectConnection(
+    origin: String,
+    timeout: Int = 3000,
+    network: Network? = null,
+): HostIdentity? = runCatching {
     val target = URI(origin)
     val lan = target.scheme == "http"
-    val connection = gatewayRequest(origin, "/_wingmate")
+    val connection = gatewayRequest(origin, "/_wingmate", network)
     try {
         connection.connectTimeout = timeout
         connection.readTimeout = timeout
@@ -369,12 +374,17 @@ internal fun resolveSavedConnection(context: Context, entry: SavedConnection): D
     return reachable
 }
 
-private fun gatewayRequest(origin: String, path: String): HttpURLConnection =
+private fun gatewayRequest(
+    origin: String,
+    path: String,
+    network: Network? = null,
+): HttpURLConnection =
     URI(origin)
         .resolve(path)
         .toURL()
         .let { url ->
-            (if (url.protocol == "http") url.openConnection(Proxy.NO_PROXY)
+            (if (network != null) network.openConnection(url, Proxy.NO_PROXY)
+            else if (url.protocol == "http") url.openConnection(Proxy.NO_PROXY)
             else url.openConnection())
                 as HttpURLConnection
         }
@@ -519,16 +529,32 @@ internal fun privateIpv4(host: String): Boolean {
     val first = octets[0].toIntOrNull()
     val second = octets.getOrNull(1)?.toIntOrNull()
     return first == 10 ||
+        (first == 100 && second != null && second in 64..127) ||
         (first == 172 && second != null && second in 16..31) ||
         (first == 192 && second == 168)
 }
 
-internal fun lanCandidates(ip: String, debug: Boolean): Sequence<String> {
-    val subnet = ip.substringBeforeLast('.')
-    return (1..254)
+internal fun lanCandidates(ip: String, debug: Boolean, prefix: Int): Sequence<String> {
+    val octets =
+        ip.split('.').map {
+            it.toLongOrNull()?.takeIf { octet -> octet in 0..255 } ?: return emptySequence()
+        }
+    if (octets.size != 4 || prefix !in 0..31) return emptySequence()
+    val address = octets.fold(0L) { value, octet -> (value shl 8) or octet }
+    val size = 1L shl (32 - prefix.coerceAtLeast(20))
+    val first = address and (size - 1).inv()
+    val edge = if (prefix == 31) 0 else 1
+    val preferredBlock = (address - first) / 256
+    return (0 until (size + 255) / 256)
+        .sortedBy { abs(it - preferredBlock) }
         .asSequence()
-        .map { "$subnet.$it" }
-        .filterNot { it == ip }
+        .flatMap { block ->
+            (maxOf(first + edge, first + block * 256) until
+                    minOf(first + size - edge, first + (block + 1) * 256))
+                .asSequence()
+        }
+        .filterNot { it == address }
+        .map { value -> listOf(24, 16, 8, 0).joinToString(".") { "${(value shr it) and 255}" } }
         .flatMap { host ->
             lanPorts(debug).asSequence().map { "http://$host:$it" }
         }
@@ -543,7 +569,7 @@ internal fun discoverConnections(
     if (historyOnly) {
         return listOfNotNull(history.firstOrNull()?.let { resolveSavedConnection(context, it) })
     }
-    val parallel = 40
+    val parallel = 64
     val workers = Executors.newFixedThreadPool(parallel)
     try {
         val historyAddresses =
@@ -559,32 +585,43 @@ internal fun discoverConnections(
                 TimeUnit.SECONDS,
             )
         val found = known.mapNotNull { if (it.isCancelled) null else it.get() }.toMutableList()
-        val network = context.getSystemService(ConnectivityManager::class.java)
-        val active =
-            network.activeNetwork?.takeIf { candidate ->
-                network.getNetworkCapabilities(candidate)?.let {
-                    it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                        it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-                } == true
+        val foundOrigins = found.mapTo(mutableSetOf()) { it.origin }
+        val networks =
+            context.getSystemService(ConnectivityManager::class.java).lanAddresses().filter {
+                it.kind == "wifi" || it.kind == "ethernet"
             }
-        val ip =
-            active
-                ?.let { network.getLinkProperties(it) }
-                ?.linkAddresses
-                ?.firstOrNull { it.address is Inet4Address }
-                ?.address
-                ?.hostAddress
-        if (ip == null) return found.ifEmpty { throw NoLanNetwork() }
+        if (networks.isEmpty()) return found.ifEmpty { throw NoLanNetwork() }
         val debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val addresses =
-            lanCandidates(ip, debug).filterNot { it in historyAddresses }.withIndex().iterator()
+        val subnets =
+            ArrayDeque(
+                networks.map { link ->
+                    lanCandidates(link.address, debug, link.prefix)
+                        .filterNot { it in foundOrigins }
+                        .map { address -> link.network to address }
+                        .iterator()
+                },
+            )
+        val addresses = generateSequence {
+            while (subnets.isNotEmpty()) {
+                val subnet = subnets.removeFirst()
+                if (subnet.hasNext()) {
+                    subnets.addLast(subnet)
+                    return@generateSequence subnet.next()
+                }
+            }
+            null
+        }
+            .distinct()
+            .withIndex()
+            .iterator()
         val results = ExecutorCompletionService<IndexedValue<DiscoveredHost>?>(workers)
         fun probeNext() {
             val address = addresses.next()
             results.submit(
                 Callable {
-                    inspectConnection(address.value, 600)?.let {
-                        IndexedValue(address.index, DiscoveredHost(address.value, it))
+                    val (network, origin) = address.value
+                    inspectConnection(origin, 400, network)?.let {
+                        IndexedValue(address.index, DiscoveredHost(origin, it))
                     }
                 },
             )
@@ -596,7 +633,10 @@ internal fun discoverConnections(
         }
         val discovered = mutableListOf<IndexedValue<DiscoveredHost>>()
         val started = System.nanoTime()
-        val budget = TimeUnit.SECONDS.toNanos(17)
+        val budget =
+            TimeUnit.SECONDS.toNanos(
+                if (networks.any { it.prefix < 24 }) 120 else 17L * networks.size.coerceAtMost(7),
+            )
         while (inFlight > 0) {
             val remaining = budget - (System.nanoTime() - started)
             if (remaining <= 0) break

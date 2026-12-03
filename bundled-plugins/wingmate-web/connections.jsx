@@ -43,6 +43,22 @@ function inviteTime(expires) {
   });
 }
 
+function lanEndpointLabel(address, endpoints = []) {
+  const endpoint = endpoints.find((candidate) => candidate.address === address);
+  const kind = {
+    wifi: 'Wi-Fi',
+    ethernet: '有线',
+    bridge: '网桥',
+    bond: '链路聚合',
+    vlan: 'VLAN',
+    vpn: 'VPN / 隧道',
+    virtual: '虚拟网卡',
+    wsl: 'WSL',
+    hyper_v: 'Hyper-V',
+  }[endpoint?.kind];
+  return [...new Set([kind, endpoint?.name].filter(Boolean))].join(' · ');
+}
+
 function currentPairing(pairing, id) {
   return pairing &&
     pairing.expires * 1000 > Date.now() &&
@@ -112,12 +128,12 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
               value={origin}
               options={entries.map((item) => {
                 const itemOrigin = new URL(item.url).origin;
-                return { value: itemOrigin, label: itemOrigin };
+                return { value: itemOrigin, label: item.label || itemOrigin };
               })}
               onChange={setAddress}
             />
           ) : (
-            <code className="wm-code">{origin}</code>
+            <code className="wm-code">{entry.label || origin}</code>
           )}
           <span className="wm-muted wm-tabular">
             可用一次 · {inviteTime(pairing.expires)} 到期
@@ -460,6 +476,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const addresses = status.lan_addresses?.length
       ? status.lan_addresses
       : [status.address];
+    const lanEnabled = status.lan_enabled ?? Boolean(status.address);
 
     async function localPair() {
       setLocalNotice('');
@@ -531,8 +548,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
               label={
                 <>
                   <span>局域网分享</span>
-                  <Tag tone={status.address ? 'success' : 'neutral'}>
-                    {status.address ? '已开启' : '已关闭'}
+                  <Tag tone={lanEnabled ? 'success' : 'neutral'}>
+                    {lanEnabled ? '已开启' : '已关闭'}
                   </Tag>
                 </>
               }
@@ -540,7 +557,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
               control={
                 <Switch
                   label="允许局域网访问"
-                  checked={Boolean(status.address)}
+                  checked={lanEnabled}
                   disabled={pending}
                   onChange={(enabled) =>
                     enabled
@@ -584,7 +601,12 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                 >
                   {addresses.map((address) => (
                     <code key={address} className="wm-code">
-                      http://{address}
+                      {[
+                        lanEndpointLabel(address, status.lan_endpoints),
+                        `http://${address}`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </code>
                   ))}
                 </SettingRow>
@@ -1524,7 +1546,20 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         });
         setLanPair((current) =>
           command.action === 'pair' && reply.pairings?.length
-            ? pair(reply.lan_pairing_id, reply.pairings)
+            ? pair(
+                reply.lan_pairing_id,
+                reply.pairings.map((entry) => {
+                  const url = new URL(entry.url);
+                  const network = lanEndpointLabel(
+                    url.host,
+                    reply.lan_endpoints,
+                  );
+                  return {
+                    ...entry,
+                    label: [network, url.origin].filter(Boolean).join(' · '),
+                  };
+                }),
+              )
             : reply.address
               ? currentPairing(current, reply.lan_pairing_id)
               : null,

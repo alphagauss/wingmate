@@ -9,11 +9,13 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.lifecycle.Observer
+import dev.wingmate.mobile.network.lanNetworkRequest
 
 /** Holds the PRoot process and the install in the foreground across activity changes. */
 class DshService : Service() {
@@ -31,13 +33,32 @@ class DshService : Service() {
                 main.post { LocalRuntime.networkChanged() }
             }
         }
+    private val shareNetworks =
+        object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) =
+                LocalShare.updateNetworks(applicationContext)
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities,
+            ) = LocalShare.updateNetworks(applicationContext)
+
+            override fun onLost(network: Network) = LocalShare.updateNetworks(applicationContext)
+        }
     private var foreground = false
     private val observer =
         Observer<RuntimeStatus> { status ->
             when (status) {
                 RuntimeStatus.Stopped,
                 is RuntimeStatus.Failed -> stopSelf()
-                else -> notifications.notify(NOTIFICATION, notification(status))
+                else -> {
+                    when (status) {
+                        is RuntimeStatus.Ready -> LocalShare.start(applicationContext, status)
+                        RuntimeStatus.Stopping -> LocalShare.stop()
+                        else -> Unit
+                    }
+                    notifications.notify(NOTIFICATION, notification(status))
+                }
             }
         }
 
@@ -62,6 +83,7 @@ class DshService : Service() {
             foreground = true
             wakeLock.acquire()
             connectivity.registerDefaultNetworkCallback(network)
+            connectivity.registerNetworkCallback(lanNetworkRequest(), shareNetworks)
             LocalRuntime.launch(this)
             LocalRuntime.status.observeForever(observer)
         }
@@ -72,6 +94,8 @@ class DshService : Service() {
         if (foreground) {
             LocalRuntime.status.removeObserver(observer)
             connectivity.unregisterNetworkCallback(network)
+            connectivity.unregisterNetworkCallback(shareNetworks)
+            LocalShare.stop()
             LocalRuntime.requestStop()
             wakeLock.release()
         }

@@ -968,10 +968,16 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     assert_eq!(enabled.local_address.unwrap().port(), address.port());
     let named_service = format!("http://127.0.0.1:{}", address.port());
     assert_eq!(
-        enabled.tunnel.unwrap().named_service.as_deref(),
+        enabled.tunnel.as_ref().unwrap().named_service.as_deref(),
         Some(named_service.as_str())
     );
     assert_eq!(enabled.lan_addresses, vec![address]);
+    assert_eq!(enabled.lan_enabled, Some(true));
+    let mut legacy = serde_json::to_value(&enabled)?;
+    legacy.as_object_mut().unwrap().remove("lan_enabled");
+    let legacy: host::ShareStatus = serde_json::from_value(legacy)?;
+    assert_eq!(legacy.address, Some(address));
+    assert!(serde_json::to_value(legacy)?.get("lan_enabled").is_none());
     let origin = format!("http://{address}");
     let url = |path: &str| format!("{origin}{path}");
     let client = reqwest::blocking::Client::builder()

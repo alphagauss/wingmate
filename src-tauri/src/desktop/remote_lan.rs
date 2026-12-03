@@ -1,16 +1,15 @@
 use super::{authorized, client, probe, target, Desktop, Identity};
 use anyhow::{ensure, Result};
 use futures_util::{stream, StreamExt};
-use std::{
-    collections::HashSet,
-    net::{IpAddr, Ipv4Addr},
-    time::Duration,
-};
+use std::{collections::HashSet, net::Ipv4Addr, ops::Range, time::Duration};
 use tauri::{Url, Webview};
 use wingmate_launcher::{
     service::{DEV_WEB_PORTS, WEB_PORTS},
     IS_DEV,
 };
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
+const PARALLEL_PROBES: usize = 64;
 
 fn ports() -> impl Iterator<Item = u16> {
     WEB_PORTS
@@ -22,13 +21,38 @@ fn ports() -> impl Iterator<Item = u16> {
 pub(super) fn alternatives(url: &Url) -> impl Iterator<Item = Url> + '_ {
     let current = url.port_or_known_default();
     ports().filter_map(move |port| {
-        if current == Some(port) || !url.host_str()?.parse::<Ipv4Addr>().ok()?.is_private() {
+        if current == Some(port) || !is_lan_ip(url.host_str()?.parse().ok()?) {
             return None;
         }
         let mut next = url.clone();
         next.set_port(Some(port)).ok()?;
         Some(next)
     })
+}
+
+pub(super) fn is_lan_ip(ip: Ipv4Addr) -> bool {
+    let [first, second, ..] = ip.octets();
+    ip.is_private() || first == 100 && (64..=127).contains(&second)
+}
+
+fn subnet_blocks(ip: Ipv4Addr, netmask: Ipv4Addr) -> Vec<Range<u32>> {
+    let prefix = u32::from(netmask).count_ones().max(20);
+    if prefix == 32 {
+        return Vec::new();
+    }
+    let ip = u32::from(ip);
+    let size = 1 << (32 - prefix);
+    let base = ip & !(size - 1);
+    let edge = u32::from(prefix < 31);
+    let mut blocks: Vec<_> = (0..size.div_ceil(256)).collect();
+    blocks.sort_by_key(|block| block.abs_diff((ip - base) / 256));
+    blocks
+        .into_iter()
+        .map(|block| {
+            (base + edge).max(base + block * 256)
+                ..(base + size - edge).min(base + (block + 1) * 256)
+        })
+        .collect()
 }
 
 pub(super) async fn scan(
@@ -45,22 +69,19 @@ pub(super) async fn scan(
     } else {
         String::new()
     };
-    let local: HashSet<Ipv4Addr> = if_addrs::get_if_addrs()?
+    let mut local = HashSet::new();
+    let mut subnets = Vec::new();
+    for interface in if_addrs::get_if_addrs()?
         .into_iter()
         .filter(|interface| interface.is_oper_up())
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(ip) if ip.is_private() => Some(ip),
-            _ => None,
-        })
-        .collect();
-    let subnets: HashSet<[u8; 3]> = local
-        .iter()
-        .map(|ip| {
-            let [a, b, c, _] = ip.octets();
-            [a, b, c]
-        })
-        .collect();
-    ensure!(!subnets.is_empty(), "未连接到可搜索的局域网");
+    {
+        if let if_addrs::IfAddr::V4(address) = interface.addr {
+            local.insert(address.ip);
+            if address.ip.is_private() && !interface.is_p2p {
+                subnets.push(subnet_blocks(address.ip, address.netmask));
+            }
+        }
+    }
 
     let mut checked = HashSet::new();
     let saved = saved
@@ -73,19 +94,27 @@ pub(super) async fn scan(
                 && url
                     .host_str()
                     .and_then(|host| host.parse::<Ipv4Addr>().ok())
-                    .is_some_and(|ip| ip.is_private() && !local.contains(&ip))
+                    .is_some_and(|ip| is_lan_ip(ip) && !local.contains(&ip))
         })
         .filter(|url| checked.insert(url.clone()))
         .collect::<Vec<_>>();
     let mut candidates = Vec::new();
-    for last in 1..=254 {
-        for &[a, b, c] in &subnets {
-            let ip = Ipv4Addr::new(a, b, c, last);
-            if !local.contains(&ip) {
-                for port in ports() {
-                    let url = Url::parse(&format!("http://{ip}:{port}/"))?;
-                    if checked.insert(url.clone()) {
-                        candidates.push(url);
+    let blocks = subnets.iter().map(Vec::len).max().unwrap_or(0);
+    ensure!(blocks > 0 || !saved.is_empty(), "未连接到可搜索的局域网");
+    for block in 0..blocks {
+        for offset in 0..256 {
+            for addresses in subnets.iter().filter_map(|subnet| subnet.get(block)) {
+                let address = addresses.start + offset;
+                if address >= addresses.end {
+                    continue;
+                }
+                let ip = Ipv4Addr::from(address);
+                if !local.contains(&ip) {
+                    for port in ports() {
+                        let url = Url::parse(&format!("http://{ip}:{port}/"))?;
+                        if checked.insert(url.clone()) {
+                            candidates.push(url);
+                        }
                     }
                 }
             }
@@ -96,10 +125,10 @@ pub(super) async fn scan(
     let search = |urls: Vec<Url>| {
         stream::iter(urls)
             .map(|url| async move {
-                let identity = probe(client, &url, Duration::from_millis(600)).await?;
+                let identity = probe(client, &url, PROBE_TIMEOUT).await?;
                 (identity.transport == "lan").then_some((url, identity))
             })
-            .buffer_unordered(64)
+            .buffer_unordered(PARALLEL_PROBES)
     };
 
     let publish = |url: Url, identity: Identity| -> Result<()> {
@@ -112,10 +141,14 @@ pub(super) async fn scan(
         webview.eval(format!("{guard}window.wingmateLanHost?.({scan}, {found})"))?;
         Ok(())
     };
+    let batches =
+        saved.len().div_ceil(PARALLEL_PROBES) + candidates.len().div_ceil(PARALLEL_PROBES);
+    let budget =
+        (PROBE_TIMEOUT * batches as u32).clamp(Duration::from_secs(16), Duration::from_secs(120));
     let mut probes = search(saved)
         .chain(search(candidates))
         .filter_map(std::future::ready);
-    let deadline = tokio::time::sleep(Duration::from_secs(16));
+    let deadline = tokio::time::sleep(budget);
     tokio::pin!(deadline);
     let mut published = HashSet::new();
     loop {
@@ -130,5 +163,21 @@ pub(super) async fn scan(
                 None => return Ok(false),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scans_the_actual_subnet_including_nearby_octets() {
+        let blocks = subnet_blocks(
+            Ipv4Addr::new(192, 168, 42, 8),
+            Ipv4Addr::new(255, 255, 240, 0),
+        );
+        assert!(blocks[0].contains(&u32::from(Ipv4Addr::new(192, 168, 42, 113))));
+        assert!(blocks[1].contains(&u32::from(Ipv4Addr::new(192, 168, 41, 113))));
+        assert_eq!(blocks.iter().map(|block| block.len()).sum::<usize>(), 4094);
     }
 }

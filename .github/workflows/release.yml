@@ -150,6 +150,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Prepare Android native gateway toolchain
+        run: |
+          rustup target add aarch64-linux-android
+          sdkmanager 'ndk;27.1.12297006'
       - name: Check Android runtime sources archive
         id: sources
         env:
@@ -304,7 +308,7 @@ jobs:
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/local-badging"
           for entry in assets/runtime/{manifest.json,rootfs-arm64-v8a.tar.xz} \
                        assets/runtime/licenses/{dsh-go-AGPL-3.0.txt,runtime-sources.md} \
-                       lib/arm64-v8a/{libproot.so,libproot-loader.so,libtalloc.so,libandroid-shmem.so}; do
+                       lib/arm64-v8a/{libproot.so,libproot-loader.so,libtalloc.so,libandroid-shmem.so,libwingmate_service.so}; do
             grep -Fx "$entry" "$RUNNER_TEMP/local-files"
           done
       - uses: actions/upload-artifact@v7
