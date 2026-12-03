@@ -545,19 +545,18 @@ internal fun lanCandidates(ip: String, debug: Boolean, prefix: Int): Sequence<St
     val first = address and (size - 1).inv()
     val edge = if (prefix == 31) 0 else 1
     val preferredBlock = (address - first) / 256
-    return (0 until (size + 255) / 256)
-        .sortedBy { abs(it - preferredBlock) }
-        .asSequence()
-        .flatMap { block ->
-            (maxOf(first + edge, first + block * 256) until
-                    minOf(first + size - edge, first + (block + 1) * 256))
-                .asSequence()
-        }
-        .filterNot { it == address }
-        .map { value -> listOf(24, 16, 8, 0).joinToString(".") { "${(value shr it) and 255}" } }
-        .flatMap { host ->
-            lanPorts(debug).asSequence().map { "http://$host:$it" }
-        }
+    val hosts =
+        (0 until (size + 255) / 256)
+            .sortedBy { abs(it - preferredBlock) }
+            .asSequence()
+            .flatMap { block ->
+                (maxOf(first + edge, first + block * 256) until
+                        minOf(first + size - edge, first + (block + 1) * 256))
+                    .asSequence()
+            }
+            .filterNot { it == address }
+            .map { value -> listOf(24, 16, 8, 0).joinToString(".") { "${(value shr it) and 255}" } }
+    return lanPorts(debug).asSequence().flatMap { port -> hosts.map { "http://$it:$port" } }
 }
 
 internal fun discoverConnections(
@@ -569,7 +568,7 @@ internal fun discoverConnections(
     if (historyOnly) {
         return listOfNotNull(history.firstOrNull()?.let { resolveSavedConnection(context, it) })
     }
-    val parallel = 64
+    val parallel = 128
     val workers = Executors.newFixedThreadPool(parallel)
     try {
         val historyAddresses =

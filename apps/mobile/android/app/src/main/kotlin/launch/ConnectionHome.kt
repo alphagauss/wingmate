@@ -26,7 +26,6 @@ import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
 import dev.wingmate.mobile.theme.dp
 import dev.wingmate.mobile.theme.rounded
-import java.util.Collections
 
 internal class ConnectionHome(
     private val activity: AppCompatActivity,
@@ -46,7 +45,6 @@ internal class ConnectionHome(
     private var notice: String? = null
     private var progress: String? = null
     private var discovery: Thread? = null
-    private var partialResults: MutableList<Pair<DiscoveredHost, String>>? = null
     private var results: LinearLayout? = null
 
     init {
@@ -106,7 +104,7 @@ internal class ConnectionHome(
                     if (discovery != null)
                         addView(
                             ui.button(labels["connection.cancelSearch"]) {
-                                cancelDiscovery(keepResults = true)
+                                cancelDiscovery()
                             },
                         )
                 }
@@ -171,8 +169,7 @@ internal class ConnectionHome(
         cancelDiscovery()
         notice = null
         progress = if (recentOnly) "connection.checkingHistory" else "connection.scanning"
-        val partial = Collections.synchronizedList(mutableListOf<Pair<DiscoveredHost, String>>())
-        partialResults = partial
+        var appendHost: ((Pair<DiscoveredHost, String>) -> Unit)? = null
         discovery =
             Thread {
                 val worker = Thread.currentThread()
@@ -183,16 +180,25 @@ internal class ConnectionHome(
                         host to
                             (saved[host.key]?.name?.takeIf { it.isNotBlank() }
                                 ?: host.identity.name)
-                    discoverConnections(activity, history, recentOnly) { partial.add(label(it)) }
+                    discoverConnections(activity, history, recentOnly) { host ->
+                            val item = label(host)
+                            activity.runOnUiThread {
+                                if (discovery !== worker) return@runOnUiThread
+                                if (appendHost == null) {
+                                    appendHost = createResults(false)
+                                    render()
+                                }
+                                appendHost?.invoke(item)
+                            }
+                        }
                         .map(::label)
                 }
                 activity.runOnUiThread {
                     if (discovery !== worker) return@runOnUiThread
                     discovery = null
-                    partialResults = null
                     progress = null
                     val targets = result.getOrNull().orEmpty()
-                    if (targets.isEmpty()) {
+                    if (targets.isEmpty() && appendHost == null) {
                         notice =
                             labels[
                                 when {
@@ -203,7 +209,8 @@ internal class ConnectionHome(
                                     else -> "connection.noHosts"
                                 }]
                     }
-                    if (targets.isNotEmpty()) showResults(targets, autoConnect = recentOnly)
+                    if (targets.isNotEmpty() && appendHost == null)
+                        targets.forEach(createResults(recentOnly))
                     render()
                 }
             }
@@ -211,10 +218,7 @@ internal class ConnectionHome(
         render()
     }
 
-    private fun showResults(
-        hosts: List<Pair<DiscoveredHost, String>>,
-        autoConnect: Boolean = false,
-    ) {
+    private fun createResults(autoConnect: Boolean): (Pair<DiscoveredHost, String>) -> Unit {
         val ui = ConnectionUi(activity)
         val list =
             LinearLayout(activity).apply {
@@ -234,7 +238,9 @@ internal class ConnectionHome(
         )
         var selected: DiscoveredHost? = null
         var opened: LinearLayout? = null
-        for ((host, name) in hosts.distinctBy { it.first.key }) {
+        val shown = mutableSetOf<String>()
+        return add@{ (host, name) ->
+            if (!shown.add(host.key)) return@add
             val row =
                 LinearLayout(activity).apply {
                     orientation = LinearLayout.VERTICAL
@@ -281,23 +287,18 @@ internal class ConnectionHome(
 
     fun closeLanResults(): Boolean {
         if (results == null) return false
+        cancelDiscovery()
         results = null
         connections.cancelConnection()
         render()
         return true
     }
 
-    fun cancelDiscovery(keepResults: Boolean = false) {
+    fun cancelDiscovery() {
         val worker = discovery ?: return
         discovery = null
         worker.interrupt()
-        val found = partialResults
-        partialResults = null
         progress = null
-        if (keepResults && found != null) {
-            val snapshot = synchronized(found) { found.toList() }
-            if (snapshot.isNotEmpty()) showResults(snapshot)
-        }
         render()
     }
 

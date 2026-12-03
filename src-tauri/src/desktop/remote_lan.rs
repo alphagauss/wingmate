@@ -9,7 +9,7 @@ use wingmate_launcher::{
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
-const PARALLEL_PROBES: usize = 64;
+const PARALLEL_PROBES: usize = 128;
 
 fn ports() -> impl Iterator<Item = u16> {
     WEB_PORTS
@@ -101,16 +101,16 @@ pub(super) async fn scan(
     let mut candidates = Vec::new();
     let blocks = subnets.iter().map(Vec::len).max().unwrap_or(0);
     ensure!(blocks > 0 || !saved.is_empty(), "未连接到可搜索的局域网");
-    for block in 0..blocks {
-        for offset in 0..256 {
-            for addresses in subnets.iter().filter_map(|subnet| subnet.get(block)) {
-                let address = addresses.start + offset;
-                if address >= addresses.end {
-                    continue;
-                }
-                let ip = Ipv4Addr::from(address);
-                if !local.contains(&ip) {
-                    for port in ports() {
+    for port in ports() {
+        for block in 0..blocks {
+            for offset in 0..256 {
+                for addresses in subnets.iter().filter_map(|subnet| subnet.get(block)) {
+                    let address = addresses.start + offset;
+                    if address >= addresses.end {
+                        continue;
+                    }
+                    let ip = Ipv4Addr::from(address);
+                    if !local.contains(&ip) {
                         let url = Url::parse(&format!("http://{ip}:{port}/"))?;
                         if checked.insert(url.clone()) {
                             candidates.push(url);

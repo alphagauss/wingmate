@@ -131,17 +131,18 @@ class ConnectionTargetTest {
     }
 
     @Test
-    fun scansThePrimaryAndBackupPortsForEachHost() {
+    fun scansThePrimaryPortAcrossHostsBeforeBackupPorts() {
         val release = lanCandidates("192.168.1.8", debug = false, prefix = 24).toList()
         assertEquals(
             listOf(
                 "http://192.168.1.1:8746",
-                "http://192.168.1.1:8747",
-                "http://192.168.1.1:8748",
                 "http://192.168.1.2:8746",
+                "http://192.168.1.3:8746",
+                "http://192.168.1.4:8746",
             ),
             release.take(4),
         )
+        assertEquals("http://192.168.1.1:8747", release[253])
         assertEquals(3 * 253, release.size)
         assertEquals(false, release.any { it.startsWith("http://192.168.1.8:") })
         assertEquals(
