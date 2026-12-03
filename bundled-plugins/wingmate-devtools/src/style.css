@@ -49,13 +49,17 @@
 }
 
 .wingmate-devtools-heading {
+  flex-wrap: wrap;
   justify-content: space-between;
+  gap: 8px 12px;
 }
 
 .wingmate-devtools-title-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .wingmate-devtools-input {
@@ -151,8 +155,9 @@
 
 .wingmate-devtools-progress {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   padding: 12px 16px;
   border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-module-platform);
@@ -170,7 +175,7 @@
 }
 
 .wingmate-devtools-progress-line {
-  flex: 1;
+  flex: 1 1 180px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -248,8 +253,17 @@
   }
 }
 
+@media (max-width: 480px) {
+  .wingmate-devtools-project-info {
+    flex-basis: 100%;
+  }
+}
+
 @media (pointer: coarse) {
   .wingmate-devtools input {
     font-size: 16px;
+  }
+  .wingmate-devtools button {
+    min-height: 36px;
   }
 }

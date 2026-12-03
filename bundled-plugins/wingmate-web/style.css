@@ -724,10 +724,51 @@
   }
 }
 
+@media (max-width: 480px) {
+  .wm-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .wm-row-main {
+    flex: 1 1 140px;
+  }
+  .wm-tabs-bar,
+  .wm-subtabs-bar {
+    width: 100%;
+  }
+  .wm-segmented-inline {
+    width: 100%;
+    min-width: 0;
+  }
+  .wm-selector-compact {
+    min-width: 0;
+    width: 100%;
+  }
+  .wm-pairing-info {
+    flex-basis: 100%;
+  }
+}
+
 @media (pointer: coarse) {
   .wm-page input,
   .wm-settings input {
     font-size: 16px;
+  }
+  .wm-selector {
+    min-height: 38px;
+  }
+  .wm-selector-compact {
+    min-height: 36px;
+  }
+  .wm-disclosure-trigger {
+    min-height: 36px;
+  }
+  .wm-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .wm-actions {
+    gap: 10px;
   }
 }
 

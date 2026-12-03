@@ -105,6 +105,21 @@
   }
 }
 
+@media (max-width: 480px) {
+  .wm-backends-row-head {
+    gap: 10px 16px;
+  }
+  .wm-backends-row-main {
+    flex-basis: 160px;
+  }
+}
+
+@media (pointer: coarse) {
+  .wm-backends-row-head button {
+    min-height: 36px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wm-backends-chevron {
     transition: none;
