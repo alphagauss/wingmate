@@ -568,6 +568,50 @@ fn manage_backend(
     Ok(())
 }
 
+macro_rules! desktop_commands {
+    ($callback:ident) => {
+        $callback![
+            home_backend,
+            manage_backend,
+            bridge::open_dsh_home,
+            bridge::login_startup,
+            bridge::dsh_command,
+            titlebar::window_chrome,
+            connection_panel::open_connections,
+            connection_panel::close_connections,
+            remote::connect_remote,
+            remote::routes::remote_network_changed,
+            remote::routes::switch_remote_route,
+            remote_ssh::connect_ssh,
+            remote_ssh::check_ssh_update,
+            remote_ssh::update_ssh,
+            remote_wsl::list_wsl,
+            remote_wsl::connect_wsl,
+            remote_wsl::check_wsl_update,
+            remote_wsl::update_wsl,
+            remote::scan_lan,
+            remote::cancel_lan_scan,
+            remote::connection_history,
+            remote::forget_host,
+            remote::transport_status,
+            remote::enter_ready_transport,
+            remote::cancel_transport_connection,
+            remote_profiles::transport_profiles,
+            remote_profiles::save_ssh_profile,
+            remote_profiles::delete_ssh_profile,
+            connection_panel::open_tunnel_settings,
+            remote::return_local,
+            remote::local_share
+        ]
+    };
+}
+
+macro_rules! build_invoke_handler {
+    ($($($segment:ident)::+),+ $(,)?) => {
+        tauri::generate_handler![$($($segment)::+),+]
+    };
+}
+
 pub fn run(home: PathBuf) -> Result<()> {
     let service_revision = match std::env::var("WINGMATE_SERVICE_REVISION") {
         Ok(revision) => revision,
@@ -616,39 +660,7 @@ pub fn run(home: PathBuf) -> Result<()> {
     let exit_state = desktop.clone();
     tauri::Builder::default()
         .manage(desktop.clone())
-        .invoke_handler(tauri::generate_handler![
-            home_backend,
-            manage_backend,
-            bridge::open_dsh_home,
-            bridge::login_startup,
-            bridge::dsh_command,
-            titlebar::window_chrome,
-            connection_panel::open_connections,
-            connection_panel::close_connections,
-            remote::connect_remote,
-            remote::routes::remote_network_changed,
-            remote::routes::switch_remote_route,
-            remote_ssh::connect_ssh,
-            remote_ssh::check_ssh_update,
-            remote_ssh::update_ssh,
-            remote_wsl::list_wsl,
-            remote_wsl::connect_wsl,
-            remote_wsl::check_wsl_update,
-            remote_wsl::update_wsl,
-            remote::scan_lan,
-            remote::cancel_lan_scan,
-            remote::connection_history,
-            remote::forget_host,
-            remote::transport_status,
-            remote::enter_ready_transport,
-            remote::cancel_transport_connection,
-            remote_profiles::transport_profiles,
-            remote_profiles::save_ssh_profile,
-            remote_profiles::delete_ssh_profile,
-            connection_panel::open_tunnel_settings,
-            remote::return_local,
-            remote::local_share
-        ])
+        .invoke_handler(desktop_commands!(build_invoke_handler))
         .setup(move |app| {
             #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
             set_dock_icon()?;
@@ -825,6 +837,26 @@ mod tests {
         CardStatus, ConnectionState, HostStatus, Observation, RestartTarget, Snapshot,
         StartupStage, View, Workspace,
     };
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fs,
+        path::{Path, PathBuf},
+    };
+
+    macro_rules! desktop_command_name {
+        ($name:ident) => {
+            stringify!($name)
+        };
+        ($head:ident :: $($tail:ident)::+) => {
+            desktop_command_name!($($tail)::+)
+        };
+    }
+
+    macro_rules! collect_command_names {
+        ($($($segment:ident)::+),+ $(,)?) => {
+            &[$(desktop_command_name!($($segment)::+)),+]
+        };
+    }
 
     const SERVICE: &str = "current-service-revision";
 
@@ -1009,5 +1041,298 @@ mod tests {
         assert!(connection.defer_exit());
         assert!(!connection.begin_operation());
         assert!(connection.operation_finished());
+    }
+
+    fn parse_quoted(mut text: &str) -> Vec<String> {
+        let mut items = Vec::new();
+        while let Some(start) = text.find('"') {
+            let rest = &text[start + 1..];
+            let end = rest.find('"').expect("unterminated double-quoted string");
+            items.push(rest[..end].to_owned());
+            text = &rest[end + 1..];
+        }
+        items
+    }
+
+    fn load_permissions(manifest_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
+        let mut entries: Vec<PathBuf> = fs::read_dir(manifest_dir.join("permissions"))
+            .expect("read src-tauri/permissions")
+            .map(|entry| entry.expect("dir entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+            .collect();
+        entries.sort();
+        assert!(!entries.is_empty(), "no permission files found");
+
+        let mut permissions = BTreeMap::new();
+        for path in entries {
+            let content = fs::read_to_string(&path).expect("read permission toml");
+            for block in content.split("[[permission]]").skip(1) {
+                let mut identifier = None;
+                let mut allow_text = String::new();
+                let mut collecting = false;
+                for raw in block.lines() {
+                    let line = raw.split('#').next().unwrap_or("").trim();
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Some(rest) = line.strip_prefix("identifier") {
+                        if let Some((_, value)) = rest.split_once('=') {
+                            identifier = parse_quoted(value).into_iter().next();
+                        }
+                    } else if let Some(rest) = line.strip_prefix("commands.allow") {
+                        if let Some((_, value)) = rest.split_once('=') {
+                            let bracket = value.find('[').expect("commands.allow must contain '['");
+                            let slice = &value[bracket + 1..];
+                            if let Some(end) = slice.find(']') {
+                                allow_text.push_str(&slice[..end]);
+                            } else {
+                                allow_text.push_str(slice);
+                                collecting = true;
+                            }
+                        }
+                    } else if collecting {
+                        if let Some(end) = line.find(']') {
+                            allow_text.push_str(&line[..end]);
+                            collecting = false;
+                        } else {
+                            allow_text.push_str(line);
+                        }
+                    }
+                }
+                assert!(!collecting, "unterminated commands.allow in {path:?}");
+                let id = identifier.unwrap_or_else(|| panic!("missing identifier in {path:?}"));
+                let commands: BTreeSet<String> = parse_quoted(&allow_text).into_iter().collect();
+                assert!(
+                    !commands.is_empty(),
+                    "permission {id} in {path:?} has empty commands.allow"
+                );
+                assert!(
+                    permissions.insert(id.clone(), commands).is_none(),
+                    "duplicate permission identifier: {id}"
+                );
+            }
+        }
+        permissions
+    }
+
+    fn extract_rust_permissions(path: &Path) -> BTreeSet<String> {
+        let source = fs::read_to_string(path).expect("read rust source");
+        let mut permissions = BTreeSet::new();
+        let needle = ".permission(\"";
+        let mut rest = source.as_str();
+        while let Some(index) = rest.find(needle) {
+            let after = &rest[index + needle.len()..];
+            let end = after.find('"').expect("unterminated .permission string");
+            permissions.insert(after[..end].to_owned());
+            rest = &after[end + 1..];
+        }
+        assert!(
+            !permissions.is_empty(),
+            "no dynamic .permission(...) calls found in {path:?}"
+        );
+        permissions
+    }
+
+    fn load_capabilities(manifest_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
+        let conf: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(manifest_dir.join("tauri.conf.json"))
+                .expect("read tauri.conf.json"),
+        )
+        .expect("parse tauri.conf.json");
+        let mut capabilities = BTreeMap::new();
+        for cap in conf["app"]["security"]["capabilities"]
+            .as_array()
+            .expect("capabilities array")
+        {
+            let id = cap["identifier"]
+                .as_str()
+                .expect("capability identifier")
+                .to_owned();
+            let perms = cap["permissions"]
+                .as_array()
+                .expect("capability permissions")
+                .iter()
+                .map(|value| value.as_str().expect("permission string").to_owned())
+                .collect();
+            capabilities.insert(id, perms);
+        }
+        capabilities.insert(
+            "wingmate-workspace".into(),
+            extract_rust_permissions(&manifest_dir.join("src/desktop/bridge.rs")),
+        );
+        capabilities.insert(
+            "remote-workbench".into(),
+            extract_rust_permissions(&manifest_dir.join("src/desktop/remote.rs")),
+        );
+        capabilities
+    }
+
+    fn extract_invoked_commands(path: &Path, tauri_internals_only: bool) -> BTreeSet<String> {
+        let source = fs::read_to_string(path).expect("read caller source");
+        let mut commands = BTreeSet::new();
+        let bytes = source.as_bytes();
+        let mut offset = 0;
+        let marker = if tauri_internals_only {
+            "__TAURI_INTERNALS__"
+        } else {
+            "invoke("
+        };
+        while let Some(rel) = source[offset..].find(marker) {
+            let start = offset + rel;
+            let after = if tauri_internals_only {
+                let mut rest = source[start + marker.len()..].trim_start();
+                let Some(next) = rest.strip_prefix(".invoke(") else {
+                    offset = start + marker.len();
+                    continue;
+                };
+                rest = next;
+                rest
+            } else {
+                let prev_is_ident = start > 0
+                    && matches!(
+                        bytes[start - 1],
+                        b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'$'
+                    );
+                if prev_is_ident {
+                    offset = start + marker.len();
+                    continue;
+                }
+                &source[start + marker.len()..]
+            };
+            let trimmed = after.trim_start();
+            if let Some(quote @ ('\'' | '"')) = trimmed.chars().next() {
+                let body = &trimmed[1..];
+                if let Some(end) = body.find(quote) {
+                    commands.insert(body[..end].to_owned());
+                }
+            }
+            offset = start + marker.len();
+        }
+        assert!(
+            !commands.is_empty(),
+            "no invoke(...) command literals found in {path:?}"
+        );
+        commands
+    }
+
+    #[test]
+    fn registered_commands_and_acl_permissions_stay_in_sync() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let registered: BTreeSet<String> = desktop_commands!(collect_command_names)
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let permissions = load_permissions(manifest_dir);
+        let capabilities = load_capabilities(manifest_dir);
+
+        let mut referenced_permissions = BTreeSet::new();
+        for (capability, perms) in &capabilities {
+            for perm in perms {
+                assert!(
+                    permissions.contains_key(perm),
+                    "capability {capability} references unknown permission {perm}"
+                );
+                referenced_permissions.insert(perm.clone());
+            }
+        }
+        let unused_permissions: Vec<_> = permissions
+            .keys()
+            .filter(|perm| !referenced_permissions.contains(*perm))
+            .collect();
+        assert!(
+            unused_permissions.is_empty(),
+            "unused permissions not bound to any capability: {unused_permissions:?}"
+        );
+
+        let allowed: BTreeSet<String> = permissions
+            .values()
+            .flat_map(|commands| commands.iter().cloned())
+            .collect();
+        let missing_from_acl: Vec<_> = registered.difference(&allowed).collect();
+        assert!(
+            missing_from_acl.is_empty(),
+            "registered Tauri commands missing from src-tauri/permissions/*.toml: {missing_from_acl:?}"
+        );
+        let unknown_in_acl: Vec<_> = allowed.difference(&registered).collect();
+        assert!(
+            unknown_in_acl.is_empty(),
+            "ACL commands not registered in desktop_commands!: {unknown_in_acl:?}"
+        );
+    }
+
+    #[test]
+    fn frontend_invocations_are_allowed_by_their_webview_capabilities() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.parent().expect("repo root");
+        let permissions = load_permissions(manifest_dir);
+        let capabilities = load_capabilities(manifest_dir);
+
+        let allowed_for = |capability: &str| -> BTreeSet<String> {
+            capabilities
+                .get(capability)
+                .unwrap_or_else(|| panic!("missing capability {capability}"))
+                .iter()
+                .flat_map(|perm| permissions[perm].iter().cloned())
+                .collect()
+        };
+
+        let checks: &[(&str, PathBuf, bool)] = &[
+            (
+                "wingmate-home",
+                repo_root.join("apps/launcher/home.js"),
+                true,
+            ),
+            (
+                "wingmate-home",
+                manifest_dir.join("src/desktop/titlebar.js"),
+                true,
+            ),
+            (
+                "wingmate-home",
+                manifest_dir.join("src/desktop/remote_header.js"),
+                true,
+            ),
+            (
+                "wingmate-connections",
+                repo_root.join("apps/desktop/connections.js"),
+                false,
+            ),
+            (
+                "wingmate-connections",
+                repo_root.join("apps/desktop/transports.js"),
+                false,
+            ),
+            (
+                "wingmate-workspace",
+                manifest_dir.join("src/desktop/bridge.rs"),
+                false,
+            ),
+            (
+                "wingmate-workspace",
+                manifest_dir.join("src/desktop/titlebar.js"),
+                true,
+            ),
+            (
+                "wingmate-workspace",
+                manifest_dir.join("src/desktop/remote_header.js"),
+                true,
+            ),
+            (
+                "remote-workbench",
+                manifest_dir.join("src/desktop/remote.rs"),
+                true,
+            ),
+        ];
+
+        for (capability, path, tauri_internals_only) in checks {
+            let allowed = allowed_for(capability);
+            let invoked = extract_invoked_commands(path, *tauri_internals_only);
+            let missing: Vec<_> = invoked.difference(&allowed).collect();
+            assert!(
+                missing.is_empty(),
+                "commands invoked by {} are not allowed by capability {capability}: {missing:?}",
+                path.display()
+            );
+        }
     }
 }

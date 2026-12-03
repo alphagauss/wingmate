@@ -16,7 +16,7 @@ commands.allow = ["return_local"]
 [[permission]]
 identifier = "allow-remote-workbench"
 description = "Allows the connection popover to connect to a remote workbench and close itself."
-commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "forget_host", "close_connections", "open_tunnel_settings", "transport_status", "enter_ready_transport", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
+commands.allow = ["connect_remote", "connect_ssh", "check_ssh_update", "update_ssh", "list_wsl", "connect_wsl", "check_wsl_update", "update_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "forget_host", "close_connections", "open_tunnel_settings", "transport_status", "enter_ready_transport", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
 
 [[permission]]
 identifier = "allow-workspace-connections"
