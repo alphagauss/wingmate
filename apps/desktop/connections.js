@@ -397,6 +397,11 @@ transports = setupTransports({
   currentTarget: { address, transport },
   close,
   passwordEye,
+  showTab,
+  activateConnectTab() {
+    showTab(tabs, connectTab);
+    selectTab(connectTab);
+  },
   wireTabs,
   onBusy(busy) {
     connectionBusy = busy;
@@ -1062,17 +1067,20 @@ tunnelCopy.addEventListener('click', () =>
   }),
 );
 
-Promise.all([
-  invoke('transport_status').catch(() => null),
-  invoke('local_share', { command: { action: 'status' } }).catch(() => null),
-]).then(async ([transportSnapshot, shareStatus]) => {
-  if (shareStatus?.tunnel) {
-    tunnel = shareStatus.tunnel;
-    tunnelInviteExpires = shareStatus.tunnel_invite_expires_at;
-    if (tunnel.progress) tunnelTab.dataset.activity = 'running';
-  }
-  const restoredTransport = await transports.hydrate(transportSnapshot);
-  if (!restoredTransport && shareStatus?.tunnel?.progress) {
-    tunnelTab.click();
-  }
-});
+const transportRestore = invoke('transport_status')
+  .catch(() => null)
+  .then((snapshot) => transports.hydrate(snapshot));
+
+invoke('local_share', { command: { action: 'status' } })
+  .catch(() => null)
+  .then(async (shareStatus) => {
+    if (shareStatus?.tunnel) {
+      tunnel = shareStatus.tunnel;
+      tunnelInviteExpires = shareStatus.tunnel_invite_expires_at;
+      if (tunnel.progress) tunnelTab.dataset.activity = 'running';
+    }
+    const restoredTransport = await transportRestore;
+    if (!restoredTransport && shareStatus?.tunnel?.progress) {
+      tunnelTab.click();
+    }
+  });

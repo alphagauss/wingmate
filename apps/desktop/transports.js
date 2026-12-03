@@ -362,6 +362,8 @@ export function setupTransports({
   currentTarget,
   close,
   passwordEye,
+  showTab,
+  activateConnectTab,
   wireTabs,
   onBusy,
   isBusy,
@@ -376,6 +378,10 @@ export function setupTransports({
   let sequence = 0;
   let active;
   let enteringReady = false;
+  let hydrated = false;
+  let hydrating = false;
+  let hasPendingSnapshot = false;
+  let pendingSnapshot;
 
   const sectionOf = (kind) =>
     kind === 'ssh'
@@ -524,9 +530,9 @@ export function setupTransports({
   }
 
   async function ensureMethodVisible(kind, snapshot) {
-    byId('connect-tab').click();
+    activateConnectTab();
     if (kind === 'ssh') {
-      byId('ssh-method').click();
+      showTab(methods, byId('ssh-method'));
       await openSsh();
       const profile =
         snapshot?.profileId &&
@@ -534,16 +540,14 @@ export function setupTransports({
       if (profile) showSsh('saved', profile, false);
       else if (ssh.hidden) showSsh('new', undefined, false);
     } else if (kind === 'wsl' && supportsWsl) {
-      byId('wsl-method').click();
-      if (!wslOpened) {
-        wslOpened = true;
-        await loadWsl();
-      }
+      showTab(methods, byId('wsl-method'));
+      await ensureWslLoaded();
       if (
         snapshot?.target &&
         [...wslDistro.options].some((opt) => opt.value === snapshot.target)
       ) {
         wslDistro.value = snapshot.target;
+        wslDistroPicker.sync();
         wslConnect.disabled = false;
         wslCheckUpdate.disabled = false;
       }
@@ -587,9 +591,14 @@ export function setupTransports({
     });
   }
 
-  window.addEventListener('wingmate:transport-state', ({ detail }) =>
-    applySnapshot(detail),
-  );
+  window.addEventListener('wingmate:transport-state', ({ detail }) => {
+    if (!hydrated) {
+      pendingSnapshot = detail;
+      hasPendingSnapshot = true;
+      return;
+    }
+    applySnapshot(detail);
+  });
 
   async function run(kind, form, view, cancel, options, task) {
     if (isBusy()) return;
@@ -847,19 +856,23 @@ export function setupTransports({
   }
 
   let sshOpened = false;
-  async function openSsh() {
-    if (sshOpened) return;
+  let sshOpenPromise;
+  function openSsh() {
+    if (sshOpenPromise) return sshOpenPromise;
     sshOpened = true;
-    await loadProfiles();
-    renderSshHosts();
-    showSsh(profiles.ssh.length ? 'list' : 'new', undefined, false);
-    if (profilesError)
-      feedback(
-        sshFeedback,
-        'error',
-        '无法读取最近连接',
-        textElement('p', profilesError, 'muted'),
-      );
+    sshOpenPromise = (async () => {
+      await loadProfiles();
+      renderSshHosts();
+      showSsh(profiles.ssh.length ? 'list' : 'new', undefined, false);
+      if (profilesError)
+        feedback(
+          sshFeedback,
+          'error',
+          '无法读取最近连接',
+          textElement('p', profilesError, 'muted'),
+        );
+    })();
+    return sshOpenPromise;
   }
 
   function requireSshCredential(message) {
@@ -1138,7 +1151,7 @@ export function setupTransports({
 
   const wsl = byId('wsl-form');
   const wslDistro = byId('wsl-distro');
-  mountPicker(wslDistro);
+  const wslDistroPicker = mountPicker(wslDistro);
   const wslConnect = byId('wsl-connect');
   const wslCheckUpdate = byId('wsl-check-update');
   const wslCheckLabel = wslCheckUpdate.querySelector('span');
@@ -1148,6 +1161,7 @@ export function setupTransports({
   const wslFeedback = byId('wsl-feedback');
   const wslCancel = byId('wsl-cancel');
   let wslOpened = false;
+  let wslLoadPromise;
   let wslOffer;
 
   function resetWslFeedback() {
@@ -1157,8 +1171,9 @@ export function setupTransports({
     wslFeedback.hidden = true;
   }
 
-  async function loadWsl() {
-    if (isBusy() || wslRefresh.disabled) return;
+  function loadWsl() {
+    if (wslLoadPromise) return wslLoadPromise;
+    if (isBusy() || wslRefresh.disabled) return Promise.resolve();
     const previous = wslDistro.value;
     wslStatus.textContent = '正在读取 WSL 发行版…';
     wslDistro.disabled =
@@ -1167,33 +1182,50 @@ export function setupTransports({
       wslRefresh.disabled =
         true;
     resetWslFeedback();
-    try {
-      const [distros] = await Promise.all([invoke('list_wsl'), loadProfiles()]);
-      const stored = profiles.wsl;
-      const selectedName = distros.includes(previous)
-        ? previous
-        : distros.includes(stored?.distro)
-          ? stored.distro
-          : (distros[0] ?? '');
-      wslDistro.replaceChildren(
-        ...distros.map((name) => new Option(name, name)),
-      );
-      wslDistro.value = selectedName;
-      if (selectedName !== previous) {
-        wslPath.value =
-          selectedName === stored?.distro ? (stored.executable ?? '') : '';
+    wslLoadPromise = (async () => {
+      try {
+        const [distros] = await Promise.all([
+          invoke('list_wsl'),
+          loadProfiles(),
+        ]);
+        const stored = profiles.wsl;
+        const selectedName = distros.includes(previous)
+          ? previous
+          : distros.includes(stored?.distro)
+            ? stored.distro
+            : (distros[0] ?? '');
+        wslDistro.replaceChildren(
+          ...distros.map((name) => new Option(name, name)),
+        );
+        wslDistro.value = selectedName;
+        wslDistroPicker.sync();
+        if (selectedName !== previous) {
+          wslPath.value =
+            selectedName === stored?.distro ? (stored.executable ?? '') : '';
+        }
+        wslDistro.disabled = !distros.length;
+        wslConnect.disabled = wslCheckUpdate.disabled = !selectedName;
+        wslStatus.textContent = !distros.length
+          ? '请先在 Windows 中安装 WSL 发行版。'
+          : stored && !distros.includes(stored.distro)
+            ? '上次连接的发行版已不可用。'
+            : '';
+      } catch (error) {
+        wslStatus.textContent = String(error);
+      } finally {
+        wslRefresh.disabled = false;
+        wslLoadPromise = undefined;
       }
-      wslDistro.disabled = !distros.length;
-      wslConnect.disabled = wslCheckUpdate.disabled = !selectedName;
-      wslStatus.textContent = !distros.length
-        ? '请先在 Windows 中安装 WSL 发行版。'
-        : stored && !distros.includes(stored.distro)
-          ? '上次连接的发行版已不可用。'
-          : '';
-    } catch (error) {
-      wslStatus.textContent = String(error);
-    } finally {
-      wslRefresh.disabled = false;
+    })();
+    return wslLoadPromise;
+  }
+
+  async function ensureWslLoaded() {
+    if (!wslOpened) {
+      wslOpened = true;
+      await loadWsl();
+    } else if (wslLoadPromise) {
+      await wslLoadPromise;
     }
   }
 
@@ -1313,19 +1345,34 @@ export function setupTransports({
     methods.filter((tab) => !tab.hidden),
     (tab) => {
       if (tab.id === 'ssh-method') openSsh();
-      if (tab.id === 'wsl-method' && !wslOpened) {
-        wslOpened = true;
-        loadWsl();
-      }
+      if (tab.id === 'wsl-method') ensureWslLoaded();
     },
-    isBusy,
+    () => isBusy() || hydrating,
   );
   return {
     async hydrate(snapshot) {
-      if (!snapshot) return false;
-      await ensureMethodVisible(snapshot.kind, snapshot);
-      applySnapshot(snapshot);
-      return true;
+      const initial = hasPendingSnapshot ? pendingSnapshot : snapshot;
+      hasPendingSnapshot = false;
+      pendingSnapshot = undefined;
+      if (!initial) {
+        hydrated = true;
+        return false;
+      }
+      let latest = initial;
+      hydrating = true;
+      try {
+        await ensureMethodVisible(initial.kind, initial);
+      } finally {
+        hydrating = false;
+        if (hasPendingSnapshot) {
+          latest = pendingSnapshot;
+          hasPendingSnapshot = false;
+          pendingSnapshot = undefined;
+        }
+        hydrated = true;
+        applySnapshot(latest);
+      }
+      return Boolean(latest);
     },
     running: () => Boolean(active?.running),
     backgroundable: () => Boolean(active?.installing),

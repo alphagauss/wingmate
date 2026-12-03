@@ -119,7 +119,9 @@
         color: var(--dsw-alias-label-primary, inherit);
         font: 500 12px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer;
       }
-      .transport-pill[hidden] { display: none; }
+      .transport-pill[hidden],
+      .transport-pill-dot[hidden],
+      .transport-pill-spinner[hidden] { display: none; }
       .transport-pill:hover:not(:disabled) { background: color-mix(in srgb, currentColor 11%, transparent); }
       .transport-pill:disabled { opacity: 0.65; cursor: default; }
       .transport-pill[data-tone="ready"] {
@@ -195,8 +197,13 @@
   transportPill.type = 'button';
   transportPill.className = 'transport-pill';
   transportPill.hidden = true;
-  const pillSpinner =
-    '<svg class="transport-pill-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.24" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+  transportPill.innerHTML =
+    '<span class="transport-pill-dot" aria-hidden="true" hidden></span>' +
+    '<svg class="transport-pill-spinner" viewBox="0 0 16 16" fill="none" aria-hidden="true" hidden><circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.24" stroke-width="2"/><path d="M14 8a6 6 0 0 0-6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>' +
+    '<span class="transport-pill-label"></span>';
+  const pillDot = transportPill.querySelector('.transport-pill-dot');
+  const pillSpinner = transportPill.querySelector('.transport-pill-spinner');
+  const pillLabel = transportPill.querySelector('.transport-pill-label');
   let transportState = null;
   let enteringReady = false;
   function setTransport(next) {
@@ -206,6 +213,8 @@
       transportPill.hidden = true;
       transportPill.disabled = false;
       delete transportPill.dataset.tone;
+      pillDot.hidden = true;
+      pillSpinner.setAttribute('hidden', '');
       return;
     }
     const { stage, percent, target, error, cancelling, operation, version } =
@@ -272,11 +281,13 @@
                       `正在连接 ${target}，点击查看进度`,
                       false,
                     ];
-    transportPill.dataset.tone = tone;
-    transportPill.title = transportPill.ariaLabel = tooltip;
+    if (transportPill.dataset.tone !== tone) transportPill.dataset.tone = tone;
+    if (transportPill.title !== tooltip)
+      transportPill.title = transportPill.ariaLabel = tooltip;
     transportPill.disabled = enteringReady && stage === 'ready';
-    transportPill.innerHTML = `${dot ? '<span class="transport-pill-dot" aria-hidden="true"></span>' : pillSpinner}<span class="transport-pill-label"></span>`;
-    transportPill.querySelector('.transport-pill-label').textContent = text;
+    pillDot.hidden = !dot;
+    pillSpinner.toggleAttribute('hidden', dot);
+    if (pillLabel.textContent !== text) pillLabel.textContent = text;
     transportPill.hidden = false;
   }
   transportPill.addEventListener('click', async () => {
