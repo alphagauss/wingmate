@@ -21,6 +21,7 @@ await build({
       fileName: () => 'client.js',
     },
     rollupOptions: {
+      external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
       output: {
         banner:
           'window.__ModuleLoader__.load({ id: "dsh-wingmate-file-viewer", factory(require) { const exports = {};',

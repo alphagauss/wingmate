@@ -1,0 +1,112 @@
+/* Wingmate 执行后端详情与侧栏样式，对齐 DSH SettingsCard 与低重绘动效约束。 */
+
+.wm-backends-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+}
+
+.wm-backends-card {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 20px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.wm-backends-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 0;
+  min-width: 0;
+}
+
+.wm-backends-row + .wm-backends-row {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.wm-backends-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  min-width: 0;
+}
+
+.wm-backends-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.wm-backends-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.wm-backends-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.wm-backends-status-error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.wm-backends-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.wm-backends-detail {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.wm-backends-chevron {
+  transition: transform 160ms var(--ds-ease-in-out, ease);
+}
+
+.wm-backends-chevron-open {
+  transform: rotate(180deg);
+}
+
+@media (max-width: 600px) {
+  .wm-backends-card {
+    padding: 4px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wm-backends-chevron {
+    transition: none;
+  }
+}

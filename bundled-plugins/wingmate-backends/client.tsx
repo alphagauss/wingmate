@@ -6,6 +6,7 @@ import type {
 } from 'react';
 import { diagnosticsPath } from './diagnostics.ts';
 import type { BackendStatus } from './diagnostics.ts';
+import styles from './style.css';
 
 type Agent = { id: string; label: string };
 type Button = ComponentType<
@@ -14,7 +15,16 @@ type Button = ComponentType<
     variant: 'outline' | 'ghost';
   }
 >;
-type Icon = ComponentType<SVGProps<SVGSVGElement> & { size: number }>;
+type Icon = ComponentType<
+  SVGProps<SVGSVGElement> & { size: number; className?: string }
+>;
+type StateDot = ComponentType<{
+  state: 'done' | 'warning' | 'ongoing' | 'error' | 'idle';
+}>;
+type Tag = ComponentType<{
+  tone?: 'info' | 'success' | 'warning' | 'danger' | 'neutral';
+  children: ReactNode;
+}>;
 type MenuEntry =
   | { id: string; label: string; disabled?: boolean }
   | { id: string; type: 'separator' };
@@ -126,12 +136,72 @@ const connectionLabels = {
   failed: '最近一次连接失败',
   disconnected: '连接已断开',
 };
-const diagnosticText = {
-  fontSize: 12,
-  lineHeight: '18px',
-  color: 'var(--dsw-alias-label-secondary)',
-  overflowWrap: 'anywhere',
-} as const;
+
+function statusPresentation(
+  row: BackendStatus | undefined,
+  checking: boolean,
+  readFailed: boolean | undefined,
+): {
+  dot: 'done' | 'warning' | 'ongoing' | 'error' | 'idle';
+  tag: { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' };
+  text: string;
+} {
+  if (checking) {
+    return {
+      dot: 'ongoing',
+      tag: { label: '检查中', tone: 'neutral' },
+      text: '正在检查连接…',
+    };
+  }
+  if (!row) {
+    if (readFailed) {
+      return {
+        dot: 'error',
+        tag: { label: '读取失败', tone: 'danger' },
+        text: '连接状态未知',
+      };
+    }
+    return {
+      dot: 'ongoing',
+      tag: { label: '读取中', tone: 'neutral' },
+      text: '正在读取连接状态…',
+    };
+  }
+  if (!row.adapterAvailable) {
+    return {
+      dot: 'warning',
+      tag: { label: '适配器不可用', tone: 'warning' },
+      text: '适配器不可用',
+    };
+  }
+  if (row.connection === 'connected') {
+    return {
+      dot: 'done',
+      tag: { label: '已连接', tone: 'success' },
+      text: connectionLabels.connected,
+    };
+  }
+  if (row.connection === 'failed') {
+    return {
+      dot: 'error',
+      tag: { label: '连接失败', tone: 'danger' },
+      text: connectionLabels.failed,
+    };
+  }
+  if (row.connection === 'disconnected') {
+    return {
+      dot: 'warning',
+      tag: { label: '已断开', tone: 'warning' },
+      text: connectionLabels.disconnected,
+    };
+  }
+  return {
+    dot: 'idle',
+    tag: { label: '未检查', tone: 'neutral' },
+    text: connectionLabels.unchecked,
+  };
+}
+
 const agentStatusEvent = 'wingmate:agent-status';
 function subscribeToAgentError(listener: () => void) {
   window.addEventListener(agentStatusEvent, listener);
@@ -150,13 +220,15 @@ window.__ModuleLoader__.load({
     const {
       Button,
       Menu,
+      StateDot,
       Tag,
       IconChevronDownOutlineRegular,
       IconCodeOutlineRegular,
     } = require('@deepseek-ai/dsh-client-ui-primitives') as {
       Button: Button;
       Menu: Menu;
-      Tag: ComponentType<{ tone: 'info'; children: ReactNode }>;
+      StateDot?: StateDot;
+      Tag: Tag;
       IconChevronDownOutlineRegular: Icon;
       IconCodeOutlineRegular: Icon;
     };
@@ -167,6 +239,21 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'remoteAccess'],
       apply(ctx) {
         if (!agents.length) return;
+        ctx.effect(() => {
+          if (typeof document === 'undefined') return () => {};
+          const styleId = 'dsh-wingmate-backends-style';
+          let element = document.getElementById(styleId);
+          if (!element) {
+            element = document.createElement('style');
+            element.id = styleId;
+            document.head.appendChild(element);
+          }
+          element.textContent = styles;
+          return () => {
+            element?.remove();
+          };
+        }, 'wingmate-backends: styles');
+
         const backend = new URL(location.href).searchParams.get(
           'wingmate-agent',
         );
@@ -316,6 +403,11 @@ window.__ModuleLoader__.load({
                         {external && <Tag tone="info">外部后端</Tag>}
                         <IconChevronDownOutlineRegular
                           size={12}
+                          className={
+                            open
+                              ? 'wm-backends-chevron wm-backends-chevron-open'
+                              : 'wm-backends-chevron'
+                          }
                           aria-hidden="true"
                         />
                       </span>
@@ -331,7 +423,10 @@ window.__ModuleLoader__.load({
                   style={{
                     overflowWrap: 'anywhere',
                     fontSize: 12,
-                    color: 'var(--dsw-alias-label-secondary)',
+                    lineHeight: '18px',
+                    color: error
+                      ? 'var(--dsw-alias-state-error-primary)'
+                      : 'var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary))',
                   }}
                 >
                   {error || `${missing?.label} 适配器不可用`}
@@ -344,66 +439,64 @@ window.__ModuleLoader__.load({
         function DiagnosticsPanel() {
           const { rows, checking, readFailed } = useDiagnostics();
           return (
-            <div style={{ display: 'grid', gap: 12 }}>
+            <div className="wm-backends-root">
               {readFailed && (
                 <div
                   role="alert"
-                  style={{
-                    ...diagnosticText,
-                    color: 'var(--dsw-alias-state-error-primary)',
-                  }}
+                  className="wm-backends-status wm-backends-status-error"
                 >
-                  无法读取连接状态，请重试。
+                  {StateDot && <StateDot state="error" />}
+                  <span>无法读取连接状态，请重试</span>
                 </div>
               )}
-              {agents.map((agent) => {
-                const row = rows?.find((item) => item.id === agent.id);
-                return (
-                  <div key={agent.id} style={{ display: 'grid', gap: 8 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 24,
-                      }}
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 14, lineHeight: '20px' }}>
-                          {agent.label}
+              <div className="wm-backends-card">
+                {agents.map((agent) => {
+                  const row = rows?.find((item) => item.id === agent.id);
+                  const isChecking = checking === agent.id;
+                  const state = statusPresentation(row, isChecking, readFailed);
+                  return (
+                    <div key={agent.id} className="wm-backends-row">
+                      <div className="wm-backends-row-head">
+                        <div className="wm-backends-row-main">
+                          <div className="wm-backends-title">
+                            <span>{agent.label}</span>
+                            <Tag tone={state.tag.tone}>{state.tag.label}</Tag>
+                          </div>
+                          <div
+                            role="status"
+                            className={
+                              state.dot === 'error'
+                                ? 'wm-backends-status wm-backends-status-error'
+                                : 'wm-backends-status'
+                            }
+                          >
+                            {StateDot && <StateDot state={state.dot} />}
+                            <span>{state.text}</span>
+                          </div>
                         </div>
-                        <div role="status" style={diagnosticText}>
-                          {row
-                            ? row.adapterAvailable
-                              ? connectionLabels[row.connection]
-                              : '适配器不可用'
-                            : readFailed
-                              ? '连接状态未知'
-                              : '正在读取连接状态…'}
-                        </div>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={checking !== undefined}
+                          onClick={() => {
+                            void diagnostics.request(agent.id);
+                          }}
+                        >
+                          {isChecking ? '正在检查…' : '检查连接'}
+                        </Button>
                       </div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={checking !== undefined}
-                        onClick={() => {
-                          void diagnostics.request(agent.id);
-                        }}
-                      >
-                        {checking === agent.id ? '正在检查…' : '检查连接'}
-                      </Button>
+                      {row?.detail && (
+                        <div className="wm-backends-detail">{row.detail}</div>
+                      )}
+                      {agent.id === 'codex' && (
+                        <p className="wm-backends-note">
+                          首次使用请在 Wingmate 主机上安装并登录 Codex
+                        </p>
+                      )}
                     </div>
-                    {row?.detail && (
-                      <div style={diagnosticText}>{row.detail}</div>
-                    )}
-                    {agent.id === 'codex' && (
-                      <div style={diagnosticText}>
-                        首次使用请在 Wingmate 主机上安装并登录 Codex。
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
           );
         }

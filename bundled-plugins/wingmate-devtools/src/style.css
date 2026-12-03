@@ -1,129 +1,174 @@
+/* Wingmate 插件开发详情页样式：对齐 DSH SettingsCard 材质与低重绘动效约束。 */
+
 .wingmate-devtools {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 16px;
   color: var(--dsw-alias-label-primary);
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
 }
+
 .wingmate-devtools p,
 .wingmate-devtools h2,
 .wingmate-devtools h3 {
   margin: 0;
 }
+
 .wingmate-devtools h2,
 .wingmate-devtools h3,
 .wingmate-devtools label {
   font-size: 14px;
+  line-height: 20px;
   font-weight: 500;
 }
+
 .wingmate-devtools-connect {
-  display: grid;
-  gap: 16px;
-  padding: 20px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-lg, 16px);
-  background: var(--dsw-alias-bg-layer-1);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 20px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
 }
+
 .wingmate-devtools-connect p {
   margin-top: 4px;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
+
 .wingmate-devtools-actions,
 .wingmate-devtools-heading,
 .wingmate-devtools-project-info {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
+
 .wingmate-devtools-heading {
   justify-content: space-between;
 }
-.wingmate-devtools-heading h2 span {
-  margin-left: 6px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--dsw-alias-label-tertiary);
+
+.wingmate-devtools-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
+
 .wingmate-devtools-input {
   flex: 1;
   min-width: 0;
   height: 36px;
   box-sizing: border-box;
 }
+
 .wingmate-devtools-projects {
-  display: grid;
+  position: relative;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
 }
+
 .wingmate-devtools-project {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px;
-  border: 0.5px solid var(--dsw-alias-border-l4);
-  border-radius: var(--dsw-radius-md, 12px);
+  gap: 14px 16px;
+  padding: 14px 20px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
 }
-.wingmate-devtools-project-info,
-.wingmate-devtools-project-info > div {
+
+.wingmate-devtools-project-info {
+  flex: 1 1 220px;
   min-width: 0;
 }
+
+.wingmate-devtools-project-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
 .wingmate-devtools-project-icon {
   display: grid;
   place-items: center;
   flex: 0 0 36px;
   height: 36px;
-  border-radius: var(--dsw-radius-sm, 8px);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-module-platform);
   color: var(--dsw-alias-label-secondary);
 }
-.wingmate-devtools-project-info {
-  overflow-wrap: anywhere;
-}
-.wingmate-devtools .wingmate-devtools-path {
-  margin-top: 3px;
+
+.wingmate-devtools-path {
+  display: block;
+  max-width: 100%;
   color: var(--dsw-alias-label-tertiary);
+  font-family: var(--ds-font-family-code);
   font-size: 12px;
   line-height: 18px;
 }
+
+.wingmate-devtools-danger {
+  color: var(--dsw-alias-state-error-primary);
+  --dsw-alias-interactive-bg-hover: var(
+    --dsw-alias-interactive-bg-hover-danger,
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent)
+  );
+}
+
 .wingmate-devtools-empty {
   display: flex;
   align-items: center;
   flex-direction: column;
   gap: 8px;
   padding: 32px 16px;
-  border: 0.5px dashed var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md, 12px);
+  border: 1px dashed var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xl);
   color: var(--dsw-alias-label-tertiary);
   text-align: center;
 }
+
 .wingmate-devtools-empty strong {
   color: var(--dsw-alias-label-secondary);
   font-weight: 500;
 }
+
 .wingmate-devtools .wingmate-devtools-hint,
 .wingmate-devtools-empty p {
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
+
 .wingmate-devtools-progress {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 12px 16px;
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-alias-bg-module-platform);
-  border-radius: var(--dsw-radius-md, 12px);
 }
+
 .wingmate-devtools-progress > button {
   margin-left: auto;
   flex-shrink: 0;
 }
+
 .wingmate-devtools-progress-label {
   flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
 }
+
 .wingmate-devtools-progress-line {
   flex: 1;
   min-width: 0;
@@ -131,27 +176,40 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary);
-  font:
-    12px / 18px ui-monospace,
-    monospace;
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
 }
+
 .wingmate-devtools-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
   color: var(--dsw-alias-state-error-primary);
 }
+
 .wingmate-devtools-report {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
-  border-top: 0.5px solid var(--dsw-alias-border-l4);
-  padding-top: 20px;
+  padding: 16px 20px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
 }
+
 .wingmate-devtools-log-modal {
   width: min(880px, 100%);
   max-height: 100%;
 }
+
 .wingmate-devtools-log-content {
   min-height: 0;
   overflow: auto;
 }
+
 .wingmate-devtools pre,
 .wingmate-devtools-log-output {
   margin: 0;
@@ -160,20 +218,26 @@
   overflow-wrap: anywhere;
   max-height: 300px;
   overflow: auto;
-  font:
-    12px / 1.6 ui-monospace,
-    monospace;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 1.6;
   color: var(--dsw-alias-label-secondary);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
 }
+
 .wingmate-devtools-log-output {
   max-height: min(60vh, 520px);
   padding: 16px;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-module-platform);
 }
+
 @media (max-width: 600px) {
-  .wingmate-devtools-connect {
-    padding: 16px;
+  .wingmate-devtools-connect,
+  .wingmate-devtools-project,
+  .wingmate-devtools-report {
+    padding: 14px 16px;
   }
   .wingmate-devtools-actions {
     flex-wrap: wrap;
@@ -181,5 +245,11 @@
   }
   .wingmate-devtools-input {
     flex-basis: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .wingmate-devtools input {
+    font-size: 16px;
   }
 }

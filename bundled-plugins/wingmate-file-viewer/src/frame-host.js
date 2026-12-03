@@ -43,8 +43,22 @@ export async function mountFrame(container, base, bytes, filename, signal) {
         'sandbox',
         'allow-scripts allow-same-origin allow-downloads allow-modals',
       );
+      let loaded = false;
+      let themeObserver = null;
+      const syncTheme = () => {
+        if (!loaded || signal.aborted) return;
+        frame.contentWindow?.postMessage(
+          {
+            type: 'wingmate-preview-theme',
+            theme: document.documentElement.dataset.dsThemeSource || 'system',
+          },
+          location.origin,
+        );
+      };
       const dispose = () => {
         clearTimeout(timer);
+        themeObserver?.disconnect();
+        themeObserver = null;
         window.removeEventListener('message', message);
         signal.removeEventListener('abort', abort);
         frame.remove();
@@ -66,8 +80,16 @@ export async function mountFrame(container, base, bytes, filename, signal) {
         if (event.data?.type === 'wingmate-preview-error')
           fail(new Error(event.data.message));
         if (event.data?.type === 'wingmate-preview-loaded') {
+          loaded = true;
           clearTimeout(timer);
           window.removeEventListener('message', message);
+          if (typeof MutationObserver === 'function') {
+            themeObserver = new MutationObserver(syncTheme);
+            themeObserver.observe(document.documentElement, {
+              attributes: true,
+              attributeFilter: ['data-ds-theme-source'],
+            });
+          }
           resolve();
         }
       };

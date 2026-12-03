@@ -11,14 +11,15 @@ const loaders = {
 
 let viewer;
 window.addEventListener('pagehide', () => viewer?.destroy(), { once: true });
-async function openDocument(event) {
-  if (
-    event.source !== parent ||
-    event.origin !== location.origin ||
-    event.data?.type !== 'wingmate-preview-open'
-  )
+async function handleMessage(event) {
+  if (event.source !== parent || event.origin !== location.origin) return;
+  if (event.data?.type === 'wingmate-preview-theme') {
+    if (viewer && event.data.theme) {
+      await viewer.update?.({ theme: event.data.theme });
+    }
     return;
-  window.removeEventListener('message', openDocument);
+  }
+  if (event.data?.type !== 'wingmate-preview-open') return;
   const { filename, buffer, locale, theme } = event.data;
   try {
     const extension = filename.split('.').at(-1).toLowerCase();
@@ -71,4 +72,4 @@ async function openDocument(event) {
     );
   }
 }
-window.addEventListener('message', openDocument);
+window.addEventListener('message', handleMessage);

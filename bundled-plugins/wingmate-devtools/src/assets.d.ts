@@ -6,9 +6,16 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
   import type {
     ButtonHTMLAttributes,
     ComponentType,
+    HTMLAttributes,
     InputHTMLAttributes,
     ReactNode,
   } from 'react';
+  export const AnimatedRows: ComponentType<
+    HTMLAttributes<HTMLDivElement> & {
+      rowKeys: readonly string[];
+      children: ReactNode;
+    }
+  >;
   export const Button: ComponentType<
     ButtonHTMLAttributes<HTMLButtonElement> & {
       variant?: 'primary' | 'outline' | 'ghost';
@@ -24,15 +31,22 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
     onSelect(): void;
     children: ReactNode;
   }>;
-  export const StateDot: ComponentType<{ state: 'ongoing' }>;
+  export const PathLabel: ComponentType<{
+    path: string;
+    className?: string;
+  }>;
+  export const StateDot: ComponentType<{
+    state: 'done' | 'warning' | 'ongoing' | 'error' | 'idle';
+  }>;
   export const Tag: ComponentType<{
-    tone?: 'neutral' | 'success' | 'warning';
+    tone?: 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'outline';
     children: ReactNode;
   }>;
   export const Modal: ComponentType<{
     open: boolean;
     onClose(): void;
     title: string;
+    tone?: 'warning';
     closeLabel: string;
     description?: string;
     className?: string;

@@ -22,6 +22,7 @@ await build({
   outfile: 'dist/client.js',
   bundle: true,
   format: 'iife',
+  loader: { '.css': 'text' },
   // The client factory supplies React. The type-checking config emits nothing.
   tsconfigRaw: {},
   jsxFactory: 'h',
