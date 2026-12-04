@@ -32,6 +32,7 @@ type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 const SESSION_AGE: u64 = 30 * 24 * 60 * 60;
 const PAIR_AGE: Duration = Duration::from_secs(300);
 const LONG_INVITE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const SHORT_CODE_MAX_FAILURES: u8 = 5;
 const PAIR_PAGE: &str = include_str!("gateway/pair.html");
 
 #[derive(Serialize, Deserialize)]
@@ -125,6 +126,8 @@ pub struct ShareStatus {
     pub pairing_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairings: Vec<Pairing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_code: Option<String>,
     pub pairing_expires_at: Option<u64>,
     pub tunnel_invite_expires_at: Option<u64>,
     pub lan_pairing_id: Option<String>,
@@ -290,13 +293,84 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 
 #[derive(Default)]
 struct Auth {
-    pairing: HashMap<Access, (Uuid, Instant)>,
+    pairing: HashMap<Access, PendingPairing>,
     desktop_tickets: HashMap<Uuid, DesktopTicket>,
     sessions: HashMap<String, Session>,
     named_invite: Option<NamedInvite>,
     password: Option<password::Password>,
     attempts: HashMap<IpAddr, (Instant, u8)>,
+    pair_attempts: HashMap<IpAddr, (Instant, u8)>,
     device_links: HashMap<Uuid, DeviceLink>,
+}
+
+struct PendingPairing {
+    code: Uuid,
+    short_code: Option<String>,
+    short_code_failures: u8,
+    deadline: Instant,
+}
+
+enum PairingSecret {
+    Token(Uuid),
+    ShortCode(String),
+}
+
+enum ExchangeResult {
+    Issued(Uuid),
+    Invalid,
+    RateLimited,
+}
+
+fn generate_short_code() -> String {
+    loop {
+        let bytes = Uuid::new_v4().into_bytes();
+        let value = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if value < 4_294_000_000 {
+            return format!("{:06}", value % 1_000_000);
+        }
+    }
+}
+
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    left.len() == right.len()
+        && left
+            .bytes()
+            .zip(right.bytes())
+            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
+            == 0
+}
+
+fn record_attempt(
+    attempts: &mut HashMap<IpAddr, (Instant, u8)>,
+    peer: IpAddr,
+    now: Instant,
+) -> bool {
+    attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
+    if attempts.len() >= 512 && !attempts.contains_key(&peer) {
+        return false;
+    }
+    let (_, count) = attempts.entry(peer).or_insert((now, 0));
+    if *count >= 5 {
+        return false;
+    }
+    *count += 1;
+    true
+}
+
+fn parse_pairing_secret(text: &str, allow_short_code: bool) -> Option<PairingSecret> {
+    let trimmed = text.trim();
+    if let Ok(code) = Uuid::parse_str(trimmed) {
+        return Some(PairingSecret::Token(code));
+    }
+    if !allow_short_code {
+        return None;
+    }
+    let compact: String = trimmed
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && *ch != '-')
+        .collect();
+    (compact.len() == 6 && compact.bytes().all(|byte| byte.is_ascii_digit()))
+        .then_some(PairingSecret::ShortCode(compact))
 }
 
 struct DeviceLink {
@@ -462,31 +536,72 @@ impl Auth {
         &mut self,
         home: &Path,
         access: Access,
-        provided: Uuid,
+        provided: &PairingSecret,
+        peer: IpAddr,
         public_origin: Option<&str>,
         device: (Uuid, DeviceKind),
-    ) -> Result<Option<Uuid>> {
-        if access == Access::Public
-            && self.named_invite.as_ref().is_some_and(|invite| {
-                public_origin == Some(invite.origin.as_str())
-                    && invite.expires_at > now()
-                    && invite.hash == digest(&provided.to_string())
-            })
-        {
-            return self
-                .issue_session(home, access, public_origin, device, true)
-                .map(Some);
-        }
-        if !self
-            .pairing
-            .get(&access)
-            .is_some_and(|&(code, deadline)| code == provided && Instant::now() < deadline)
-        {
-            return Ok(None);
+    ) -> Result<ExchangeResult> {
+        let now_instant = Instant::now();
+        match provided {
+            PairingSecret::Token(provided) => {
+                if access == Access::Public
+                    && self.named_invite.as_ref().is_some_and(|invite| {
+                        public_origin == Some(invite.origin.as_str())
+                            && invite.expires_at > now()
+                            && invite.hash == digest(&provided.to_string())
+                    })
+                {
+                    return self
+                        .issue_session(home, access, public_origin, device, true)
+                        .map(ExchangeResult::Issued);
+                }
+                if !self.pairing.get(&access).is_some_and(|pending| {
+                    pending.code == *provided && now_instant < pending.deadline
+                }) {
+                    return Ok(ExchangeResult::Invalid);
+                }
+            }
+            PairingSecret::ShortCode(provided) => {
+                if access != Access::Lan {
+                    return Ok(ExchangeResult::Invalid);
+                }
+                if !record_attempt(&mut self.pair_attempts, peer, now_instant) {
+                    return Ok(ExchangeResult::RateLimited);
+                }
+                let matched = match self.pairing.get_mut(&Access::Lan) {
+                    Some(pending) if now_instant < pending.deadline => {
+                        if pending
+                            .short_code
+                            .as_deref()
+                            .is_some_and(|code| constant_time_eq(code, provided))
+                        {
+                            true
+                        } else {
+                            pending.short_code_failures =
+                                pending.short_code_failures.saturating_add(1);
+                            if pending.short_code_failures >= SHORT_CODE_MAX_FAILURES {
+                                self.pairing.remove(&Access::Lan);
+                            }
+                            false
+                        }
+                    }
+                    Some(_) => {
+                        self.pairing.remove(&Access::Lan);
+                        false
+                    }
+                    None => false,
+                };
+                if !matched {
+                    return Ok(ExchangeResult::Invalid);
+                }
+            }
         }
         let token = self.issue_session(home, access, public_origin, device, false)?;
         self.pairing.remove(&access);
-        Ok(Some(token))
+        if access == Access::Lan {
+            self.pair_attempts.remove(&peer);
+        }
+        Ok(ExchangeResult::Issued(token))
     }
 
     fn issue_session(
@@ -1036,6 +1151,7 @@ impl Control {
         let with_qr = (!cfg!(target_os = "android") || web_session.is_some())
             && matches!(command, Command::Pair | Command::TunnelPair { .. });
         let mut pairing_urls = Vec::new();
+        let mut pairing_code = None;
         let mut pairing_expires_at = None;
         let mut lan_password = None;
         match command {
@@ -1092,6 +1208,7 @@ impl Control {
                     web.error = None;
                 }
                 auth.pairing.remove(&Access::Lan);
+                auth.pair_attempts.clear();
             }
             Command::Pair | Command::PairLocal => {
                 let gateways = match command {
@@ -1106,11 +1223,24 @@ impl Control {
                         .as_slice(),
                 };
                 let code = Uuid::new_v4();
-                self.auth
-                    .lock()
-                    .unwrap()
-                    .pairing
-                    .insert(gateways[0].access, (code, Instant::now() + PAIR_AGE));
+                let access = gateways[0].access;
+                let short_code = (access == Access::Lan).then(generate_short_code);
+                {
+                    let mut auth = self.auth.lock().unwrap();
+                    if access == Access::Lan {
+                        auth.pair_attempts.clear();
+                    }
+                    auth.pairing.insert(
+                        access,
+                        PendingPairing {
+                            code,
+                            short_code: short_code.clone(),
+                            short_code_failures: 0,
+                            deadline: Instant::now() + PAIR_AGE,
+                        },
+                    );
+                }
+                pairing_code = short_code;
                 pairing_urls = gateways
                     .iter()
                     .map(|gateway| format!("{}/?auth={code}", gateway.origin))
@@ -1212,8 +1342,15 @@ impl Control {
                         }),
                     )?;
                 } else {
-                    auth.pairing
-                        .insert(Access::Public, (code, Instant::now() + age));
+                    auth.pairing.insert(
+                        Access::Public,
+                        PendingPairing {
+                            code,
+                            short_code: None,
+                            short_code_failures: 0,
+                            deadline: Instant::now() + age,
+                        },
+                    );
                 }
                 pairing_expires_at = Some(expires_at);
                 pairing_urls.push(format!("{url}/?auth={code}"));
@@ -1242,8 +1379,8 @@ impl Control {
         let pairing_id = |access| {
             auth.pairing
                 .get(&access)
-                .filter(|(_, deadline)| *deadline > Instant::now())
-                .map(|(code, _)| digest(&code.to_string()))
+                .filter(|pending| pending.deadline > Instant::now())
+                .map(|pending| digest(&pending.code.to_string()))
         };
         let mut status = ShareStatus {
             host_id: self.manager.host_id,
@@ -1260,6 +1397,7 @@ impl Control {
             pairing_url: pairing_urls.first().cloned(),
             pairing_urls,
             pairings: Vec::new(),
+            pairing_code,
             pairing_expires_at,
             tunnel_invite_expires_at: invite.map(|invite| invite.expires_at),
             lan_pairing_id: pairing_id(Access::Lan),
@@ -1385,7 +1523,7 @@ impl Gateway {
                 .is_ok_and(|value| value.contains("text/html"))
         });
         if request.method() == Method::POST && path == "/" && query == Some("auth") {
-            return self.pair(request, public.as_deref()).await;
+            return self.pair(request, peer, public.as_deref()).await;
         }
         if request.method() == Method::GET && path == "/_wingmate" {
             return json(serde_json::json!({
@@ -1600,6 +1738,7 @@ impl Gateway {
                 "web_error": status.web_error,
                 "lan_password_enabled": status.lan_password_enabled,
                 "pairings": status.pairings,
+                "pairing_code": status.pairing_code,
                 "pairing_expires_at": status.pairing_expires_at,
                 "lan_pairing_id": status.lan_pairing_id,
                 "tunnel_pairing_id": status.tunnel_pairing_id,
@@ -1795,17 +1934,9 @@ impl Gateway {
             let Some(hash) = auth.password.as_ref().map(|password| password.hash.clone()) else {
                 return response(StatusCode::NOT_FOUND, "请从主机获取配对链接");
             };
-            let now = Instant::now();
-            auth.attempts
-                .retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
-            if auth.attempts.len() >= 512 && !auth.attempts.contains_key(&peer) {
+            if !record_attempt(&mut auth.attempts, peer, Instant::now()) {
                 return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
             }
-            let (_, count) = auth.attempts.entry(peer).or_insert((now, 0));
-            if *count >= 5 {
-                return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
-            }
-            *count += 1;
             hash
         };
         let Ok((hash, valid)) = tokio::task::spawn_blocking(move || {
@@ -1850,6 +1981,7 @@ impl Gateway {
     async fn pair(
         &self,
         request: Request<Incoming>,
+        peer: IpAddr,
         public_origin: Option<&str>,
     ) -> Response<Body> {
         if request.headers().get(header::ORIGIN).is_none() {
@@ -1858,15 +1990,16 @@ impl Gateway {
         let Some(binding) = self.auth_binding(request.headers()) else {
             return response(StatusCode::BAD_REQUEST, "客户端身份无效");
         };
-        let Some(bytes) = bounded(request.into_body(), 36).await else {
+        let Some(bytes) = bounded(request.into_body(), 64).await else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
-        let Some(code) = std::str::from_utf8(&bytes)
+        let Some(secret) = std::str::from_utf8(&bytes)
             .ok()
-            .and_then(|text| Uuid::parse_str(text).ok())
+            .and_then(|text| parse_pairing_secret(text, self.access == Access::Lan))
         else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
+        let is_short_code = matches!(secret, PairingSecret::ShortCode(_));
         let token = {
             let mut auth = self.auth.lock().unwrap();
             if self.closed.is_cancelled() {
@@ -1875,14 +2008,25 @@ impl Gateway {
             auth.exchange(
                 &self.manager.home,
                 self.access,
-                code,
+                &secret,
+                peer,
                 public_origin,
                 (binding.id(self.manager.host_id), binding.kind),
             )
         };
         match token {
-            Ok(Some(token)) => self.auth_reply(token, binding),
-            Ok(None) => response(StatusCode::UNAUTHORIZED, "配对链接已失效，请从主机重新获取"),
+            Ok(ExchangeResult::Issued(token)) => self.auth_reply(token, binding),
+            Ok(ExchangeResult::RateLimited) => {
+                response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试")
+            }
+            Ok(ExchangeResult::Invalid) => response(
+                StatusCode::UNAUTHORIZED,
+                if is_short_code {
+                    "配对码无效或已失效，请在主机重新生成"
+                } else {
+                    "配对链接已失效，请从主机重新获取"
+                },
+            ),
             Err(error) => {
                 eprintln!("无法保存配对设备：{error:#}");
                 response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存配对设备")
@@ -2169,20 +2313,42 @@ mod tests {
     #[test]
     fn expired_pairing_does_not_create_a_device() -> Result<()> {
         let code = Uuid::new_v4();
+        let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let mut auth = Auth {
-            pairing: HashMap::from([(Access::Lan, (code, Instant::now()))]),
+            pairing: HashMap::from([(
+                Access::Lan,
+                PendingPairing {
+                    code,
+                    short_code: Some("123456".into()),
+                    short_code_failures: 0,
+                    deadline: Instant::now(),
+                },
+            )]),
             ..Auth::default()
         };
         let home = tempfile::tempdir()?;
-        assert!(auth
-            .exchange(
+        assert!(matches!(
+            auth.exchange(
                 home.path(),
                 Access::Lan,
-                code,
+                &PairingSecret::Token(code),
+                peer,
                 None,
-                (Uuid::new_v4(), DeviceKind::Browser)
-            )?
-            .is_none());
+                (Uuid::new_v4(), DeviceKind::Browser),
+            )?,
+            ExchangeResult::Invalid
+        ));
+        assert!(matches!(
+            auth.exchange(
+                home.path(),
+                Access::Lan,
+                &PairingSecret::ShortCode("123456".into()),
+                peer,
+                None,
+                (Uuid::new_v4(), DeviceKind::Browser),
+            )?,
+            ExchangeResult::Invalid
+        ));
         assert!(auth.sessions.is_empty());
         Ok(())
     }

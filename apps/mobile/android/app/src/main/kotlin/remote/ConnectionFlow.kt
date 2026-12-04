@@ -79,6 +79,10 @@ internal class ConnectionFlow(
                         onNotice(null)
                         promptPassword(resolved)
                     }
+                    resolved.isLan -> {
+                        onNotice(null)
+                        promptPairing(resolved, onNotice)
+                    }
                     else -> onNotice(labels["connection.pairRequired"])
                 }
             }
@@ -107,8 +111,42 @@ internal class ConnectionFlow(
         dialog.show()
     }
 
-    fun select(host: DiscoveredHost, onResult: (String?) -> Unit) {
-        select({ host }, { message, _ -> onResult(message) })
+    private fun promptPairing(host: DiscoveredHost, onNotice: (String?) -> Unit) {
+        val dialog =
+            AlertDialog.Builder(activity)
+                .setTitle(host.identity.name.ifBlank { originAuthority(host.origin) })
+                .setNegativeButton(labels["common.cancel"]) { prompt, _ -> prompt.cancel() }
+                .setOnCancelListener { attempt++ }
+                .create()
+        dialog.setView(
+            lanPairingView(
+                activity,
+                ConnectionUi(activity),
+                submitCode = { code, showResult ->
+                    login(
+                        host,
+                        code,
+                        { error ->
+                            if (error == null) dialog.dismiss() else showResult(error)
+                        },
+                        invite = true,
+                    )
+                },
+                onScanQr = { _ ->
+                    dialog.dismiss()
+                    pairHost(host, manual = false, onError = onNotice)
+                },
+                onEnterLink = { _ ->
+                    dialog.dismiss()
+                    pairHost(host, manual = true, onError = onNotice)
+                },
+            ),
+        )
+        dialog.show()
+    }
+
+    fun select(host: DiscoveredHost, onResult: (String?, DiscoveredHost?) -> Unit) {
+        select({ host }, onResult)
     }
 
     fun select(entry: SavedConnection, onResult: (String?, DiscoveredHost?) -> Unit) {
@@ -131,13 +169,35 @@ internal class ConnectionFlow(
         )
 
     fun pairRoute(host: DiscoveredHost, manual: Boolean, notice: (String?) -> Unit) =
+        pairWithLink(host, manual, backup = notice, onError = notice)
+
+    fun pairHost(host: DiscoveredHost, manual: Boolean, onError: (String?) -> Unit) =
+        pairWithLink(host, manual, backup = null, onError = onError)
+
+    private fun pairWithLink(
+        host: DiscoveredHost,
+        manual: Boolean,
+        backup: ((String?) -> Unit)?,
+        onError: (String?) -> Unit,
+    ) =
         readPairingLink(manual) { raw ->
             if (raw != null) {
+                val shortCode = if (host.isLan) normalizeShortPairingCode(raw) else null
+                if (shortCode != null) {
+                    login(
+                        host,
+                        shortCode,
+                        { if (it != null) onError(it) },
+                        backup,
+                        invite = true,
+                    )
+                    return@readPairingLink
+                }
                 val target = ConnectionTarget.parse(raw)
                 val code = target?.inviteCode
                 if (target?.origin == host.origin && code != null) {
-                    login(host, code, { if (it != null) notice(it) }, notice, invite = true)
-                } else notice(labels["connection.invalidRouteLink"])
+                    login(host, code, { if (it != null) onError(it) }, backup, invite = true)
+                } else onError(labels["connection.invalidRouteLink"])
             }
         }
 
@@ -156,7 +216,7 @@ internal class ConnectionFlow(
                 when {
                     host == null -> onResult(labels["connection.connectionFailed"], null)
                     session -> afterSession(host, backup)
-                    host.identity.password -> onResult(null, host)
+                    host.identity.password || host.isLan -> onResult(null, host)
                     else -> onResult(labels["connection.pairRequired"], host)
                 }
             }
@@ -197,8 +257,12 @@ internal class ConnectionFlow(
                                 204 -> "connection.savedUnavailable"
                                 400,
                                 401 ->
-                                    if (invite) "connection.pairRequired"
-                                    else "connection.passwordIncorrect"
+                                    when {
+                                        invite && normalizeShortPairingCode(password) != null ->
+                                            "connection.pairingCodeInvalid"
+                                        invite -> "connection.pairRequired"
+                                        else -> "connection.passwordIncorrect"
+                                    }
                                 404 -> "connection.pairRequired"
                                 409 -> "connection.savedUnavailable"
                                 429 -> "connection.passwordRateLimited"

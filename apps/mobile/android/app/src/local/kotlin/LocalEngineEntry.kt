@@ -4,19 +4,23 @@ import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.Gravity
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.MutableLiveData
 import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeEncoder
 import dev.wingmate.mobile.i18n.ConnectionStrings
+import dev.wingmate.mobile.remote.formatShortPairingCode
 import dev.wingmate.mobile.runtime.LocalRuntime
 import dev.wingmate.mobile.runtime.LocalShare
 import dev.wingmate.mobile.runtime.RuntimeStatus
@@ -250,8 +254,8 @@ private class EngineSettings(
                                 row(
                                     labels["localAgent.lanPair"],
                                     action = {
-                                        LocalShare.pair { links ->
-                                            showPairings(links, share.endpoints)
+                                        LocalShare.pair { pairing ->
+                                            showPairings(pairing, share.endpoints)
                                         }
                                     },
                                 ),
@@ -342,10 +346,14 @@ private class EngineSettings(
             .ifBlank { endpoint.address }
     }
 
-    private fun showPairings(links: List<String>, endpoints: List<LocalShare.Endpoint>) {
+    private fun showPairings(
+        pairing: LocalShare.Pairing,
+        endpoints: List<LocalShare.Endpoint>,
+    ) {
+        val links = pairing.links
         if (activity.isFinishing || activity.isDestroyed || links.isEmpty()) return
         if (links.size == 1) {
-            showPairing(links.single())
+            showPairing(links.single(), pairing.code)
             return
         }
         val choices = links.map { link ->
@@ -355,24 +363,47 @@ private class EngineSettings(
         }
         AlertDialog.Builder(activity)
             .setTitle(labels["localAgent.lanPair"])
-            .setItems(choices.toTypedArray()) { _, index -> showPairing(links[index]) }
+            .setItems(choices.toTypedArray()) { _, index ->
+                showPairing(links[index], pairing.code)
+            }
             .setNegativeButton(labels["common.cancel"], null)
             .show()
     }
 
-    private fun showPairing(link: String) {
-        val qr =
-            ImageView(activity).apply {
-                val size = activity.dp(240)
-                setImageBitmap(
-                    BarcodeEncoder().encodeBitmap(link, BarcodeFormat.QR_CODE, size, size),
-                )
-                contentDescription = labels["localAgent.lanPair"]
+    private fun showPairing(link: String, code: String?) {
+        val container =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(activity.dp(12), activity.dp(12), activity.dp(12), activity.dp(12))
+                if (!code.isNullOrBlank()) {
+                    addView(
+                        TextView(activity).apply {
+                            text =
+                                labels["localAgent.pairingCode"].format(
+                                    formatShortPairingCode(code),
+                                )
+                            textSize = 20f
+                            typeface = Typeface.MONOSPACE
+                            setTextIsSelectable(true)
+                            gravity = Gravity.CENTER_HORIZONTAL
+                            setPadding(0, 0, 0, activity.dp(10))
+                        },
+                    )
+                }
+                addView(
+                    ImageView(activity).apply {
+                        val size = activity.dp(240)
+                        setImageBitmap(
+                            BarcodeEncoder().encodeBitmap(link, BarcodeFormat.QR_CODE, size, size),
+                        )
+                        contentDescription = labels["localAgent.lanPair"]
+                    },
+                )
             }
         AlertDialog.Builder(activity)
             .setTitle(labels["localAgent.lanPair"])
-            .setView(qr)
+            .setView(container)
             .setPositiveButton(labels["localAgent.copyLink"]) { _, _ ->
                 activity
                     .getSystemService(ClipboardManager::class.java)

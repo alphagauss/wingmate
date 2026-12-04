@@ -20,6 +20,7 @@ import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.DiscoveredHost
 import dev.wingmate.mobile.remote.NoLanNetwork
 import dev.wingmate.mobile.remote.discoverConnections
+import dev.wingmate.mobile.remote.lanPairingView
 import dev.wingmate.mobile.remote.lanPasswordView
 import dev.wingmate.mobile.remote.originAuthority
 import dev.wingmate.mobile.settings.LocalEngineSettings
@@ -249,8 +250,16 @@ internal class ConnectionHome(
                     setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
                     isFocusable = true
                     val address = originAuthority(host.origin)
+                    val authStatus =
+                        labels[
+                            when {
+                                host.paired -> "connection.lanPaired"
+                                host.identity.password -> "connection.lanPasswordAuth"
+                                else -> "connection.lanPairAuth"
+                            }]
                     addView(ui.text(name.ifBlank { address }, 16f, bold = true))
-                    if (name.isNotBlank()) addView(ui.text(address, 13f, ui.muted))
+                    val subtitle = if (name.isNotBlank()) "$address · $authStatus" else authStatus
+                    addView(ui.text(subtitle, 13f, ui.muted))
                 }
             val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             list.addView(row)
@@ -265,20 +274,47 @@ internal class ConnectionHome(
                     return@setOnClickListener
                 }
                 selected = host
-                connections.select(host) { message ->
+                connections.select(host) { message, resolved ->
                     if (selected != host || results !== list) return@select
                     TransitionManager.beginDelayedTransition(
                         list,
                         AutoTransition().setDuration(180),
                     )
                     opened = details
-                    if (message == null) {
-                        details.addView(
-                            lanPasswordView(activity, ui) { password, onError ->
-                                connections.login(host, password, onError)
-                            },
-                        )
-                    } else details.addView(ui.text(message, 14f, ui.muted))
+                    when {
+                        message != null -> details.addView(ui.text(message, 14f, ui.muted))
+                        resolved == null -> Unit
+                        resolved.identity.password ->
+                            details.addView(
+                                lanPasswordView(activity, ui) { password, onError ->
+                                    connections.login(resolved, password, onError)
+                                },
+                            )
+                        else ->
+                            details.addView(
+                                lanPairingView(
+                                    activity,
+                                    ui,
+                                    submitCode = { code, onError ->
+                                        connections.login(resolved, code, onError, invite = true)
+                                    },
+                                    onScanQr = { showError ->
+                                        connections.pairHost(
+                                            resolved,
+                                            manual = false,
+                                            onError = showError,
+                                        )
+                                    },
+                                    onEnterLink = { showError ->
+                                        connections.pairHost(
+                                            resolved,
+                                            manual = true,
+                                            onError = showError,
+                                        )
+                                    },
+                                ),
+                            )
+                    }
                 }
             }
             if (autoConnect) row.performClick()

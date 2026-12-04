@@ -294,12 +294,27 @@ internal class RemoteHostSettings(
             openPassword = details
             if (message != null) details.addView(ui.text(message, 14f, ui.danger))
             else if (host != null) {
-                details.addView(
-                    lanPasswordView(activity, ConnectionUi(activity, ui.dark)) { password, onError
-                        ->
-                        flow.login(host, password, onError)
-                    },
-                )
+                if (host.identity.password) {
+                    details.addView(
+                        lanPasswordView(activity, ConnectionUi(activity, ui.dark)) {
+                            password,
+                            onError ->
+                            flow.login(host, password, onError)
+                        },
+                    )
+                } else if (host.isLan) {
+                    details.addView(
+                        lanPairingView(
+                            activity,
+                            ConnectionUi(activity, ui.dark),
+                            submitCode = { code, onError ->
+                                flow.login(host, code, onError, invite = true)
+                            },
+                            onScanQr = { showError -> flow.pairHost(host, false, showError) },
+                            onEnterLink = { showError -> flow.pairHost(host, true, showError) },
+                        ),
+                    )
+                }
             }
         }
     }
@@ -328,6 +343,46 @@ internal class RemoteHostSettings(
                                 },
                             )
                         },
+                    )
+                    dialog.show()
+                }
+                host.isLan -> {
+                    val dialog =
+                        AlertDialog.Builder(activity)
+                            .setTitle(labels["route." + route.kind])
+                            .setNegativeButton(labels["common.cancel"], null)
+                            .create()
+                    val onBackup: ((String?) -> Unit)? =
+                        if (saved) null
+                        else
+                            { error ->
+                                if (error == null) dialog.dismiss()
+                                showNotice(error)
+                            }
+                    fun pair(manual: Boolean) {
+                        dialog.dismiss()
+                        if (saved) flow.pairHost(host, manual, ::showNotice)
+                        else flow.pairRoute(host, manual, ::showNotice)
+                    }
+                    dialog.setView(
+                        lanPairingView(
+                            activity,
+                            ConnectionUi(activity, ui.dark),
+                            submitCode = { code, onError ->
+                                flow.login(
+                                    host,
+                                    code,
+                                    { error ->
+                                        if (error == null && saved) dialog.dismiss()
+                                        else onError(error)
+                                    },
+                                    onBackup,
+                                    invite = true,
+                                )
+                            },
+                            onScanQr = { _ -> pair(false) },
+                            onEnterLink = { _ -> pair(true) },
+                        ),
                     )
                     dialog.show()
                 }

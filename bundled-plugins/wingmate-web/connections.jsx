@@ -102,6 +102,30 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     viewCache,
   );
 
+  function formatPairingPin(code) {
+    return code && code.length === 6
+      ? `${code.slice(0, 3)} ${code.slice(3)}`
+      : code || '';
+  }
+
+  function resolvePairingInput(raw, origin, allowShortCode) {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    if (
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        trimmed,
+      )
+    ) {
+      return `${origin}/?auth=${trimmed}`;
+    }
+    if (allowShortCode) {
+      const compact = trimmed.replace(/[\s-]+/g, '');
+      if (/^\d{6}$/.test(compact)) return `${origin}/?auth=${compact}`;
+    }
+    return null;
+  }
+
   function Pairing({ pairing }) {
     const [address, setAddress] = useState('');
     const entries = pairing.entries;
@@ -122,6 +146,15 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           />
         </div>
         <div className="wm-pairing-info">
+          {pairing.code && (
+            <div className="wm-pairing-pin-row">
+              <span className="wm-muted">一次性配对码</span>
+              <code className="wm-pairing-pin wm-tabular">
+                {formatPairingPin(pairing.code)}
+              </code>
+              <CopyButton value={pairing.code}>复制配对码</CopyButton>
+            </div>
+          )}
           {entries.length > 1 ? (
             <SelectMenu
               label="配对地址"
@@ -912,44 +945,73 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     }
 
     function authFor(row) {
+      const lanPair = Boolean(auth?.lan);
       return (
         <>
           {auth?.row === row &&
             (auth.needs_pairing || auth.mode === 'pair') && (
-              <form
-                className="wm-inset wm-inline-form wm-reveal"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  connect(
-                    event.currentTarget.elements.invitation.value,
-                    row,
-                    undefined,
-                    auth.origin,
-                    auth.host_id,
-                    auth.mode === 'pair' ? 'pair' : 'exact',
-                  );
-                }}
-              >
-                <div className="wm-input-grow">
-                  <Input
-                    name="invitation"
-                    type="url"
-                    required
-                    autoComplete="off"
-                    aria-label="此入口的配对链接"
-                    placeholder="粘贴此入口的配对链接"
-                    className="wm-input-full"
-                  />
-                </div>
-                <Button
-                  size="sm"
-                  type="submit"
-                  variant="primary"
-                  disabled={busy}
+              <div className="wm-inset wm-stack wm-reveal">
+                {auth.needs_pairing && lanPair && (
+                  <span className="wm-muted">
+                    此主机未启用局域网密码，请在主机生成配对码后输入 6
+                    位数字或粘贴配对链接。
+                  </span>
+                )}
+                <form
+                  className="wm-inline-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const target = resolvePairingInput(
+                      event.currentTarget.elements.invitation.value,
+                      auth.origin,
+                      lanPair,
+                    );
+                    if (!target) {
+                      setError({
+                        row,
+                        message: lanPair
+                          ? '请输入 6 位配对码或完整配对链接'
+                          : '请粘贴此入口的完整配对链接',
+                      });
+                      return;
+                    }
+                    connect(
+                      target,
+                      row,
+                      undefined,
+                      auth.origin,
+                      auth.host_id,
+                      auth.mode === 'pair' ? 'pair' : 'exact',
+                    );
+                  }}
                 >
-                  配对
-                </Button>
-              </form>
+                  <div className="wm-input-grow">
+                    <Input
+                      name="invitation"
+                      type="text"
+                      required
+                      autoComplete="off"
+                      aria-label={
+                        lanPair ? '6 位配对码或配对链接' : '此入口的配对链接'
+                      }
+                      placeholder={
+                        lanPair
+                          ? '输入主机 6 位配对码或粘贴配对链接'
+                          : '粘贴此入口的配对链接'
+                      }
+                      className="wm-input-full"
+                    />
+                  </div>
+                  <Button
+                    size="sm"
+                    type="submit"
+                    variant="primary"
+                    disabled={busy}
+                  >
+                    配对
+                  </Button>
+                </form>
+              </div>
             )}
           {auth?.row === row && auth.needs_password && (
             <form
@@ -1014,7 +1076,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       );
     }
 
-    function hostRow({ origin, name, host_id }, row) {
+    function hostRow({ origin, name, host_id, password, paired }, row) {
       return (
         <div
           key={origin}
@@ -1022,7 +1084,14 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           className="wm-animated-item wm-animated-item-padded wm-stack"
         >
           <SettingRow
-            label={name || origin}
+            label={
+              <>
+                <span>{name || origin}</span>
+                <Tag tone={paired ? 'success' : 'neutral'}>
+                  {paired ? '已配对' : password ? '密码登录' : '需配对'}
+                </Tag>
+              </>
+            }
             compact
             wrap
             control={
@@ -1539,9 +1608,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         viewCache.set(cacheKeys.status, reply);
         setStatus(reply);
         setStatusError('');
-        const pair = (pairId, entries) => ({
+        const pair = (pairId, entries, code) => ({
           id: pairId,
           entries,
+          code: code || '',
           expires: reply.pairing_expires_at,
         });
         setLanPair((current) =>
@@ -1559,6 +1629,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                     label: [network, url.origin].filter(Boolean).join(' · '),
                   };
                 }),
+                reply.pairing_code,
               )
             : reply.address
               ? currentPairing(current, reply.lan_pairing_id)

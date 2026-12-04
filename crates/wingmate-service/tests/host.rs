@@ -1591,3 +1591,121 @@ fn host_owns_management_independently_of_business_and_clients() -> Result<()> {
     assert!(host::endpoint(guard.home.path())?.is_none());
     Ok(())
 }
+
+#[test]
+fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<()> {
+    use host::ShareCommand as Share;
+    let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());
+    let home = tempfile::tempdir()?;
+    let child = spawn(home.path())?;
+    let mut guard = Host { child, home };
+    let endpoint = wait(guard.home.path())?;
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let status = host::share(&endpoint, &Share::Status)?;
+    assert!(status.pairing_code.is_none());
+    let local = format!("http://{}", status.local_address.unwrap());
+    let local_pair = host::share(&endpoint, &Share::PairLocal)?;
+    assert!(local_pair.pairing_code.is_none());
+    let address = status.suggested_address.context("缺少测试用局域网地址")?;
+    let lan = format!(
+        "http://{}",
+        host::share(
+            &endpoint,
+            &Share::Enable {
+                address: Some(address)
+            }
+        )?
+        .address
+        .unwrap()
+    );
+    let submit = |target: &str, body: &str| {
+        client
+            .post(format!("{target}/?auth"))
+            .header("Origin", target)
+            .body(body.to_owned())
+            .send()
+    };
+
+    // 1. 生成 LAN 配对返回 6 位短码，可带空格兑换一次并同时消耗 UUID 链接；本机入口不接受短码。
+    let first = host::share(&endpoint, &Share::Pair)?;
+    let short_code = first.pairing_code.context("缺少局域网 6 位配对码")?;
+    assert_eq!(short_code.len(), 6);
+    assert!(short_code.bytes().all(|byte| byte.is_ascii_digit()));
+    assert!(host::share(&endpoint, &Share::Status)?
+        .pairing_code
+        .is_none());
+    assert_eq!(submit(&local, &short_code)?.status(), 400);
+
+    let first_uuid = first
+        .pairing_url
+        .as_deref()
+        .and_then(|url| url.split_once("?auth="))
+        .map(|(_, code)| code.to_owned())
+        .context("缺少配对链接")?;
+    let spaced = format!("{} {}", &short_code[..3], &short_code[3..]);
+    let paired = submit(&lan, &spaced)?;
+    assert_eq!(paired.status(), 204);
+    assert!(host::share(&endpoint, &Share::Status)?
+        .lan_pairing_id
+        .is_none());
+    let cookie = paired.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{lan}/_wingmate/session"))
+            .header("Cookie", cookie)
+            .send()?
+            .status(),
+        204
+    );
+    assert_eq!(submit(&lan, &short_code)?.status(), 401);
+    assert_eq!(submit(&lan, &first_uuid)?.status(), 401);
+
+    // 2. 通过 Web 分享接口生成的 LAN 配对同样返回 6 位短码，用 UUID 兑换后短码同步作废。
+    let remote_pair: serde_json::Value = client
+        .post(format!("{lan}/_wingmate/share"))
+        .header("Cookie", cookie)
+        .header("Origin", &lan)
+        .json(&serde_json::json!({"action": "pair"}))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let remote_short = remote_pair["pairing_code"]
+        .as_str()
+        .context("Web 分享接口缺少 6 位配对码")?;
+    assert_eq!(remote_short.len(), 6);
+    let remote_uuid = remote_pair["pairings"][0]["url"]
+        .as_str()
+        .and_then(|url| url.split_once("?auth="))
+        .map(|(_, code)| code)
+        .context("缺少 Web 配对链接")?;
+    assert_eq!(submit(&lan, remote_uuid)?.status(), 204);
+    assert_eq!(submit(&lan, remote_short)?.status(), 401);
+
+    // 3. 连续 5 次错误短码立即作废当前配对，后续请求触发限速返回 429。
+    let third = host::share(&endpoint, &Share::Pair)?;
+    let third_short = third.pairing_code.context("缺少第三次 6 位配对码")?;
+    let wrong_short = if third_short == "000000" {
+        "999999"
+    } else {
+        "000000"
+    };
+    for _ in 0..5 {
+        assert_eq!(submit(&lan, wrong_short)?.status(), 401);
+    }
+    assert!(host::share(&endpoint, &Share::Status)?
+        .lan_pairing_id
+        .is_none());
+    assert_eq!(submit(&lan, &third_short)?.status(), 429);
+
+    host::call(&endpoint, "shutdown", None)?;
+    assert!(guard.child.wait()?.success());
+    Ok(())
+}

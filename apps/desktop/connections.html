@@ -285,6 +285,25 @@
     font-weight: 500;
     overflow-wrap: anywhere;
   }
+  .lan-host-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .lan-host-badge {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--muted);
+    background: var(--hover);
+    white-space: nowrap;
+  }
+  .lan-host-badge[data-state="paired"] {
+    color: var(--accent);
+    background: var(--selected);
+  }
   .lan-host[aria-expanded="true"] .lan-host-arrow {
     transform: rotate(180deg);
   }
@@ -308,6 +327,9 @@
   }
   .lan-auth label {
     margin-bottom: 4px;
+  }
+  .lan-auth .pair-hint {
+    margin: 0 0 6px;
   }
   .lan-auth .input-error {
     margin-top: 5px;
@@ -558,6 +580,29 @@
     align-self: center;
     justify-items: start;
     min-width: 0;
+  }
+  .pairing-pin-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pairing-pin {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 15px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.08em;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    user-select: all;
+  }
+  #share-pin-copy {
+    min-height: 22px;
+    padding: 0 6px;
+    font-size: 11px;
   }
   .pairing-heading {
     font-size: 13px;
@@ -1331,15 +1376,19 @@
             ><div
               ><div class="lan-auth">
                 <form class="pair-required" autocomplete="off" hidden>
-                  <label
-                    >此入口的配对链接<input
+                  <p class="pair-hint muted" hidden></p>
+                  <label class="pair-label" for="host-invitation"
+                    >此入口的配对链接</label
+                  >
+                  <div class="row"
+                    ><input
+                      id="host-invitation"
                       name="invitation"
-                      type="url"
+                      type="text"
                       required
                       autocomplete="off"
-                    ></label
+                    ><button type="submit" class="primary">配对</button></div
                   >
-                  <button type="submit" class="primary">配对</button>
                   <p class="input-error" role="alert"></p>
                 </form>
                 <form class="lan-login" autocomplete="off">
@@ -1686,7 +1735,14 @@
         <div class="pairing-card">
           <img id="share-code" width="124" height="124" alt="局域网配对二维码">
           <div class="pairing-details">
-            <p class="pairing-heading">扫码配对</p>
+            <p class="pairing-heading">扫码或输入配对码</p>
+            <div id="share-pin-row" class="pairing-pin-row" hidden>
+              <span class="muted">配对码</span>
+              <code id="share-pin" class="pairing-pin"></code>
+              <button id="share-pin-copy" type="button" aria-live="polite"
+                >复制</button
+              >
+            </div>
             <p id="share-address" class="pairing-address"></p>
             <details id="share-address-picker" hidden>
               <summary title="切换配对地址">

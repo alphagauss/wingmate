@@ -81,6 +81,19 @@
         >
         <button>连接</button>
       </form>
+      <form id="pair-code" method="post" hidden>
+        <label for="code">6 位一次性配对码</label>
+        <input
+          id="code"
+          type="text"
+          inputmode="numeric"
+          autocomplete="one-time-code"
+          maxlength="12"
+          placeholder="输入主机显示的 6 位配对码"
+          required
+        >
+        <button>配对并连接</button>
+      </form>
       <p><a id="back">返回我的主机</a></p>
     </section>
   </main>

@@ -9,6 +9,8 @@
     font:
       16px system-ui,
       sans-serif;
+    --border: light-dark(#00000029, #fff3);
+    --focus: light-dark(#4176e6, #7aaaff);
   }
   body {
     display: grid;
@@ -18,21 +20,109 @@
   }
   main {
     margin: 1.5rem;
-    max-width: 26rem;
+    width: min(22rem, calc(100% - 3rem));
+  }
+  form {
+    display: grid;
+    gap: 0.65rem;
+    margin-top: 1rem;
+  }
+  input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0.5px solid var(--border);
+    border-radius: 6px;
+    background: Canvas;
+    color: CanvasText;
+    font: inherit;
+    letter-spacing: 0.12em;
+  }
+  input:focus {
+    outline: none;
+    border-color: var(--focus);
+  }
+  button {
+    cursor: pointer;
+    font: inherit;
+    min-height: 44px;
+    border-radius: 6px;
+  }
+  #error {
+    margin: 0;
+    color: light-dark(#b42318, #ffa39e);
+  }
+  #error:empty,
+  [hidden] {
+    display: none;
   }
   </style>
   <!-- The DSH mobile WebView uses this marker to display authentication pages. -->
   <main id="loginForm">
     <h1>连接 Wingmate</h1>
     <p id="message" role="status">正在配对…</p>
+    <form id="codeForm" hidden>
+      <label for="code">6 位一次性配对码</label>
+      <input
+        id="code"
+        type="text"
+        inputmode="numeric"
+        autocomplete="one-time-code"
+        maxlength="12"
+        placeholder="输入主机显示的 6 位配对码"
+        required
+      >
+      <p id="error" role="alert"></p>
+      <button id="submit" type="submit">配对并连接</button>
+    </form>
   </main>
   <script>
   (async () => {
     const message = document.getElementById('message');
+    const form = document.getElementById('codeForm');
+    const input = document.getElementById('code');
+    const error = document.getElementById('error');
+    const submit = document.getElementById('submit');
     const code = new URLSearchParams(location.search).get('auth');
     history.replaceState(null, '', '/');
     if (!code) {
       message.textContent = '请在主机上生成配对链接或扫描二维码。';
+      try {
+        const identity = await fetch('/_wingmate').then((r) => r.json());
+        if (identity.transport === 'lan' && !identity.password) {
+          message.textContent =
+            '此主机未启用局域网密码。可在主机生成配对码后输入 6 位数字，或扫描配对二维码。';
+          form.hidden = false;
+          input.focus();
+          form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (submit.disabled) return;
+            const digits = input.value.replace(/[\s-]+/g, '');
+            if (!/^\d{6}$/.test(digits)) {
+              error.textContent = '请输入 6 位数字配对码。';
+              return;
+            }
+            submit.disabled = true;
+            error.textContent = '';
+            try {
+              const response = await fetch('/?auth', {
+                method: 'POST',
+                body: digits,
+              });
+              if (response.ok) location.replace('/');
+              else
+                error.textContent =
+                  (await response.text()) ||
+                  '配对码无效或已失效，请在主机重新生成。';
+            } catch {
+              error.textContent = '无法连接主机，请检查网络。';
+            } finally {
+              submit.disabled = false;
+            }
+          });
+        }
+      } catch {}
       return;
     }
     try {

@@ -23,6 +23,9 @@ const sharePair = document.getElementById('share-pair');
 const shareResult = document.getElementById('share-result');
 const shareLink = document.getElementById('share-link');
 const shareCode = document.getElementById('share-code');
+const sharePinRow = document.getElementById('share-pin-row');
+const sharePin = document.getElementById('share-pin');
+const sharePinCopy = document.getElementById('share-pin-copy');
 const shareCopy = document.getElementById('share-copy');
 const shareAddress = document.getElementById('share-address');
 const shareAddressPicker = document.getElementById('share-address-picker');
@@ -331,17 +334,50 @@ async function connectRemote(
       if (allowInvitation) {
         const pairing = item.querySelector('.pair-required');
         const invitation = pairing.elements.invitation;
-        pairing.addEventListener('submit', (event) => {
+        const pairLabel = pairing.querySelector('.pair-label');
+        const pairHint = pairing.querySelector('.pair-hint');
+        const pairError = pairing.querySelector('.input-error');
+        const pairButton = pairing.querySelector('[type="submit"]');
+        const lanPair = Boolean(result.lan);
+        pairLabel.textContent = lanPair
+          ? '6 位配对码或配对链接'
+          : '此入口的配对链接';
+        invitation.placeholder = lanPair
+          ? '输入主机 6 位配对码或粘贴链接'
+          : '粘贴此入口的配对链接';
+        if (result.needs_pairing && lanPair) {
+          pairHint.textContent =
+            '此主机未启用局域网密码，请在主机生成配对码后输入 6 位数字或粘贴配对链接。';
+          pairHint.hidden = false;
+        } else {
+          pairHint.textContent = '';
+          pairHint.hidden = true;
+        }
+        pairing.addEventListener('submit', async (event) => {
           event.preventDefault();
-          connectRemote(
+          pairError.textContent = '';
+          const target = resolvePairingInput(
             invitation.value,
+            result.origin,
+            lanPair,
+          );
+          if (!target) {
+            pairError.textContent = lanPair
+              ? '请输入 6 位配对码或完整配对链接'
+              : '请粘贴此入口的完整配对链接';
+            return;
+          }
+          pairButton.disabled = true;
+          await connectRemote(
+            target,
             undefined,
             row,
-            pairing.querySelector('.input-error'),
+            pairError,
             result.origin,
             result.host_id,
             mode === 'pair' ? 'pair' : 'exact',
           );
+          pairButton.disabled = false;
         });
         invitation.focus();
       }
@@ -422,6 +458,30 @@ transports = setupTransports({
   },
 });
 
+function resolvePairingInput(raw, origin, allowShortCode) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      trimmed,
+    )
+  ) {
+    return `${origin}/?auth=${trimmed}`;
+  }
+  if (allowShortCode) {
+    const compact = trimmed.replace(/[\s-]+/g, '');
+    if (/^\d{6}$/.test(compact)) return `${origin}/?auth=${compact}`;
+  }
+  return null;
+}
+
+function formatPairingPin(code) {
+  return code && code.length === 6
+    ? `${code.slice(0, 3)} ${code.slice(3)}`
+    : code || '';
+}
+
 window.wingmateLanHost = (id, host) => {
   if (id !== scanGeneration) return;
   const row = document.createElement('button');
@@ -440,11 +500,24 @@ window.wingmateLanHost = (id, host) => {
   endpoint.className = 'muted';
   endpoint.textContent = address;
   text.append(endpoint);
+  const meta = document.createElement('span');
+  meta.className = 'lan-host-meta';
+  const badge = document.createElement('span');
+  badge.className = 'lan-host-badge';
+  if (host.paired) {
+    badge.dataset.state = 'paired';
+    badge.textContent = '已配对';
+  } else if (host.password) {
+    badge.textContent = '密码登录';
+  } else {
+    badge.textContent = '需配对';
+  }
   const arrow = document.createElement('span');
   arrow.className = 'lan-host-arrow';
   arrow.setAttribute('aria-hidden', 'true');
   arrow.textContent = '⌄';
-  row.append(text, arrow);
+  meta.append(badge, arrow);
+  row.append(text, meta);
   row.addEventListener('click', () => {
     if (connectionBusy) return;
     const toggle = row === selectedHost;
@@ -540,7 +613,11 @@ async function updateShare(action = 'status') {
     if (action === 'pair') {
       lanPairingId = status.lan_pairing_id;
       lanPairingExpires = status.pairing_expires_at;
-      renderPairings(status.pairings ?? [], status.lan_endpoints ?? []);
+      renderPairings(
+        status.pairings ?? [],
+        status.lan_endpoints ?? [],
+        status.pairing_code,
+      );
     } else if (
       selectedPairing &&
       (!status.address ||
@@ -645,12 +722,20 @@ lanPasswordDisable.addEventListener('click', () =>
 );
 
 let selectedPairing;
+let sharePairingCode = '';
 let shareCopyTimer;
+let sharePinCopyTimer;
 
 function resetShareCopy() {
   clearTimeout(shareCopyTimer);
   shareCopy.textContent = '复制链接';
   shareCopy.classList.remove('copied');
+}
+
+function resetSharePinCopy() {
+  clearTimeout(sharePinCopyTimer);
+  sharePinCopy.textContent = '复制';
+  sharePinCopy.classList.remove('copied');
 }
 
 function selectPairing(pairing) {
@@ -679,8 +764,12 @@ function selectPairing(pairing) {
   }
 }
 
-function renderPairings(entries, endpoints = []) {
+function renderPairings(entries, endpoints = [], pairingCode = '') {
   const previousAddress = selectedPairing?.address;
+  sharePairingCode = entries.length ? pairingCode || '' : '';
+  resetSharePinCopy();
+  sharePinRow.hidden = !sharePairingCode;
+  sharePin.textContent = formatPairingPin(sharePairingCode);
   const pairings = entries.map((entry) => {
     const address = new URL(entry.url).host;
     const endpoint = endpoints.find(
@@ -821,6 +910,19 @@ localPair.addEventListener('click', () => {
       }, 3000);
     }, 1000);
   });
+});
+sharePinCopy.addEventListener('click', async () => {
+  if (!sharePairingCode) return;
+  try {
+    await navigator.clipboard.writeText(sharePairingCode);
+  } catch {
+    report('复制配对码失败，请手动输入。');
+    return;
+  }
+  resetSharePinCopy();
+  sharePinCopy.textContent = '已复制';
+  sharePinCopy.classList.add('copied');
+  sharePinCopyTimer = setTimeout(resetSharePinCopy, 1800);
 });
 shareCopy.addEventListener('click', async () => {
   const pairing = selectedPairing;

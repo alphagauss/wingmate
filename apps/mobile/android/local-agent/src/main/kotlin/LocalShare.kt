@@ -17,6 +17,8 @@ import org.json.JSONObject
 object LocalShare {
     data class Endpoint(val address: String, val name: String, val kind: String)
 
+    data class Pairing(val links: List<String>, val code: String? = null)
+
     data class Status(
         val ready: Boolean = false,
         val enabled: Boolean = false,
@@ -82,13 +84,17 @@ object LocalShare {
         }
     }
 
-    fun pair(onLinks: (List<String>) -> Unit) {
+    fun pair(onPairing: (Pairing) -> Unit) {
         worker.execute {
             if (!running) return@execute
             val reply = call(JSONObject().put("action", "pair")) ?: return@execute
             val urls = reply.optJSONArray("pairing_urls") ?: return@execute
             val links = (0 until urls.length()).map(urls::getString)
-            main.post { onLinks(links) }
+            val code =
+                reply.optString("pairing_code").takeIf {
+                    it.isNotBlank() && !reply.isNull("pairing_code")
+                }
+            main.post { onPairing(Pairing(links, code)) }
         }
     }
 

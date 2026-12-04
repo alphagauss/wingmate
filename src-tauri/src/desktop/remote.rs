@@ -322,7 +322,7 @@ pub(super) struct Identity {
     name: Option<String>,
     pub(super) host_id: String,
     #[serde(default)]
-    password: bool,
+    pub(super) password: bool,
 }
 
 fn client(lan: bool) -> Result<reqwest::Client> {
@@ -365,6 +365,7 @@ pub(super) struct ConnectionReply {
     host_id: String,
     needs_password: bool,
     needs_pairing: bool,
+    lan: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1124,6 +1125,52 @@ async fn session_cookie(
     .await
 }
 
+fn session_cookie_name(url: &Url) -> String {
+    if url.scheme() == "https" {
+        "wingmate_public".to_owned()
+    } else {
+        format!(
+            "wingmate_share_{}",
+            url.port_or_known_default().unwrap_or(80)
+        )
+    }
+}
+
+pub(super) async fn has_active_session(
+    webview: &Webview,
+    desktop: &Desktop,
+    client: &reqwest::Client,
+    url: &Url,
+    identity: &Identity,
+) -> bool {
+    use reqwest::{header, StatusCode};
+
+    let cookie_name = session_cookie_name(url);
+    let Ok(Some(cookie)) = session_cookie(
+        webview,
+        &desktop.window_label,
+        url.clone(),
+        cookie_name.clone(),
+    )
+    .await
+    else {
+        return false;
+    };
+    let Ok(session) = url.join("/_wingmate/session") else {
+        return false;
+    };
+    let Ok(reply) = client
+        .get(session)
+        .header(header::COOKIE, format!("{cookie_name}={cookie}"))
+        .timeout(Duration::from_millis(950))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    reply.status() == StatusCode::NO_CONTENT && check_session_host(&reply, identity).is_ok()
+}
+
 async fn web_session(
     webview: &Webview,
     desktop: &Desktop,
@@ -1137,14 +1184,7 @@ async fn web_session(
 
     let host = url.host_str().context("缺少主机地址")?;
     let secure = url.scheme() == "https";
-    let cookie_name = if secure {
-        "wingmate_public".to_owned()
-    } else {
-        format!(
-            "wingmate_share_{}",
-            url.port_or_known_default().unwrap_or(80)
-        )
-    };
+    let cookie_name = session_cookie_name(url);
     let saved = session_cookie(
         webview,
         &desktop.window_label,
@@ -1169,12 +1209,14 @@ async fn web_session(
         }
     }
     let mut pairing = false;
+    let mut short_code = false;
     let request = if let Some(password) = password {
         client
             .post(url.join("/_wingmate/login")?)
             .body(password.to_owned())
     } else if let Some(code) = url.query().and_then(|query| query.strip_prefix("auth=")) {
         pairing = true;
+        short_code = code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit());
         client.post(url.join("/?auth")?).body(code.to_owned())
     } else {
         return Ok(false);
@@ -1188,8 +1230,14 @@ async fn web_session(
         .await?;
     match reply.status() {
         StatusCode::NO_CONTENT => {}
+        StatusCode::UNAUTHORIZED if pairing && short_code => {
+            anyhow::bail!("配对码无效或已失效，请在主机重新生成")
+        }
         StatusCode::UNAUTHORIZED if pairing => {
             anyhow::bail!("配对链接已失效，请从主机重新获取")
+        }
+        StatusCode::BAD_REQUEST if pairing => {
+            anyhow::bail!("配对码格式无效，请输入 6 位配对码或完整配对链接")
         }
         StatusCode::UNAUTHORIZED => anyhow::bail!("密码错误，请重试"),
         StatusCode::TOO_MANY_REQUESTS => anyhow::bail!("尝试次数过多，请稍后重试"),
@@ -1466,6 +1514,7 @@ pub(super) async fn connect_remote(
                 host_id: identity.host_id,
                 needs_password: identity.password,
                 needs_pairing: !identity.password,
+                lan: identity.transport == "lan",
             });
             continue;
         }
@@ -1485,6 +1534,7 @@ pub(super) async fn connect_remote(
             .await?;
         }
         let host_id = identity.host_id.clone();
+        let lan = identity.transport == "lan";
         remember_host(
             &desktop,
             identity,
@@ -1499,6 +1549,7 @@ pub(super) async fn connect_remote(
             host_id,
             needs_password: false,
             needs_pairing: false,
+            lan,
         });
     }
     if let Some(reply) = auth {

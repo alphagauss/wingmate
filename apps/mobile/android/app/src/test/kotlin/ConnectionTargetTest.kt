@@ -335,4 +335,16 @@ class ConnectionTargetTest {
                 """{"url":null}""",
             )) assertNull(link, ConnectionTarget.parse(link, manual = true))
     }
+
+    @Test
+    fun normalizesAndFormatsSixDigitPairingCodes() {
+        assertEquals("482915", normalizeShortPairingCode("482915"))
+        assertEquals("482915", normalizeShortPairingCode(" 482 915 "))
+        assertEquals("482915", normalizeShortPairingCode("482-915"))
+        assertNull(normalizeShortPairingCode("48291"))
+        assertNull(normalizeShortPairingCode("4829157"))
+        assertNull(normalizeShortPairingCode("48291a"))
+        assertEquals("482 915", formatShortPairingCode("482915"))
+        assertEquals("4829", formatShortPairingCode("4829"))
+    }
 }

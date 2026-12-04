@@ -213,7 +213,9 @@ async function connectHost() {
   } else {
     message.textContent = identity.password
       ? '请输入此主机的局域网密码。'
-      : '请从主机获取新的配对链接。';
+      : identity.transport === 'lan'
+        ? '此主机未启用局域网密码，请输入主机上的 6 位配对码，或使用配对链接。'
+        : '请从主机获取新的配对链接。';
   }
   if (identity.password) {
     const form = document.getElementById('login');
@@ -229,6 +231,31 @@ async function connectHost() {
         );
         if (reply.ok && finish(await verify())) return;
         message.textContent = (await reply.text()) || '无法登录主机。';
+      } catch {
+        message.textContent = '无法连接主机。';
+      } finally {
+        button.disabled = false;
+      }
+    };
+  } else if (identity.transport === 'lan') {
+    const form = document.getElementById('pair-code');
+    form.hidden = false;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const digits = document
+        .getElementById('code')
+        .value.replace(/[\s-]+/g, '');
+      if (!/^\d{6}$/.test(digits)) {
+        message.textContent = '请输入 6 位数字配对码。';
+        return;
+      }
+      const button = form.querySelector('button');
+      button.disabled = true;
+      try {
+        const reply = await authenticate('/?auth', digits);
+        if (reply.ok && finish(await verify())) return;
+        message.textContent =
+          (await reply.text()) || '配对码无效或已失效，请在主机重新生成。';
       } catch {
         message.textContent = '无法连接主机。';
       } finally {

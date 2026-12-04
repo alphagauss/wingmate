@@ -280,10 +280,22 @@ private fun SavedConnection.withoutOrigin(removed: String): SavedConnection? {
 internal data class DiscoveredHost(
     val origin: String,
     val identity: HostIdentity,
+    val paired: Boolean = false,
 ) {
     val key: String
         get() = identity.id
+
+    val isLan: Boolean
+        get() = origin.startsWith("http://")
 }
+
+internal fun normalizeShortPairingCode(raw: String): String? {
+    val compact = raw.filterNot { it.isWhitespace() || it == '-' }
+    return compact.takeIf { it.length == 6 && it.all(Char::isDigit) }
+}
+
+internal fun formatShortPairingCode(code: String): String =
+    if (code.length == 6) "${code.substring(0, 3)} ${code.substring(3)}" else code
 
 internal fun inspectConnection(
     origin: String,
@@ -577,7 +589,10 @@ internal fun discoverConnections(
             workers.invokeAll(
                 historyAddresses.map { origin ->
                     Callable {
-                        inspectConnection(origin)?.let { DiscoveredHost(origin, it).also(onFound) }
+                        inspectConnection(origin)?.let { identity ->
+                            val host = DiscoveredHost(origin, identity)
+                            host.copy(paired = hasSession(host)).also(onFound)
+                        }
                     }
                 },
                 3,
@@ -619,8 +634,9 @@ internal fun discoverConnections(
             results.submit(
                 Callable {
                     val (network, origin) = address.value
-                    inspectConnection(origin, 400, network)?.let {
-                        IndexedValue(address.index, DiscoveredHost(origin, it))
+                    inspectConnection(origin, 400, network)?.let { identity ->
+                        val host = DiscoveredHost(origin, identity)
+                        IndexedValue(address.index, host.copy(paired = hasSession(host)))
                     }
                 },
             )

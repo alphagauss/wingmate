@@ -131,12 +131,14 @@ pub(super) async fn scan(
             .buffer_unordered(PARALLEL_PROBES)
     };
 
-    let publish = |url: Url, identity: Identity| -> Result<()> {
+    let publish = |url: Url, identity: Identity, paired: bool| -> Result<()> {
         authorized(webview, desktop, instance).map_err(anyhow::Error::msg)?;
         let found = serde_json::json!({
             "origin": url.origin().ascii_serialization(),
             "name": identity.name,
             "host_id": identity.host_id,
+            "password": identity.password,
+            "paired": paired,
         });
         webview.eval(format!("{guard}window.wingmateLanHost?.({scan}, {found})"))?;
         Ok(())
@@ -157,7 +159,8 @@ pub(super) async fn scan(
             next = probes.next() => match next {
                 Some((url, identity)) => {
                     if published.insert(identity.host_id.clone()) {
-                        publish(url, identity)?;
+                        let paired = super::has_active_session(webview, desktop, client, &url, &identity).await;
+                        publish(url, identity, paired)?;
                     }
                 }
                 None => return Ok(false),
