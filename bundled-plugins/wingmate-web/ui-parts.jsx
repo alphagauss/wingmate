@@ -136,6 +136,7 @@ export function createUiParts(react, primitives) {
     placeholder = '请选择',
     disabled = false,
     compact = false,
+    renderValue,
   }) {
     const [open, setOpen] = useState(false);
     const current = options.find((item) => item.value === value);
@@ -168,6 +169,7 @@ export function createUiParts(react, primitives) {
             aria-label={label}
             aria-haspopup="menu"
             aria-expanded={open && !disabled}
+            title={current?.title ?? current?.label}
             disabled={disabled}
             onClick={() => {
               if (!disabled) setOpen((prev) => !prev);
@@ -183,9 +185,13 @@ export function createUiParts(react, primitives) {
               }
             }}
           >
-            <span className="wm-selector-label">
-              {current ? current.label : placeholder}
-            </span>
+            {current && renderValue ? (
+              renderValue(current)
+            ) : (
+              <span className="wm-selector-label">
+                {current ? current.label : placeholder}
+              </span>
+            )}
             <IconChevronDownOutlineRegular
               size={14}
               className={open ? 'wm-chevron wm-chevron-open' : 'wm-chevron'}

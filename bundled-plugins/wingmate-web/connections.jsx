@@ -43,20 +43,57 @@ function inviteTime(expires) {
   });
 }
 
-function lanEndpointLabel(address, endpoints = []) {
+const lanKindLabels = {
+  wifi: 'Wi-Fi',
+  ethernet: '有线',
+  bridge: '网桥',
+  bond: '链路聚合',
+  vlan: 'VLAN',
+  vpn: 'VPN',
+  virtual: '虚拟网卡',
+  wsl: 'WSL',
+  hyper_v: 'Hyper-V',
+};
+
+const redundantLanNames = {
+  wifi: /^(wi-?fi|wlan)$/i,
+  ethernet: /^(以太网|ethernet)$/i,
+  wsl: /^wsl$/i,
+  hyper_v: /^hyper-?v$/i,
+  vpn: /^vpn$/i,
+};
+
+function describeLanEndpoint(address, endpoints = []) {
   const endpoint = endpoints.find((candidate) => candidate.address === address);
-  const kind = {
-    wifi: 'Wi-Fi',
-    ethernet: '有线',
-    bridge: '网桥',
-    bond: '链路聚合',
-    vlan: 'VLAN',
-    vpn: 'VPN / 隧道',
-    virtual: '虚拟网卡',
-    wsl: 'WSL',
-    hyper_v: 'Hyper-V',
-  }[endpoint?.kind];
-  return [...new Set([kind, endpoint?.name].filter(Boolean))].join(' · ');
+  const kind = lanKindLabels[endpoint?.kind] ?? '';
+  const rawName = endpoint?.name?.trim() ?? '';
+  const redundant =
+    !rawName ||
+    rawName.toLowerCase() === kind.toLowerCase() ||
+    Boolean(redundantLanNames[endpoint?.kind]?.test(rawName));
+  const name = redundant ? '' : rawName;
+  const full = [kind, rawName].filter(Boolean).join(' · ');
+  return { kind, name, rawName, full };
+}
+
+function formatExpiry(expires, nowMs = Date.now()) {
+  if (!expires) return { expired: false, countdown: false, text: '' };
+  const remaining = Math.ceil((expires * 1000 - nowMs) / 1000);
+  if (remaining <= 0) return { expired: true, countdown: false, text: '' };
+  if (remaining < 3600) {
+    const minutes = Math.floor(remaining / 60);
+    const seconds = String(remaining % 60).padStart(2, '0');
+    return {
+      expired: false,
+      countdown: true,
+      text: `${minutes}:${seconds} 后失效`,
+    };
+  }
+  return {
+    expired: false,
+    countdown: false,
+    text: `${inviteTime(expires)} 到期`,
+  };
 }
 
 function currentPairing(pairing, id) {
@@ -126,52 +163,160 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     return null;
   }
 
-  function Pairing({ pairing }) {
+  function Pairing({ pairing, onExpire }) {
     const [address, setAddress] = useState('');
+    const [collapsed, setCollapsed] = useState(false);
+    const [nowMs, setNowMs] = useState(() => Date.now());
+    const onExpireRef = useRef(onExpire);
+    onExpireRef.current = onExpire;
+
+    useEffect(() => {
+      setCollapsed(false);
+      setNowMs(Date.now());
+    }, [pairing.id, pairing.expires]);
+
+    const expiry = formatExpiry(pairing.expires, nowMs);
+
+    useEffect(() => {
+      if (!pairing.expires) return;
+      const current = formatExpiry(pairing.expires, Date.now());
+      if (current.expired) {
+        onExpireRef.current?.();
+        return;
+      }
+      if (!current.countdown) return;
+      const timer = setInterval(() => {
+        const tick = Date.now();
+        if (formatExpiry(pairing.expires, tick).expired) {
+          clearInterval(timer);
+          onExpireRef.current?.();
+          return;
+        }
+        setNowMs(tick);
+      }, 1000);
+      return () => clearInterval(timer);
+    }, [pairing.expires]);
+
+    if (expiry.expired) return null;
+
     const entries = pairing.entries;
     const entry =
       entries.find((item) => new URL(item.url).origin === address) ??
       entries[0];
     const origin = new URL(entry.url).origin;
+    const expiryLabel = expiry.text ? `可用一次 · ${expiry.text}` : '可用一次';
+
+    if (collapsed) {
+      return (
+        <div className="wm-inset wm-pairing-collapsed wm-reveal">
+          <span className="wm-muted wm-tabular">
+            {pairing.code ? '配对码已收起' : '配对二维码已收起'}
+            {expiry.text ? ` · ${expiry.text}` : ''}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              const tick = Date.now();
+              if (formatExpiry(pairing.expires, tick).expired) {
+                onExpireRef.current?.();
+                return;
+              }
+              setNowMs(tick);
+              setCollapsed(false);
+            }}
+          >
+            展开
+          </Button>
+        </div>
+      );
+    }
+
+    const selectOptions = entries.map((item) => {
+      const itemOrigin = new URL(item.url).origin;
+      return {
+        value: itemOrigin,
+        label: item.label || itemOrigin,
+        title: item.tooltip || item.label || itemOrigin,
+        address: item.address || itemOrigin,
+        kind: item.kind || '',
+        name: item.name || '',
+      };
+    });
 
     return (
-      <div className="wm-inset wm-pairing wm-reveal">
-        <div className="wm-qr-frame">
-          <img
-            width={112}
-            height={112}
-            className="wm-qr-img"
-            alt="配对二维码"
-            src={'data:image/svg+xml,' + encodeURIComponent(entry.qr)}
-          />
+      <div className="wm-inset wm-pairing-card wm-reveal">
+        <div className="wm-pairing-head">
+          <div className="wm-pairing-head-main">
+            {pairing.code ? (
+              <>
+                <div className="wm-pairing-pin-row">
+                  <span className="wm-muted">一次性配对码</span>
+                  <code className="wm-pairing-pin wm-tabular">
+                    {formatPairingPin(pairing.code)}
+                  </code>
+                  <CopyButton value={pairing.code}>复制配对码</CopyButton>
+                </div>
+                <span className="wm-muted wm-tabular">{expiryLabel}</span>
+              </>
+            ) : (
+              <span className="wm-muted wm-tabular">{expiryLabel}</span>
+            )}
+          </div>
+          <Button size="sm" variant="ghost" onClick={() => setCollapsed(true)}>
+            收起
+          </Button>
         </div>
-        <div className="wm-pairing-info">
-          {pairing.code && (
-            <div className="wm-pairing-pin-row">
-              <span className="wm-muted">一次性配对码</span>
-              <code className="wm-pairing-pin wm-tabular">
-                {formatPairingPin(pairing.code)}
-              </code>
-              <CopyButton value={pairing.code}>复制配对码</CopyButton>
-            </div>
-          )}
+
+        <div className="wm-pairing-target">
           {entries.length > 1 ? (
             <SelectMenu
               label="配对地址"
               value={origin}
-              options={entries.map((item) => {
-                const itemOrigin = new URL(item.url).origin;
-                return { value: itemOrigin, label: item.label || itemOrigin };
-              })}
+              options={selectOptions}
+              renderValue={(current) => (
+                <span className="wm-lan-trigger">
+                  <code className="wm-lan-addr">{current.address}</code>
+                  {current.kind && (
+                    <span className="wm-lan-trigger-kind">{current.kind}</span>
+                  )}
+                  {current.name && (
+                    <span className="wm-lan-trigger-name">{current.name}</span>
+                  )}
+                </span>
+              )}
               onChange={setAddress}
             />
+          ) : entry.address ? (
+            <div className="wm-lan-item" title={entry.tooltip || entry.address}>
+              <code className="wm-code wm-lan-addr">{entry.address}</code>
+              {entry.kind && <Tag tone="neutral">{entry.kind}</Tag>}
+              {entry.name && (
+                <span className="wm-muted wm-lan-name">{entry.name}</span>
+              )}
+            </div>
           ) : (
             <code className="wm-code">{entry.label || origin}</code>
           )}
-          <span className="wm-muted wm-tabular">
-            可用一次 · {inviteTime(pairing.expires)} 到期
-          </span>
-          <CopyButton value={entry.url} />
+        </div>
+
+        <div className="wm-pairing-body">
+          <div className="wm-qr-frame">
+            <img
+              width={112}
+              height={112}
+              className="wm-qr-img"
+              alt="配对二维码"
+              src={'data:image/svg+xml,' + encodeURIComponent(entry.qr)}
+            />
+          </div>
+          <div className="wm-pairing-info">
+            <span className="wm-sub-title">扫码或复制配对链接</span>
+            {entries.length > 1 && (
+              <span className="wm-muted">切换上方地址会更新此二维码与链接</span>
+            )}
+            <CopyButton value={entry.url} />
+          </div>
         </div>
       </div>
     );
@@ -423,6 +568,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     status,
     lanPair,
     publicPair,
+    onLanPairExpire,
+    onPublicPairExpire,
     mode,
     setMode,
     expanded,
@@ -632,19 +779,39 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                     </Button>
                   }
                 >
-                  {addresses.map((address) => (
-                    <code key={address} className="wm-code">
-                      {[
-                        lanEndpointLabel(address, status.lan_endpoints),
-                        `http://${address}`,
-                      ]
+                  <div className="wm-lan-list">
+                    {addresses.map((address) => {
+                      const info = describeLanEndpoint(
+                        address,
+                        status.lan_endpoints,
+                      );
+                      const tooltip = [`http://${address}`, info.full]
                         .filter(Boolean)
-                        .join(' · ')}
-                    </code>
-                  ))}
+                        .join(' · ');
+                      return (
+                        <div
+                          key={address}
+                          className="wm-lan-item"
+                          title={tooltip}
+                        >
+                          <code className="wm-code wm-lan-addr">
+                            http://{address}
+                          </code>
+                          {info.kind && <Tag tone="neutral">{info.kind}</Tag>}
+                          {info.name && (
+                            <span className="wm-muted wm-lan-name">
+                              {info.name}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </SettingRow>
               )}
-              {lanPair && <Pairing pairing={lanPair} />}
+              {lanPair && (
+                <Pairing pairing={lanPair} onExpire={onLanPairExpire} />
+              )}
             </div>
           </div>
         </section>
@@ -811,7 +978,9 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   </SettingRow>
                 </div>
               )}
-              {!switching && publicPair && <Pairing pairing={publicPair} />}
+              {!switching && publicPair && (
+                <Pairing pairing={publicPair} onExpire={onPublicPairExpire} />
+              )}
             </>
           )}
         </section>
@@ -1621,13 +1790,19 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                 reply.lan_pairing_id,
                 reply.pairings.map((entry) => {
                   const url = new URL(entry.url);
-                  const network = lanEndpointLabel(
+                  const info = describeLanEndpoint(
                     url.host,
                     reply.lan_endpoints,
                   );
                   return {
                     ...entry,
-                    label: [network, url.origin].filter(Boolean).join(' · '),
+                    address: url.host,
+                    kind: info.kind,
+                    name: info.name,
+                    label: [url.host, info.kind, info.name]
+                      .filter(Boolean)
+                      .join(' · '),
+                    tooltip: [url.host, info.full].filter(Boolean).join(' · '),
                   };
                 }),
                 reply.pairing_code,
@@ -1770,6 +1945,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   status,
                   lanPair,
                   publicPair,
+                  onLanPairExpire: () => setLanPair(null),
+                  onPublicPairExpire: () => setPublicPair(null),
                   mode,
                   setMode,
                   expanded,

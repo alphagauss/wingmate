@@ -567,12 +567,70 @@
     border-radius: 10px;
     background: light-dark(#f8f9fb, #232427);
   }
-  .pairing-card img {
+  .pairing-card img,
+  .lan-pairing-body img {
     display: block;
-    width: 124px;
-    height: 124px;
     border-radius: 6px;
     background: white;
+  }
+  .pairing-card img {
+    width: 124px;
+    height: 124px;
+  }
+  .pairing-collapsed {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: light-dark(#f8f9fb, #232427);
+  }
+  .pairing-collapsed button,
+  .pairing-toggle {
+    min-height: 24px;
+    padding: 0 8px;
+    border-radius: 6px;
+    font-size: 12px;
+  }
+  .pairing-toggle {
+    margin-inline-start: auto;
+  }
+  .lan-pairing-card {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: light-dark(#f8f9fb, #232427);
+  }
+  .lan-pairing-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pairing-countdown {
+    font-variant-numeric: tabular-nums;
+  }
+  .lan-pairing-target {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    min-width: 0;
+  }
+  .lan-pairing-body {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+  }
+  .lan-pairing-body img {
+    width: 112px;
+    height: 112px;
+  }
+  .lan-pairing-hint {
+    line-height: 1.45;
   }
   .pairing-details {
     display: grid;
@@ -586,6 +644,7 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
+    min-width: 0;
   }
   .pairing-pin {
     font-family: ui-monospace, Consolas, monospace;
@@ -604,6 +663,10 @@
     padding: 0 6px;
     font-size: 11px;
   }
+  #share-pin-copy.copied {
+    color: var(--accent);
+    background: var(--selected);
+  }
   .pairing-heading {
     font-size: 13px;
     font-weight: 600;
@@ -620,8 +683,44 @@
       Consolas,
       monospace;
   }
-  #share-address {
-    line-height: 26px;
+  .lan-addr-static,
+  .lan-addr-trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .lan-addr-static {
+    min-height: 28px;
+    padding: 0 2px;
+  }
+  .lan-addr-ip {
+    flex: none;
+    white-space: nowrap;
+    color: var(--ink);
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .lan-addr-kind {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--muted);
+    background: var(--hover);
+    white-space: nowrap;
+  }
+  .lan-addr-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--muted);
   }
   #share-address-picker {
     position: relative;
@@ -632,11 +731,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
-    min-height: 26px;
-    padding: 0 7px;
+    gap: 6px;
+    min-height: 30px;
+    padding: 0 8px;
     border: 1px solid var(--line);
-    border-radius: 6px;
+    border-radius: 7px;
     background: var(--surface);
     cursor: pointer;
     list-style: none;
@@ -658,38 +757,33 @@
   #share-address-picker[open] svg {
     transform: rotate(180deg);
   }
-  #share-address-picker[open] ~ #share-copy,
-  #share-address-picker[open] ~ .muted {
-    opacity: 0;
-    pointer-events: none;
-  }
   #share-address-options {
     position: absolute;
-    z-index: 1;
+    z-index: 2;
     inset-inline: 0;
     top: calc(100% + 4px);
     display: grid;
-    gap: 1px;
-    max-height: 68px;
+    gap: 2px;
+    max-height: 176px;
     overflow: auto;
     overscroll-behavior: contain;
-    scrollbar-width: none;
-    padding: 2px 3px;
+    padding: 4px;
     border: 1px solid var(--line);
-    border-radius: 7px;
+    border-radius: 8px;
     background: var(--surface);
-    box-shadow: 0 4px 12px light-dark(#0f11151f, #0005);
-  }
-  #share-address-options::-webkit-scrollbar {
-    display: none;
+    box-shadow: 0 6px 18px light-dark(#0f111524, #0007);
   }
   #share-address-options button {
-    justify-content: start;
-    min-height: 20px;
+    display: grid;
+    gap: 2px;
+    justify-items: stretch;
+    width: 100%;
+    min-height: 28px;
     min-width: 0;
-    padding: 0 4px;
-    border-radius: 4px;
+    padding: 5px 7px;
+    border-radius: 6px;
     background: transparent;
+    text-align: start;
   }
   #share-address-options button:hover {
     background: var(--hover);
@@ -698,9 +792,45 @@
     outline-offset: -2px;
   }
   #share-address-options button[aria-pressed="true"] {
-    color: light-dark(#2856ae, #a9bfff);
     background: var(--selected);
+  }
+  #share-address-options button[aria-pressed="true"] .lan-addr-ip {
+    color: light-dark(#2856ae, #a9bfff);
     font-weight: 600;
+  }
+  #share-address-options button[aria-pressed="true"] .lan-addr-kind {
+    color: light-dark(#2856ae, #a9bfff);
+    background: light-dark(#dbe6ff, #3f4970);
+  }
+  .lan-option-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+  .lan-option-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .lan-option-check {
+    display: none;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  #share-address-options button[aria-pressed="true"] .lan-option-check {
+    display: inline;
+  }
+  .lan-option-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--muted);
   }
   #share-copy,
   #tunnel-copy {
@@ -1733,10 +1863,15 @@
         </div>
       </form>
       <div id="share-result" hidden>
-        <div class="pairing-card">
-          <img id="share-code" width="124" height="124" alt="局域网配对二维码">
-          <div class="pairing-details">
-            <p class="pairing-heading">扫码或输入配对码</p>
+        <div id="share-collapsed" class="pairing-collapsed" hidden>
+          <span
+            id="share-collapsed-status"
+            class="muted pairing-countdown"
+          ></span>
+          <button id="share-expand" type="button">展开</button>
+        </div>
+        <div id="share-card" class="lan-pairing-card">
+          <div class="lan-pairing-head">
             <div id="share-pin-row" class="pairing-pin-row" hidden>
               <span class="muted">配对码</span>
               <code id="share-pin" class="pairing-pin"></code>
@@ -1744,10 +1879,24 @@
                 >复制</button
               >
             </div>
-            <p id="share-address" class="pairing-address"></p>
+            <button id="share-collapse" class="pairing-toggle" type="button"
+              >收起</button
+            >
+          </div>
+          <p id="share-expiry" class="muted pairing-countdown"></p>
+          <div class="lan-pairing-target">
+            <div id="share-address" class="lan-addr-static" hidden>
+              <code class="lan-addr-ip"></code>
+              <span class="lan-addr-kind" hidden></span>
+              <span class="lan-addr-name" hidden></span>
+            </div>
             <details id="share-address-picker" hidden>
               <summary title="切换配对地址">
-                <span id="share-address-value" class="pairing-address"></span>
+                <span id="share-address-value" class="lan-addr-trigger">
+                  <code class="lan-addr-ip"></code>
+                  <span class="lan-addr-kind" hidden></span>
+                  <span class="lan-addr-name" hidden></span>
+                </span>
                 <svg
                   width="12"
                   height="12"
@@ -1765,10 +1914,23 @@
                 aria-label="配对地址"
               ></div>
             </details>
-            <button id="share-copy" type="button" aria-live="polite"
-              >复制链接</button
+          </div>
+          <div class="lan-pairing-body">
+            <img
+              id="share-code"
+              width="112"
+              height="112"
+              alt="局域网配对二维码"
             >
-            <p class="muted">5 分钟内可用一次</p>
+            <div class="pairing-details">
+              <p class="pairing-heading">扫码或复制链接</p>
+              <p class="muted lan-pairing-hint">
+                切换上方地址会更新此二维码与链接
+              </p>
+              <button id="share-copy" type="button" aria-live="polite"
+                >复制链接</button
+              >
+            </div>
           </div>
         </div>
         <p id="share-link" class="pairing-address" hidden></p>
@@ -1810,7 +1972,7 @@
             <button id="tunnel-copy" type="button" aria-live="polite"
               >复制链接</button
             >
-            <p id="tunnel-pair-expiry" class="muted"></p>
+            <p id="tunnel-pair-expiry" class="muted pairing-countdown"></p>
           </div>
         </div>
         <p id="tunnel-link" class="pairing-address" hidden></p>
