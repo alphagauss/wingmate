@@ -32,6 +32,9 @@ pub fn connect_info(home: &Path, pair: bool) -> Result<Value> {
     });
     if pair {
         info["pairing_url"] = json!(status.pairing_url.context("管理服务未返回配对链接")?);
+        if let Some(code) = status.pairing_code {
+            info["pairing_code"] = json!(code);
+        }
         info["pairing_expires_at"] = json!(status
             .pairing_expires_at
             .context("管理服务未返回配对链接有效期")?);

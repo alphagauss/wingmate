@@ -130,6 +130,8 @@ pub struct ShareStatus {
     pub pairing_code: Option<String>,
     pub pairing_expires_at: Option<u64>,
     pub tunnel_invite_expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_pairing_id: Option<String>,
     pub lan_pairing_id: Option<String>,
     pub tunnel_pairing_id: Option<String>,
     #[serde(default)]
@@ -299,7 +301,7 @@ struct Auth {
     named_invite: Option<NamedInvite>,
     password: Option<password::Password>,
     attempts: HashMap<IpAddr, (Instant, u8)>,
-    pair_attempts: HashMap<IpAddr, (Instant, u8)>,
+    pair_attempts: HashMap<(Access, IpAddr), (Instant, u8)>,
     device_links: HashMap<Uuid, DeviceLink>,
 }
 
@@ -340,16 +342,16 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
             == 0
 }
 
-fn record_attempt(
-    attempts: &mut HashMap<IpAddr, (Instant, u8)>,
-    peer: IpAddr,
+fn record_attempt<K: Eq + std::hash::Hash>(
+    attempts: &mut HashMap<K, (Instant, u8)>,
+    key: K,
     now: Instant,
 ) -> bool {
     attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
-    if attempts.len() >= 512 && !attempts.contains_key(&peer) {
+    if attempts.len() >= 512 && !attempts.contains_key(&key) {
         return false;
     }
-    let (_, count) = attempts.entry(peer).or_insert((now, 0));
+    let (_, count) = attempts.entry(key).or_insert((now, 0));
     if *count >= 5 {
         return false;
     }
@@ -562,13 +564,13 @@ impl Auth {
                 }
             }
             PairingSecret::ShortCode(provided) => {
-                if access != Access::Lan {
+                if !matches!(access, Access::Local | Access::Lan) {
                     return Ok(ExchangeResult::Invalid);
                 }
-                if !record_attempt(&mut self.pair_attempts, peer, now_instant) {
+                if !record_attempt(&mut self.pair_attempts, (access, peer), now_instant) {
                     return Ok(ExchangeResult::RateLimited);
                 }
-                let matched = match self.pairing.get_mut(&Access::Lan) {
+                let matched = match self.pairing.get_mut(&access) {
                     Some(pending) if now_instant < pending.deadline => {
                         if pending
                             .short_code
@@ -580,13 +582,13 @@ impl Auth {
                             pending.short_code_failures =
                                 pending.short_code_failures.saturating_add(1);
                             if pending.short_code_failures >= SHORT_CODE_MAX_FAILURES {
-                                self.pairing.remove(&Access::Lan);
+                                self.pairing.remove(&access);
                             }
                             false
                         }
                     }
                     Some(_) => {
-                        self.pairing.remove(&Access::Lan);
+                        self.pairing.remove(&access);
                         false
                     }
                     None => false,
@@ -598,8 +600,8 @@ impl Auth {
         }
         let token = self.issue_session(home, access, public_origin, device, false)?;
         self.pairing.remove(&access);
-        if access == Access::Lan {
-            self.pair_attempts.remove(&peer);
+        if matches!(access, Access::Local | Access::Lan) {
+            self.pair_attempts.remove(&(access, peer));
         }
         Ok(ExchangeResult::Issued(token))
     }
@@ -1008,7 +1010,11 @@ impl Control {
         }
         self.publish_lan(web);
         if switched {
-            self.auth.lock().unwrap().pairing.remove(&Access::Local);
+            let mut auth = self.auth.lock().unwrap();
+            auth.pairing.remove(&Access::Local);
+            auth.pair_attempts
+                .retain(|(entry, _), _| *entry != Access::Local);
+            drop(auth);
             self.restore_tunnel(web);
         }
     }
@@ -1208,7 +1214,8 @@ impl Control {
                     web.error = None;
                 }
                 auth.pairing.remove(&Access::Lan);
-                auth.pair_attempts.clear();
+                auth.pair_attempts
+                    .retain(|(entry, _), _| *entry != Access::Lan);
             }
             Command::Pair | Command::PairLocal => {
                 let gateways = match command {
@@ -1224,11 +1231,12 @@ impl Control {
                 };
                 let code = Uuid::new_v4();
                 let access = gateways[0].access;
-                let short_code = (access == Access::Lan).then(generate_short_code);
+                let short_code =
+                    matches!(access, Access::Local | Access::Lan).then(generate_short_code);
                 {
                     let mut auth = self.auth.lock().unwrap();
-                    if access == Access::Lan {
-                        auth.pair_attempts.clear();
+                    if matches!(access, Access::Local | Access::Lan) {
+                        auth.pair_attempts.retain(|(entry, _), _| *entry != access);
                     }
                     auth.pairing.insert(
                         access,
@@ -1400,6 +1408,7 @@ impl Control {
             pairing_code,
             pairing_expires_at,
             tunnel_invite_expires_at: invite.map(|invite| invite.expires_at),
+            local_pairing_id: pairing_id(Access::Local),
             lan_pairing_id: pairing_id(Access::Lan),
             tunnel_pairing_id: if tunnel.mode == Some(tunnel::Mode::Named) {
                 invite.map(|invite| invite.hash.clone())
@@ -2002,10 +2011,9 @@ impl Gateway {
         let Some(bytes) = bounded(request.into_body(), 64).await else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
-        let Some(secret) = std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(|text| parse_pairing_secret(text, self.access == Access::Lan))
-        else {
+        let Some(secret) = std::str::from_utf8(&bytes).ok().and_then(|text| {
+            parse_pairing_secret(text, matches!(self.access, Access::Local | Access::Lan))
+        }) else {
             return response(StatusCode::BAD_REQUEST, "配对请求无效");
         };
         let is_short_code = matches!(secret, PairingSecret::ShortCode(_));
@@ -2268,7 +2276,7 @@ fn html(status: StatusCode, text: &'static str) -> Response<Body> {
         Bytes::from_static(text.as_bytes()),
     );
     reply.headers_mut().insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(
-        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"));
+        "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"));
     reply
 }
 

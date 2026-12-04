@@ -1608,8 +1608,30 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
     let status = host::share(&endpoint, &Share::Status)?;
     assert!(status.pairing_code.is_none());
     let local = format!("http://{}", status.local_address.unwrap());
-    let local_pair = host::share(&endpoint, &Share::PairLocal)?;
-    assert!(local_pair.pairing_code.is_none());
+
+    // 0. 网关 HTML 响应头的 CSP 必须允许同源样式表，且 /_wingmate/shell.css 可免鉴权访问。
+    let pair_page = client
+        .get(format!("{local}/"))
+        .header("Accept", "text/html")
+        .send()?;
+    assert_eq!(pair_page.status(), 401);
+    let csp = pair_page
+        .headers()
+        .get("content-security-policy")
+        .and_then(|value| value.to_str().ok())
+        .context("网关 HTML 缺少 CSP 响应头")?;
+    assert!(
+        csp.contains("style-src 'self' 'unsafe-inline'"),
+        "CSP={csp}"
+    );
+    let shell_css = client.get(format!("{local}/_wingmate/shell.css")).send()?;
+    assert_eq!(shell_css.status(), 200);
+    assert!(shell_css
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/css")));
+
     let address = status.suggested_address.context("缺少测试用局域网地址")?;
     let lan = format!(
         "http://{}",
@@ -1630,7 +1652,45 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
             .send()
     };
 
-    // 1. 生成 LAN 配对返回 6 位短码，可带空格兑换一次并同时消耗 UUID 链接；本机入口不接受短码。
+    // 1. 生成本机配对返回独立 6 位短码，不能在局域网入口兑换；在本机可兑换一次并消耗本机 UUID 链接。
+    let local_pair = host::share(&endpoint, &Share::PairLocal)?;
+    let local_short = local_pair.pairing_code.context("缺少本机 6 位配对码")?;
+    assert_eq!(local_short.len(), 6);
+    assert!(local_short.bytes().all(|byte| byte.is_ascii_digit()));
+    assert!(local_pair.local_pairing_id.is_some());
+    assert!(host::share(&endpoint, &Share::Status)?
+        .pairing_code
+        .is_none());
+    let local_uuid = local_pair
+        .pairing_url
+        .as_deref()
+        .and_then(|url| url.split_once("?auth="))
+        .map(|(_, code)| code.to_owned())
+        .context("缺少本机配对链接")?;
+    assert_eq!(submit(&lan, &local_short)?.status(), 401);
+    let local_spaced = format!("{} {}", &local_short[..3], &local_short[3..]);
+    let local_paired = submit(&local, &local_spaced)?;
+    assert_eq!(local_paired.status(), 204);
+    assert!(host::share(&endpoint, &Share::Status)?
+        .local_pairing_id
+        .is_none());
+    let local_cookie = local_paired.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{local}/_wingmate/session"))
+            .header("Cookie", local_cookie)
+            .send()?
+            .status(),
+        204
+    );
+    assert_eq!(submit(&local, &local_short)?.status(), 401);
+    assert_eq!(submit(&local, &local_uuid)?.status(), 401);
+
+    // 2. 生成 LAN 配对返回 6 位短码，不能在本机入口兑换；在局域网可带空格兑换一次并同时消耗 UUID 链接。
     let first = host::share(&endpoint, &Share::Pair)?;
     let short_code = first.pairing_code.context("缺少局域网 6 位配对码")?;
     assert_eq!(short_code.len(), 6);
@@ -1638,7 +1698,7 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
     assert!(host::share(&endpoint, &Share::Status)?
         .pairing_code
         .is_none());
-    assert_eq!(submit(&local, &short_code)?.status(), 400);
+    assert_eq!(submit(&local, &short_code)?.status(), 401);
 
     let first_uuid = first
         .pairing_url
@@ -1668,7 +1728,25 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
     assert_eq!(submit(&lan, &short_code)?.status(), 401);
     assert_eq!(submit(&lan, &first_uuid)?.status(), 401);
 
-    // 2. 通过 Web 分享接口生成的 LAN 配对同样返回 6 位短码，用 UUID 兑换后短码同步作废。
+    // 3. 本机 6 位短码连续 5 次错误后立即作废并限速，但不影响局域网入口。
+    let local_second = host::share(&endpoint, &Share::PairLocal)?;
+    let local_second_short = local_second
+        .pairing_code
+        .context("缺少第二次本机 6 位配对码")?;
+    let local_wrong = if local_second_short == "000000" {
+        "999999"
+    } else {
+        "000000"
+    };
+    for _ in 0..5 {
+        assert_eq!(submit(&local, local_wrong)?.status(), 401);
+    }
+    assert!(host::share(&endpoint, &Share::Status)?
+        .local_pairing_id
+        .is_none());
+    assert_eq!(submit(&local, &local_second_short)?.status(), 429);
+
+    // 4. 通过 Web 分享接口生成的 LAN 配对同样返回 6 位短码，用 UUID 兑换后短码同步作废。
     let remote_pair: serde_json::Value = client
         .post(format!("{lan}/_wingmate/share"))
         .header("Cookie", cookie)
@@ -1689,7 +1767,7 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
     assert_eq!(submit(&lan, remote_uuid)?.status(), 204);
     assert_eq!(submit(&lan, remote_short)?.status(), 401);
 
-    // 3. 连续 5 次错误短码立即作废当前配对，后续请求触发限速返回 429。
+    // 5. 局域网连续 5 次错误短码立即作废当前配对，后续请求触发限速返回 429。
     let third = host::share(&endpoint, &Share::Pair)?;
     let third_short = third.pairing_code.context("缺少第三次 6 位配对码")?;
     let wrong_short = if third_short == "000000" {

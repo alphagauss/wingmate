@@ -22,8 +22,8 @@
           <img
             class="wm-brand-logo"
             src="/_wingmate/logo.svg"
-            width="28"
-            height="28"
+            width="36"
+            height="36"
             alt=""
           >
           <span class="wm-brand-name">Wingmate</span>
@@ -46,19 +46,21 @@
       </div>
       <form id="codeForm" class="wm-form" hidden>
         <div class="wm-field">
-          <label class="wm-label" for="code">6 位一次性配对码</label>
+          <label id="code-label" class="wm-label" for="code"
+            >6 位一次性配对码</label
+          >
           <input
             id="code"
             class="wm-input wm-input-otp"
             type="text"
             inputmode="numeric"
             autocomplete="one-time-code"
-            maxlength="12"
-            placeholder="输入主机显示的 6 位配对码"
+            maxlength="256"
+            placeholder="输入 6 位配对码或粘贴配对链接"
             required
           >
-          <p class="wm-muted">
-            在主机「远程连接 → 局域网」中可查看 6
+          <p id="code-hint" class="wm-muted">
+            在主机「远程连接 → 分享 → 局域网」中可查看 6
             位配对码，或直接扫描配对二维码。
           </p>
         </div>
@@ -87,11 +89,15 @@
       const pairSpinner = document.getElementById('pair-spinner');
       const message = document.getElementById('message');
       const form = document.getElementById('codeForm');
+      const codeLabel = document.getElementById('code-label');
       const input = document.getElementById('code');
+      const codeHint = document.getElementById('code-hint');
       const error = document.getElementById('error');
       const submit = document.getElementById('submit');
       const submitSpinner = document.getElementById('submit-spinner');
       const submitLabel = document.getElementById('submit-label');
+      const uuidPattern =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const transportLabel = {
         lan: '局域网',
         public: '公网隧道',
@@ -118,9 +124,43 @@
           : digits;
       }
 
+      function extractSecret(raw) {
+        const trimmed = raw.trim();
+        if (uuidPattern.test(trimmed)) {
+          return { kind: 'token', value: trimmed };
+        }
+        try {
+          const url = new URL(trimmed);
+          const token = url.searchParams.get('auth')?.trim() ?? '';
+          if (uuidPattern.test(token)) {
+            return { kind: 'token', value: token };
+          }
+        } catch {}
+        const digits = trimmed.replace(/[\s-]+/g, '');
+        if (/^\d{6}$/.test(digits)) {
+          return { kind: 'short', value: digits };
+        }
+        return null;
+      }
+
+      function looksLikeLinkOrToken(raw) {
+        const trimmed = raw.trim();
+        return (
+          /^https?:\/\//i.test(trimmed) ||
+          trimmed.includes('?auth=') ||
+          uuidPattern.test(trimmed) ||
+          /[a-f]/i.test(trimmed)
+        );
+      }
+
       input.addEventListener('input', () => {
-        const formatted = formatOtp(input.value);
-        if (input.value !== formatted) input.value = formatted;
+        if (looksLikeLinkOrToken(input.value)) {
+          input.dataset.mode = 'link';
+        } else {
+          delete input.dataset.mode;
+          const formatted = formatOtp(input.value);
+          if (input.value !== formatted) input.value = formatted;
+        }
         input.removeAttribute('aria-invalid');
         if (error.textContent) error.textContent = '';
       });
@@ -131,22 +171,37 @@
       if (!code) {
         pairSpinner.hidden = true;
         setBadge('需要配对');
-        message.textContent = '请在主机上生成配对链接或扫描二维码。';
+        message.textContent = '请在主机上生成配对链接或配对码。';
         try {
           const identity = await fetch('/_wingmate').then((r) => r.json());
           showHost(identity);
-          if (identity.transport === 'lan' && !identity.password) {
-            setBadge('配对码登录', 'accent');
-            message.textContent =
-              '此主机未启用局域网密码，请输入 6 位一次性配对码或扫码连接。';
+          const isLocal = identity.transport === 'local';
+          const isLanCode = identity.transport === 'lan' && !identity.password;
+          if (isLocal || isLanCode) {
+            if (isLocal) {
+              setBadge('本机配对', 'accent');
+              codeLabel.textContent = '配对链接或 6 位配对码';
+              input.placeholder = '粘贴本机配对链接或输入 6 位配对码';
+              message.textContent =
+                '请粘贴主机生成的本机配对链接，或输入 6 位一次性配对码。';
+              codeHint.textContent =
+                '可在桌面「远程连接 → 分享」点击「复制本机配对链接」后粘贴到此处，或运行 wingmate share-pair-local。';
+            } else {
+              setBadge('配对码登录', 'accent');
+              message.textContent =
+                '此主机未启用局域网密码，请输入 6 位一次性配对码、粘贴配对链接或扫码连接。';
+              codeHint.textContent =
+                '在主机「远程连接 → 分享 → 局域网」中可查看 6 位配对码或扫描二维码。';
+            }
             form.hidden = false;
             input.focus();
             form.addEventListener('submit', async (event) => {
               event.preventDefault();
               if (submit.disabled) return;
-              const digits = input.value.replace(/[\s-]+/g, '');
-              if (!/^\d{6}$/.test(digits)) {
-                error.textContent = '请输入 6 位数字配对码。';
+              const secret = extractSecret(input.value);
+              if (!secret) {
+                error.textContent =
+                  '请输入 6 位数字配对码，或粘贴完整配对链接。';
                 input.setAttribute('aria-invalid', 'true');
                 input.focus();
                 return;
@@ -159,7 +214,7 @@
               try {
                 const response = await fetch('/?auth', {
                   method: 'POST',
-                  body: digits,
+                  body: secret.value,
                 });
                 if (response.ok) {
                   location.replace('/');
@@ -167,7 +222,9 @@
                 }
                 error.textContent =
                   (await response.text()) ||
-                  '配对码无效或已失效，请在主机重新生成。';
+                  (secret.kind === 'short'
+                    ? '配对码无效或已失效，请在主机重新生成。'
+                    : '配对链接无效或已失效，请在主机重新生成。');
                 input.setAttribute('aria-invalid', 'true');
                 input.focus();
               } catch {
@@ -178,6 +235,8 @@
                 submitLabel.textContent = '配对并连接';
               }
             });
+          } else if (identity.transport === 'public') {
+            message.textContent = '请使用主机生成的公网配对链接完成连接。';
           }
         } catch {}
         return;

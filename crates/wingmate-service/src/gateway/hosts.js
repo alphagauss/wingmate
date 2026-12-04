@@ -19,11 +19,37 @@ function setStatus(text, tone = '') {
   else delete message.dataset.tone;
 }
 
+const uuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function formatOtp(raw) {
   const digits = raw.replace(/\D+/g, '').slice(0, 6);
   return digits.length > 3
     ? `${digits.slice(0, 3)} ${digits.slice(3)}`
     : digits;
+}
+
+function extractPairingSecret(raw) {
+  const trimmed = raw.trim();
+  if (uuidPattern.test(trimmed)) return { kind: 'token', value: trimmed };
+  try {
+    const url = new URL(trimmed);
+    const token = url.searchParams.get('auth')?.trim() ?? '';
+    if (uuidPattern.test(token)) return { kind: 'token', value: token };
+  } catch {}
+  const digits = trimmed.replace(/[\s-]+/g, '');
+  if (/^\d{6}$/.test(digits)) return { kind: 'short', value: digits };
+  return null;
+}
+
+function looksLikeLinkOrToken(raw) {
+  const trimmed = raw.trim();
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.includes('?auth=') ||
+    uuidPattern.test(trimmed) ||
+    /[a-f]/i.test(trimmed)
+  );
 }
 
 function address(value) {
@@ -320,9 +346,11 @@ async function connectHost() {
     setStatus(
       identity.password
         ? '请输入此主机的局域网密码。'
-        : identity.transport === 'lan'
-          ? '此主机未启用局域网密码，请输入主机上的 6 位配对码，或使用配对链接。'
-          : '请从主机获取新的配对链接。',
+        : identity.transport === 'local'
+          ? '请粘贴主机生成的本机配对链接，或输入 6 位一次性配对码。'
+          : identity.transport === 'lan'
+            ? '此主机未启用局域网密码，请输入主机上的 6 位配对码，或粘贴配对链接。'
+            : '请从主机获取新的配对链接。',
     );
   }
   if (identity.password) {
@@ -361,23 +389,44 @@ async function connectHost() {
         button.textContent = '连接';
       }
     };
-  } else if (identity.transport === 'lan') {
-    modeBadge.textContent = '配对码登录';
+  } else if (identity.transport === 'lan' || identity.transport === 'local') {
+    const isLocal = identity.transport === 'local';
+    modeBadge.textContent = isLocal ? '本机配对' : '配对码登录';
     modeBadge.dataset.tone = 'accent';
     const form = document.getElementById('pair-code');
+    const codeLabel = form.querySelector('label[for="code"]');
     const codeInput = document.getElementById('code');
+    const codeHint = document.getElementById('pair-code-hint');
+    if (codeLabel) {
+      codeLabel.textContent = isLocal
+        ? '配对链接或 6 位配对码'
+        : '6 位一次性配对码';
+    }
+    codeInput.placeholder = isLocal
+      ? '粘贴本机配对链接或输入 6 位配对码'
+      : '输入 6 位配对码或粘贴配对链接';
+    if (codeHint) {
+      codeHint.textContent = isLocal
+        ? '可在桌面「远程连接 → 分享」点击「复制本机配对链接」后粘贴到此处，或运行 wingmate share-pair-local。'
+        : '在主机「远程连接 → 分享 → 局域网」中可查看 6 位配对码。';
+    }
     codeInput.addEventListener('input', () => {
-      const formatted = formatOtp(codeInput.value);
-      if (codeInput.value !== formatted) codeInput.value = formatted;
+      if (looksLikeLinkOrToken(codeInput.value)) {
+        codeInput.dataset.mode = 'link';
+      } else {
+        delete codeInput.dataset.mode;
+        const formatted = formatOtp(codeInput.value);
+        if (codeInput.value !== formatted) codeInput.value = formatted;
+      }
       codeInput.removeAttribute('aria-invalid');
     });
     form.hidden = false;
     codeInput.focus();
     form.onsubmit = async (event) => {
       event.preventDefault();
-      const digits = codeInput.value.replace(/[\s-]+/g, '');
-      if (!/^\d{6}$/.test(digits)) {
-        setStatus('请输入 6 位数字配对码。', 'error');
+      const secret = extractPairingSecret(codeInput.value);
+      if (!secret) {
+        setStatus('请输入 6 位数字配对码，或粘贴完整配对链接。', 'error');
         codeInput.setAttribute('aria-invalid', 'true');
         return;
       }
@@ -385,10 +434,13 @@ async function connectHost() {
       button.disabled = true;
       button.textContent = '正在配对…';
       try {
-        const reply = await authenticate('/?auth', digits);
+        const reply = await authenticate('/?auth', secret.value);
         if (reply.ok && finish(await verify())) return;
         setStatus(
-          (await reply.text()) || '配对码无效或已失效，请在主机重新生成。',
+          (await reply.text()) ||
+            (secret.kind === 'short'
+              ? '配对码无效或已失效，请在主机重新生成。'
+              : '配对链接无效或已失效，请在主机重新生成。'),
           'error',
         );
         codeInput.setAttribute('aria-invalid', 'true');

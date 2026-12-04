@@ -6,6 +6,12 @@
     <title>我的主机 · Wingmate</title>
     <link rel="stylesheet" href="/_wingmate/shell.css">
     <style>
+    .hosts-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      min-width: 0;
+    }
     .hosts-header {
       display: flex;
       flex-wrap: wrap;
@@ -17,7 +23,7 @@
     .hosts-header-main {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
       min-width: 0;
     }
     .hosts-section-head {
@@ -28,8 +34,8 @@
     }
     .hosts-section-title {
       margin: 0;
-      font-size: 14px;
-      line-height: 20px;
+      font-size: 15px;
+      line-height: 22px;
       font-weight: 600;
       color: var(--dsw-alias-label-primary);
     }
@@ -108,8 +114,8 @@
       flex: 1 1 180px;
     }
     .hosts-item-name {
-      font-size: 14px;
-      line-height: 20px;
+      font-size: 15px;
+      line-height: 22px;
       font-weight: 600;
       color: var(--dsw-alias-label-primary);
       overflow-wrap: anywhere;
@@ -145,13 +151,13 @@
       margin: 0;
       padding: 12px 0 4px;
       text-align: center;
-      font-size: 13px;
+      font-size: 14px;
       color: var(--dsw-alias-label-tertiary);
     }
     .hosts-status {
       margin: 0;
-      font-size: 13px;
-      line-height: 20px;
+      font-size: 14px;
+      line-height: 22px;
       color: var(--dsw-alias-label-secondary);
       overflow-wrap: anywhere;
     }
@@ -188,8 +194,8 @@
           <img
             class="wm-brand-logo"
             src="/_wingmate/logo.svg"
-            width="28"
-            height="28"
+            width="36"
+            height="36"
             alt=""
           >
           <h1 id="heading" class="wm-title">我的主机</h1>
@@ -197,7 +203,7 @@
         <span id="mode-badge" class="wm-badge">Web 入口</span>
       </header>
       <p id="message" class="hosts-status" role="status" aria-live="polite"></p>
-      <section id="selector" class="wm-container" hidden>
+      <section id="selector" class="hosts-stack" hidden>
         <div id="current-site" class="hosts-current" hidden>
           <div class="hosts-current-text">
             <span class="hosts-current-label">当前已配对主机</span>
@@ -298,12 +304,12 @@
               type="text"
               inputmode="numeric"
               autocomplete="one-time-code"
-              maxlength="12"
-              placeholder="输入主机显示的 6 位配对码"
+              maxlength="256"
+              placeholder="输入 6 位配对码或粘贴配对链接"
               required
             >
-            <p class="wm-muted">
-              在主机「远程连接 → 局域网」中可查看 6 位配对码。
+            <p id="pair-code-hint" class="wm-muted">
+              在主机「远程连接 → 分享 → 局域网」中可查看 6 位配对码。
             </p>
           </div>
           <button class="wm-btn wm-btn-primary wm-btn-block" type="submit">
