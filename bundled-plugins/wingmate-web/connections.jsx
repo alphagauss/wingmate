@@ -608,6 +608,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       setPublicCollapsed(false);
     }, [publicPair?.id, publicPair?.expires]);
 
+    const tunnel = status.tunnel;
+    const selectedMode = mode ?? tunnel?.mode ?? 'quick';
+    const running = Boolean(tunnel?.url);
+    const switching = running && tunnel.mode !== selectedMode;
     const lanCardVisible = Boolean(lanPair && !lanCollapsed);
     const publicCardVisible = Boolean(
       !switching && publicPair && !publicCollapsed,
@@ -637,11 +641,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
 
     const local = Boolean(bridge.connectRemote);
     const access = local ? 'local' : status.access;
-    const tunnel = status.tunnel;
-    const selectedMode = mode ?? tunnel?.mode ?? 'quick';
     const named = selectedMode === 'named';
-    const running = Boolean(tunnel?.url);
-    const switching = running && tunnel.mode !== selectedMode;
     const replacingQuick = running && !switching && !named;
     const progress = tunnel?.progress;
     const percent = progress?.total

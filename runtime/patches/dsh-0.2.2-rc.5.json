@@ -1,5 +1,15 @@
 [
   {
+    "id": "render-registered-plugin-detail-while-loading-inventory",
+    "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
+    "version": "0.2.2-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/packages/client/ui-plugin-manager/src/client/PluginManagerPage.tsx",
+    "file": "lib/client.js",
+    "sha256": "ec1e18683032730be2f97e76847fc1638e59f86df937af727e9b885991983064",
+    "before": "onInstalled&&loaded&&openItem!==void 0?",
+    "after": "onInstalled&&state.status!==`unavailable`&&openItem!==void 0?"
+  },
+  {
     "id": "disable-builtin-office-preview",
     "package": "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
     "version": "0.2.2-rc.5",
