@@ -49,26 +49,25 @@ function report(error) {
 
 let closing = false;
 let transports;
-async function close(restoreFocus = true) {
+async function close() {
   if (closing) return;
   closing = true;
   clearInterval(shareCountdownTimer);
   shareCountdownTimer = undefined;
   clearInterval(tunnelCountdownTimer);
   tunnelCountdownTimer = undefined;
-  const animation =
-    !restoreFocus || matchMedia('(prefers-reduced-motion: reduce)').matches
-      ? null
-      : panel.animate(
-          [
-            { opacity: 1 },
-            { opacity: 0, transform: 'translateY(-5px) scale(0.985)' },
-          ],
-          { duration: 120, easing: 'ease-in', fill: 'forwards' },
-        );
+  const animation = matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? null
+    : panel.animate(
+        [
+          { opacity: 1 },
+          { opacity: 0, transform: 'translateY(-5px) scale(0.985)' },
+        ],
+        { duration: 120, easing: 'ease-in', fill: 'forwards' },
+      );
   try {
     await animation?.finished;
-    await invoke('close_connections', { restoreFocus });
+    await invoke('close_connections');
   } catch (error) {
     animation?.cancel();
     closing = false;
@@ -76,9 +75,6 @@ async function close(restoreFocus = true) {
   }
 }
 document.getElementById('close').addEventListener('click', () => close());
-window.addEventListener('blur', () => {
-  if (!connectionBusy || transports?.backgroundable()) close(false);
-});
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.defaultPrevented) {
     event.preventDefault();

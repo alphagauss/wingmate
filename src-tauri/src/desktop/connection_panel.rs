@@ -173,10 +173,41 @@ pub(super) fn sync_theme(app: &AppHandle, theme: Theme) {
     }
 }
 
+fn restore_workbench_focus(app: &AppHandle, desktop: &Desktop) {
+    let workbench = desktop
+        .connection
+        .lock()
+        .unwrap()
+        .remote
+        .as_ref()
+        .map(|remote| remote.view.clone());
+    if let Some(view) = workbench.or_else(|| app.get_webview(&desktop.window_label)) {
+        let _ = view.set_focus();
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn toggle(
+    webview: &Webview,
+    desktop: &Desktop,
+    anchor: Option<Anchor>,
+) -> Result<(), String> {
+    open_or_toggle(webview, desktop, anchor, true)
+}
+
 pub(super) fn open(
     webview: &Webview,
     desktop: &Desktop,
     anchor: Option<Anchor>,
+) -> Result<(), String> {
+    open_or_toggle(webview, desktop, anchor, false)
+}
+
+fn open_or_toggle(
+    webview: &Webview,
+    desktop: &Desktop,
+    anchor: Option<Anchor>,
+    toggle: bool,
 ) -> Result<(), String> {
     // Callers run off the UI thread so WebView2 can finish creating the child.
     static OPEN: Mutex<()> = Mutex::new(());
@@ -184,6 +215,11 @@ pub(super) fn open(
     local_entry(webview, desktop)?;
     let app = webview.app_handle();
     if let Some(panel) = panel(app) {
+        if toggle {
+            close_panel(&panel, desktop).map_err(|error| error.to_string())?;
+            restore_workbench_focus(app, desktop);
+            return Ok(());
+        }
         return panel.set_focus().map_err(|error| error.to_string());
     }
 
@@ -257,25 +293,10 @@ pub(super) async fn open_connections(
 pub(super) fn close_connections(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-    restore_focus: bool,
 ) -> Result<(), String> {
     let panel = local_panel(&webview, &desktop)?;
     close_panel(&panel, &desktop).map_err(|error| error.to_string())?;
-    if !restore_focus {
-        return Ok(());
-    }
-    let workbench = desktop
-        .connection
-        .lock()
-        .unwrap()
-        .remote
-        .as_ref()
-        .map(|remote| remote.view.clone());
-    if let Some(view) =
-        workbench.or_else(|| webview.app_handle().get_webview(&desktop.window_label))
-    {
-        let _ = view.set_focus();
-    }
+    restore_workbench_focus(webview.app_handle(), &desktop);
     Ok(())
 }
 

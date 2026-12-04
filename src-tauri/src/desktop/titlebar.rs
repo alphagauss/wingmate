@@ -57,8 +57,8 @@ pub(super) fn install_native(window: &WebviewWindow) -> tauri::Result<()> {
         if let Some(webview) = app.get_webview(&label) {
             tauri::async_runtime::spawn_blocking(move || {
                 let desktop = webview.app_handle().state::<Arc<Desktop>>();
-                if let Err(error) = connection_panel::open(&webview, &desktop, anchor) {
-                    eprintln!("无法打开远程连接：{error}");
+                if let Err(error) = connection_panel::toggle(&webview, &desktop, anchor) {
+                    eprintln!("无法切换远程连接：{error}");
                 }
             });
         }
