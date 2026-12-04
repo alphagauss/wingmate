@@ -329,6 +329,27 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     };
     let start = json!({"action": "tunnel_start", "mode": "quick"});
     assert_eq!(share_web(&loopback, "", start.clone())?.status(), 401);
+    let stderr = origin_path.with_extension("stderr");
+    fs::write(
+        &stderr,
+        "quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed",
+    )?;
+    share_web(&loopback, &local_cookie, start.clone())?.error_for_status()?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let tunnel = host::share(&endpoint, &Share::Status)?.tunnel.unwrap();
+        if let Some(error) = tunnel.error {
+            assert!(
+                error.contains("临时隧道地址申请被限流（HTTP 429）"),
+                "{error}"
+            );
+            assert!(tunnel.url.is_none());
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "缺少隧道限流提示");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fs::remove_file(stderr)?;
     let started: Value = share_web(&loopback, &local_cookie, start.clone())?
         .error_for_status()?
         .json()?;

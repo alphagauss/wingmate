@@ -419,6 +419,35 @@ fn quick_url(line: &str) -> Option<String> {
         })
 }
 
+// Status is also visible to paired devices. Return only known causes and HTTP codes.
+fn startup_error(mode: Mode, line: &str) -> Option<String> {
+    if mode == Mode::Quick {
+        if let Some(details) = line
+            .trim()
+            .strip_prefix("quick tunnel provisioning failed with status ")
+        {
+            let code = details.split([':', ' ']).next()?.parse::<u16>().ok()?;
+            return match code {
+                429 => Some("Cloudflare 临时隧道地址申请被限流（HTTP 429），请稍后重试".into()),
+                400..=599 => Some(format!("Cloudflare 临时隧道地址申请失败（HTTP {code}）")),
+                _ => None,
+            };
+        }
+    }
+    let reason = if line.contains("no such host") {
+        "DNS 域名解析失败"
+    } else if line.contains("i/o timeout") || line.contains("context deadline exceeded") {
+        "连接 Cloudflare 超时"
+    } else if line.contains("x509:") {
+        "TLS 证书验证失败"
+    } else if mode == Mode::Named && line.contains("Provided Tunnel token is not valid") {
+        "具名隧道的 Tunnel Token 无效"
+    } else {
+        return None;
+    };
+    Some(reason.into())
+}
+
 fn run(
     home: &Path,
     config: Config,
@@ -452,11 +481,15 @@ fn run(
         }
     };
     let mut published = false;
+    let mut reason = None;
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut process = Process::spawn(&mut command).context("无法启动 cloudflared")?;
     let result = process.monitor(closed, |line| {
         if published {
             return Ok(());
+        }
+        if let Some(error) = line.and_then(|line| startup_error(mode, line)) {
+            reason = Some(error);
         }
         ensure!(
             Instant::now() < deadline,
@@ -476,7 +509,12 @@ fn run(
         }
         Ok(())
     })?;
-    anyhow::bail!("cloudflared 已退出（{result}），请检查网络和隧道配置")
+    let reason = if published {
+        "公网隧道连接已中断"
+    } else {
+        reason.as_deref().unwrap_or("请检查网络和隧道配置")
+    };
+    anyhow::bail!("cloudflared 已退出（{result}），{reason}")
 }
 
 pub(crate) fn starting() -> State {
@@ -489,6 +527,29 @@ pub(crate) fn starting() -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_errors_only_publish_known_details() {
+        let unavailable = "quick tunnel provisioning failed with status 503: token=secret";
+        assert_eq!(
+            startup_error(Mode::Quick, unavailable).as_deref(),
+            Some("Cloudflare 临时隧道地址申请失败（HTTP 503）")
+        );
+        assert!(startup_error(Mode::Named, unavailable).is_none());
+        assert_eq!(
+            startup_error(Mode::Named, "Provided Tunnel token is not valid: secret").as_deref(),
+            Some("具名隧道的 Tunnel Token 无效")
+        );
+        assert_eq!(
+            startup_error(
+                Mode::Quick,
+                "Post https://example.org/?auth=secret: i/o timeout"
+            )
+            .as_deref(),
+            Some("连接 Cloudflare 超时")
+        );
+        assert!(startup_error(Mode::Quick, "unknown error: token=secret status 429").is_none());
+    }
 
     #[test]
     fn only_accepts_expected_tunnel_addresses() {

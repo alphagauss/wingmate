@@ -12,7 +12,13 @@ fn main() {
     assert_eq!(flag, "--pidfile");
     match mode {
         [option, origin] if option == "--url" => {
-            std::fs::write(std::env::var_os("TEST_TUNNEL_ORIGIN").unwrap(), origin).unwrap();
+            let origin_path =
+                std::path::PathBuf::from(std::env::var_os("TEST_TUNNEL_ORIGIN").unwrap());
+            if let Ok(error) = std::fs::read_to_string(origin_path.with_extension("stderr")) {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+            std::fs::write(origin_path, origin).unwrap();
             println!(
                 "| https://wingmate-{}.trycloudflare.com |",
                 std::process::id()
