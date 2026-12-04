@@ -8,44 +8,16 @@
     if (window.__WINGMATE_LOCAL_HOME__ === true)
       document.documentElement.dataset.wingmateHomePending = '';
     </script>
+    <link rel="stylesheet" href="/_wingmate/shell.css">
     <style>
-    * {
-      box-sizing: border-box;
-    }
-    html[data-wingmate-home-titlebar="system"] {
-      color-scheme: light dark;
-    }
-    html[data-wingmate-home-titlebar="dark"] {
-      color-scheme: dark;
-    }
-    body {
-      display: grid;
-      place-items: center;
-      min-height: 100vh;
-      margin: 0;
-      padding: 24px;
-      font:
-        16px / 1.6 system-ui,
-        sans-serif;
-      color: light-dark(#162641, #f9fafb);
-      background: light-dark(#fff, #161617);
-    }
-    html[data-wingmate-home-titlebar] body {
-      padding-top: calc(24px + var(--wingmate-titlebar-height));
-    }
     html[data-wingmate-home-titlebar] #connect-local {
       display: none;
     }
-    html[data-remote-launcher] {
-      color-scheme: light dark;
-    }
-    main {
-      width: min(100%, 460px);
-      padding: 30px 32px;
-      border: 1px solid light-dark(#dce5f2, #39393c);
-      border-radius: 20px;
-      background: light-dark(#fff, #202021);
-      box-shadow: 0 12px 40px rgb(32 63 112 / 8%);
+    html[data-wingmate-home-titlebar]
+      .launcher-actions-wrap:not(
+        :has(#start:not([hidden]), #update:not([hidden]))
+      ) {
+      display: none;
     }
     html[data-wingmate-home-pending] main {
       visibility: hidden;
@@ -56,145 +28,151 @@
         visibility: visible;
       }
     }
-    header {
+    .launcher-status {
       display: flex;
       align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .wm-stage[data-surface="minimal"] .launcher-status {
+      flex-direction: column;
       gap: 12px;
     }
-    h1 {
-      margin: 0;
-      font-size: 20px;
-    }
-    h2 {
-      margin: 0;
-      font-size: 21px;
-    }
-    .status {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      margin-top: 22px;
-    }
-    .spinner {
-      flex: 0 0 auto;
-      width: 18px;
-      height: 18px;
-      border: 2px solid light-dark(#dce8fa, #3b3b43);
-      border-top-color: light-dark(#326bd9, #8eacff);
-      border-radius: 50%;
-      animation: spin 0.85s linear infinite;
-    }
-    @keyframes spin {
-      to {
-        transform: rotate(360deg);
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .spinner {
-        animation: none;
-      }
-    }
-    p {
-      margin: 8px 0 0;
-      color: light-dark(#4d607d, #b9bbc1);
-    }
-    details {
-      margin-top: 16px;
-      color: light-dark(#4d607d, #b9bbc1);
-    }
-    summary {
-      cursor: pointer;
-    }
-    .actions {
-      margin-top: 18px;
-    }
-    button {
-      border: 1px solid light-dark(#c9d9f1, #46464b);
-      border-radius: 10px;
-      padding: 7px 13px;
-      font: inherit;
-      background: light-dark(#fff, #29292c);
-      color: light-dark(#162641, #f9fafb);
-      cursor: pointer;
-    }
-    button:disabled {
-      opacity: 0.55;
-      cursor: default;
-    }
-    button.primary {
-      border-color: #255ac9;
-      background: #255ac9;
-      color: #fff;
-    }
-    #action-error {
-      color: light-dark(#a12929, #ffa1a1);
-    }
-    dialog {
-      max-width: min(360px, 85vw);
-      border: 1px solid light-dark(#dce5f2, #39393c);
-      border-radius: 16px;
-      padding: 24px;
-    }
-    dialog::backdrop {
-      background: light-dark(#16264166, #0009);
-    }
-    pre {
-      max-height: 160px;
-      overflow: auto;
-      margin: 8px 0 0;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: light-dark(#f2f6fc, #161617);
+    .wm-stage[data-surface="minimal"] .launcher-message {
       font-size: 13px;
-      white-space: pre-wrap;
-      overflow-wrap: anywhere;
+      line-height: 20px;
+      font-weight: 400;
+      color: var(--dsw-alias-label-tertiary);
+    }
+    .launcher-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .launcher-actions-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .launcher-copy-row {
+      display: flex;
+      justify-content: flex-end;
+    }
+    @media (max-width: 480px) {
+      .launcher-actions-wrap .wm-btn {
+        flex: 1 1 132px;
+      }
     }
     </style>
   </head>
-  <body>
-    <main>
-      <header>
-        <img src="/_wingmate/logo.svg" width="42" height="42" alt="">
-        <h1>Wingmate</h1>
-      </header>
-      <div role="status" aria-live="polite" aria-atomic="true">
-        <div class="status">
-          <span id="spinner" class="spinner" aria-hidden="true"></span>
-          <h2 id="message">正在检查后台…</h2>
+  <body class="wm-page-center">
+    <main
+      id="launcher-card"
+      class="wm-stage wm-stage-wide"
+      data-surface="minimal"
+    >
+      <header class="wm-brand">
+        <div class="wm-brand-id">
+          <img
+            class="wm-brand-logo"
+            src="/_wingmate/logo.svg"
+            width="28"
+            height="28"
+            alt=""
+          >
+          <h1 class="wm-brand-name">Wingmate</h1>
         </div>
-        <p id="hint" hidden></p>
+        <span id="status-badge" class="wm-badge" hidden></span>
+      </header>
+      <div
+        class="launcher-body"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        <div class="launcher-status">
+          <span id="spinner" class="wm-spinner" aria-hidden="true"></span>
+          <h2 id="message" class="wm-title launcher-message">正在检查后台…</h2>
+        </div>
+        <p id="hint" class="wm-subtitle" hidden></p>
       </div>
-      <details id="details" hidden>
-        <summary>查看错误详情</summary>
-        <pre id="error"></pre>
+      <div id="progress" class="wm-progress-track" aria-hidden="true" hidden>
+        <div class="wm-progress-fill"></div>
+      </div>
+      <details id="details" class="wm-disclosure" hidden>
+        <summary>
+          <svg
+            class="wm-chevron"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m4 6 4 4 4-4" />
+          </svg>
+          <span id="details-summary">查看错误详情</span>
+        </summary>
+        <div class="wm-disclosure-body">
+          <pre id="error" class="wm-code-block"></pre>
+          <div class="launcher-copy-row">
+            <button id="copy-error" class="wm-btn wm-btn-sm" type="button">
+              复制详情
+            </button>
+          </div>
+        </div>
       </details>
-      <button
-        class="actions primary"
-        id="start"
-        type="button"
-        data-backend-action="start"
-        hidden
-        >启动后台</button
-      >
-      <button class="actions" id="connect-local" type="button" hidden
-        >连接其他主机</button
-      >
-      <div class="actions" id="update" hidden>
-        <button class="primary" type="button" data-backend-action="continue"
-          >继续使用</button
+      <div id="primary-actions" class="launcher-actions-wrap" hidden>
+        <button
+          class="wm-btn wm-btn-primary"
+          id="start"
+          type="button"
+          data-backend-action="start"
+          hidden
         >
-        <button id="show-restart" type="button">重启并更新</button>
+          启动后台
+        </button>
+        <div class="wm-actions" id="update" hidden>
+          <button
+            class="wm-btn wm-btn-primary"
+            type="button"
+            data-backend-action="continue"
+          >
+            继续使用
+          </button>
+          <button class="wm-btn" id="show-restart" type="button">
+            重启并更新
+          </button>
+        </div>
+        <button class="wm-btn" id="connect-local" type="button" hidden>
+          连接其他主机
+        </button>
       </div>
-      <p id="action-error" role="alert" hidden></p>
+      <p id="action-error" class="wm-alert" role="alert" hidden></p>
     </main>
-    <dialog id="restart-confirmation" aria-labelledby="restart-title">
-      <h2 id="restart-title">更新桌面？</h2>
-      <p id="restart-hint">后台任务会继续运行。</p>
-      <form class="actions" method="dialog">
-        <button autofocus>取消</button>
-        <button class="primary" type="button" data-backend-action="restart"
-          >确认更新</button
+    <dialog
+      id="restart-confirmation"
+      class="wm-dialog"
+      aria-labelledby="restart-title"
+    >
+      <h2 id="restart-title" class="wm-dialog-title">更新桌面？</h2>
+      <p id="restart-hint" class="wm-dialog-body">后台任务会继续运行。</p>
+      <form class="wm-dialog-footer" method="dialog">
+        <button class="wm-btn" autofocus>取消</button>
+        <button
+          id="confirm-restart"
+          class="wm-btn wm-btn-primary"
+          type="button"
+          data-backend-action="restart"
         >
+          确认更新
+        </button>
       </form>
     </dialog>
     <script src="/_wingmate/home.js" defer></script>

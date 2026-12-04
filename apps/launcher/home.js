@@ -1,3 +1,6 @@
+const card = document.getElementById('launcher-card');
+const statusBadge = document.getElementById('status-badge');
+const progress = document.getElementById('progress');
 const confirmation = document.getElementById('restart-confirmation');
 const actionError = document.getElementById('action-error');
 const controls = document.querySelectorAll(
@@ -7,7 +10,10 @@ const messageText = document.getElementById('message');
 const hintText = document.getElementById('hint');
 const spinner = document.getElementById('spinner');
 const details = document.getElementById('details');
+const detailsSummary = document.getElementById('details-summary');
 const errorText = document.getElementById('error');
+const copyError = document.getElementById('copy-error');
+const primaryActions = document.getElementById('primary-actions');
 const start = document.getElementById('start');
 const update = document.getElementById('update');
 const showRestart = document.getElementById('show-restart');
@@ -19,11 +25,57 @@ const local = window.__WINGMATE_LOCAL_HOME__ === true;
 let updateRequest;
 let updateNeedsConfirmation;
 let confirmedUpdate;
+let copyResetTimer;
 
 function showActionError(error) {
   actionError.textContent = String(error);
   actionError.hidden = false;
+  card.dataset.surface = 'card';
 }
+
+function setBadge(label, tone = '') {
+  if (!label) {
+    statusBadge.hidden = true;
+    statusBadge.textContent = '';
+    delete statusBadge.dataset.tone;
+    return;
+  }
+  statusBadge.textContent = label;
+  if (tone) statusBadge.dataset.tone = tone;
+  else delete statusBadge.dataset.tone;
+  statusBadge.hidden = false;
+}
+
+function setButtonVariant(button, variant) {
+  button.classList.remove('wm-btn-primary', 'wm-btn-danger');
+  if (variant === 'primary') button.classList.add('wm-btn-primary');
+  else if (variant === 'danger') button.classList.add('wm-btn-danger');
+}
+
+function syncActionsVisibility() {
+  const showConnect = local && !connectLocal.hidden;
+  primaryActions.hidden = start.hidden && update.hidden && !showConnect;
+}
+
+copyError.addEventListener('click', async () => {
+  const text = errorText.textContent;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    copyError.textContent = '已复制';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(errorText);
+    const selection = getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    copyError.textContent = '已选中';
+  }
+  clearTimeout(copyResetTimer);
+  copyResetTimer = setTimeout(() => {
+    copyError.textContent = '复制详情';
+  }, 1800);
+});
 
 window.renderWingmateHome = ({
   message,
@@ -45,14 +97,18 @@ window.renderWingmateHome = ({
   const forceToolchain = actions === 'force-toolchain';
   const retry =
     actions === 'retry' || actions === 'retry-reopen' || forceToolchain;
+  detailsSummary.textContent = forceToolchain
+    ? '查看占用进程详情'
+    : '查看错误详情';
   start.hidden = !retry && actions !== 'start';
   start.textContent = retry ? '重试' : '启动后台';
   start.dataset.backendAction =
     actions === 'retry-reopen' ? 'retry-reopen' : 'start';
   const idleUpdate = actions === 'update-idle';
   const desktopUpdate = actions === 'update-desktop';
+  const runningUpdate = actions === 'update';
   updateNeedsConfirmation = idleUpdate || desktopUpdate || forceToolchain;
-  update.hidden = actions !== 'update' && !updateNeedsConfirmation;
+  update.hidden = !runningUpdate && !updateNeedsConfirmation;
   updateRequest = {
     action: forceToolchain
       ? 'force-toolchain'
@@ -75,6 +131,15 @@ window.renderWingmateHome = ({
         : idleUpdate
           ? '更新并启动'
           : '重启并更新';
+    if (forceToolchain) {
+      setButtonVariant(showRestart, 'danger');
+    } else if (desktopUpdate || idleUpdate) {
+      setButtonVariant(continueButton, 'outline');
+      setButtonVariant(showRestart, 'primary');
+    } else {
+      setButtonVariant(continueButton, 'primary');
+      setButtonVariant(showRestart, 'outline');
+    }
   }
   if (updateNeedsConfirmation) {
     document.getElementById('restart-title').textContent = forceToolchain
@@ -87,6 +152,7 @@ window.renderWingmateHome = ({
       : desktopUpdate
         ? '后台任务会继续运行。'
         : '已启用的远程连接会短暂中断。';
+    setButtonVariant(confirmUpdate, forceToolchain ? 'danger' : 'primary');
   }
   if (
     confirmation.open &&
@@ -96,11 +162,32 @@ window.renderWingmateHome = ({
     confirmation.close();
   actionError.hidden = true;
   for (const button of controls) button.disabled = waiting;
+
+  const minimal = Boolean(waiting && !hint && error === null && !actions);
+  card.dataset.surface = minimal ? 'minimal' : 'card';
+  progress.hidden = !waiting || minimal;
+  if (minimal) {
+    setBadge('');
+  } else if (forceToolchain) {
+    setBadge('需要处理', 'danger');
+  } else if (runningUpdate || idleUpdate || desktopUpdate) {
+    setBadge('可用更新', 'accent');
+  } else if (error !== null || retry) {
+    setBadge('启动异常', 'danger');
+  } else if (actions === 'start') {
+    setBadge('后台已停止');
+  } else if (waiting) {
+    setBadge('处理中', 'accent');
+  } else {
+    setBadge('会话失效', 'warning');
+  }
+  syncActionsVisibility();
   if (!delayCard) delete document.documentElement.dataset.wingmateHomePending;
 };
 
 if (local) {
   connectLocal.hidden = false;
+  syncActionsVisibility();
   connectLocal.addEventListener('click', () => {
     window.__TAURI_INTERNALS__
       .invoke('open_connections')
@@ -112,7 +199,7 @@ if (local) {
   let pending = false;
   const state = {
     stopped: ['后台已停止', '启动后将自动打开工作台。', false, 'start'],
-    starting: ['正在启动后台…', '', true, ''],
+    starting: ['正在启动后台…', '后台就绪后将自动打开工作台。', true, ''],
     stopping: ['正在停止后台…', '', true, ''],
     unavailable: ['暂时无法读取主机状态', '正在重新连接。', true, ''],
   };

@@ -1,101 +1,320 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>我的主机 · Wingmate</title>
-  <style>
-  :root {
-    color-scheme: light dark;
-    font:
-      16px / 1.5 system-ui,
-      sans-serif;
-  }
-  body {
-    margin: 2rem 1rem;
-  }
-  main {
-    max-width: 36rem;
-    margin: auto;
-  }
-  form,
-  li,
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 0.5rem 0.75rem;
-  }
-  form input,
-  li > div {
-    flex: 1 1 12rem;
-    min-width: 0;
-  }
-  ul {
-    list-style: none;
-    padding: 0;
-  }
-  li {
-    border-bottom: 1px solid GrayText;
-    padding: 0.75rem 0;
-  }
-  button,
-  input {
-    font: inherit;
-    padding: 0.35rem 0.55rem;
-  }
-  code,
-  summary {
-    overflow-wrap: anywhere;
-  }
-  [hidden] {
-    display: none;
-  }
-  </style>
-  <main>
-    <h1 id="heading">我的主机</h1>
-    <p id="message" role="status" aria-live="polite"></p>
-    <section id="selector" hidden>
-      <p id="current-site" hidden><a href="/_wingmate/open">打开当前主机</a></p>
-      <label for="address">连接地址或配对链接</label>
-      <form id="add-host">
-        <input
-          id="address"
-          type="url"
-          autocomplete="off"
-          maxlength="2048"
-          required
-        >
-        <button>连接</button>
-      </form>
-      <ul id="hosts"></ul>
-    </section>
-    <section id="connect" hidden>
-      <form id="login" method="post" hidden>
-        <label for="password">局域网密码</label>
-        <input
-          id="password"
-          type="password"
-          autocomplete="current-password"
-          maxlength="256"
-          required
-        >
-        <button>连接</button>
-      </form>
-      <form id="pair-code" method="post" hidden>
-        <label for="code">6 位一次性配对码</label>
-        <input
-          id="code"
-          type="text"
-          inputmode="numeric"
-          autocomplete="one-time-code"
-          maxlength="12"
-          placeholder="输入主机显示的 6 位配对码"
-          required
-        >
-        <button>配对并连接</button>
-      </form>
-      <p><a id="back">返回我的主机</a></p>
-    </section>
-  </main>
-  <script src="/_wingmate/hosts.js" type="module"></script>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>我的主机 · Wingmate</title>
+    <link rel="stylesheet" href="/_wingmate/shell.css">
+    <style>
+    .hosts-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 2px;
+    }
+    .hosts-header-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .hosts-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hosts-section-title {
+      margin: 0;
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--dsw-alias-label-primary);
+    }
+    .hosts-current {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      padding: 14px 18px;
+      border: 0.5px solid
+        color-mix(
+          in srgb,
+          var(--dsw-alias-state-business-primary) 26%,
+          transparent
+        );
+      border-radius: var(--dsw-radius-lg);
+      background: var(--dsw-alias-state-business-bg);
+    }
+    .hosts-current-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .hosts-current-label {
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--dsw-alias-state-business-primary);
+      font-weight: 500;
+    }
+    .hosts-add-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      min-width: 0;
+    }
+    .hosts-add-row .wm-input {
+      flex: 1 1 240px;
+    }
+    .hosts-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+    }
+    .hosts-item {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px 0;
+      border-top: 0.5px solid var(--dsw-alias-border-l2);
+      min-width: 0;
+    }
+    .hosts-item:first-child {
+      padding-top: 2px;
+      border-top: 0;
+    }
+    .hosts-item:last-child {
+      padding-bottom: 2px;
+    }
+    .hosts-item-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px 14px;
+      min-width: 0;
+    }
+    .hosts-item-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1 1 180px;
+    }
+    .hosts-item-name {
+      font-size: 14px;
+      line-height: 20px;
+      font-weight: 600;
+      color: var(--dsw-alias-label-primary);
+      overflow-wrap: anywhere;
+    }
+    .hosts-item-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    .hosts-id-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      min-width: 0;
+    }
+    .hosts-routes {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+    }
+    .hosts-route-btn {
+      max-width: 100%;
+      font-family: var(--ds-font-family-code);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .hosts-empty {
+      margin: 0;
+      padding: 12px 0 4px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--dsw-alias-label-tertiary);
+    }
+    .hosts-status {
+      margin: 0;
+      font-size: 13px;
+      line-height: 20px;
+      color: var(--dsw-alias-label-secondary);
+      overflow-wrap: anywhere;
+    }
+    .hosts-status:empty {
+      display: none;
+    }
+    .hosts-status[data-tone="error"] {
+      padding: 10px 12px;
+      border-radius: var(--dsw-radius-sm);
+      background: var(--dsw-alias-state-error-bg);
+      color: var(--dsw-alias-state-error-primary);
+    }
+    .hosts-connect-footer {
+      padding-top: 6px;
+      border-top: 0.5px solid var(--dsw-alias-border-l2);
+    }
+    @media (max-width: 480px) {
+      .hosts-add-row .wm-btn {
+        width: 100%;
+      }
+      .hosts-item-actions {
+        width: 100%;
+      }
+      .hosts-item-actions .wm-btn {
+        flex: 1 1 0;
+      }
+    }
+    </style>
+  </head>
+  <body class="wm-page-flow">
+    <main class="wm-container">
+      <header class="hosts-header">
+        <div class="hosts-header-main">
+          <img
+            class="wm-brand-logo"
+            src="/_wingmate/logo.svg"
+            width="28"
+            height="28"
+            alt=""
+          >
+          <h1 id="heading" class="wm-title">我的主机</h1>
+        </div>
+        <span id="mode-badge" class="wm-badge">Web 入口</span>
+      </header>
+      <p id="message" class="hosts-status" role="status" aria-live="polite"></p>
+      <section id="selector" class="wm-container" hidden>
+        <div id="current-site" class="hosts-current" hidden>
+          <div class="hosts-current-text">
+            <span class="hosts-current-label">当前已配对主机</span>
+            <span id="current-site-name" class="wm-muted"
+              >可直接进入工作台</span
+            >
+          </div>
+          <a
+            id="current-site-link"
+            class="wm-btn wm-btn-primary wm-btn-sm"
+            href="/_wingmate/open"
+            >打开当前主机</a
+          >
+        </div>
+        <div class="wm-card wm-card-full">
+          <div class="hosts-section-head">
+            <label class="hosts-section-title" for="address"
+              >连接地址或配对链接</label
+            >
+          </div>
+          <form id="add-host" class="hosts-add-row">
+            <input
+              id="address"
+              class="wm-input"
+              type="url"
+              autocomplete="off"
+              maxlength="2048"
+              placeholder="输入主机地址或完整配对链接"
+              required
+            >
+            <button class="wm-btn wm-btn-primary" type="submit">连接</button>
+          </form>
+        </div>
+        <div id="hosts-card" class="wm-card wm-card-full">
+          <div class="hosts-section-head">
+            <h2 class="hosts-section-title">已保存的主机</h2>
+            <span id="hosts-count" class="wm-muted"></span>
+          </div>
+          <ul id="hosts" class="hosts-list"></ul>
+          <p id="hosts-empty" class="hosts-empty" hidden>
+            暂无已保存的主机，可在上方输入连接地址或配对链接。
+          </p>
+        </div>
+      </section>
+      <section id="connect" class="wm-card wm-card-full" hidden>
+        <div id="connect-host-pill" class="wm-host-pill" hidden>
+          <span id="connect-host-name" class="wm-host-pill-name"></span>
+          <span class="wm-host-pill-sep" aria-hidden="true">·</span>
+          <span id="connect-host-kind" class="wm-host-pill-kind"></span>
+        </div>
+        <form id="login" class="wm-form" method="post" hidden>
+          <div class="wm-field">
+            <label class="wm-label" for="password">局域网密码</label>
+            <div class="wm-password-field">
+              <input
+                id="password"
+                class="wm-input"
+                type="password"
+                autocomplete="current-password"
+                maxlength="256"
+                placeholder="输入局域网密码"
+                required
+              >
+              <button
+                id="password-eye"
+                class="wm-password-eye"
+                type="button"
+                aria-label="显示密码"
+                aria-controls="password"
+                aria-pressed="false"
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="2.5" />
+                  <path class="wm-eye-slash" d="m4 4 16 16" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <button class="wm-btn wm-btn-primary wm-btn-block" type="submit">
+            连接
+          </button>
+        </form>
+        <form id="pair-code" class="wm-form" method="post" hidden>
+          <div class="wm-field">
+            <label class="wm-label" for="code">6 位一次性配对码</label>
+            <input
+              id="code"
+              class="wm-input wm-input-otp"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="12"
+              placeholder="输入主机显示的 6 位配对码"
+              required
+            >
+            <p class="wm-muted">
+              在主机「远程连接 → 局域网」中可查看 6 位配对码。
+            </p>
+          </div>
+          <button class="wm-btn wm-btn-primary wm-btn-block" type="submit">
+            配对并连接
+          </button>
+        </form>
+        <div class="hosts-connect-footer">
+          <a id="back" class="wm-link">返回我的主机</a>
+        </div>
+      </section>
+    </main>
+    <script src="/_wingmate/hosts.js" type="module"></script>
+  </body>
 </html>

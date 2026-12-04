@@ -31,31 +31,41 @@
   * {
     box-sizing: border-box;
   }
+  @supports (corner-shape: superellipse(1.5)) {
+    :root {
+      --dsw-corner-shape: superellipse(1.5);
+    }
+    *,
+    ::before,
+    ::after {
+      corner-shape: var(--dsw-corner-shape);
+    }
+  }
   [hidden] {
     display: none !important;
   }
   body {
-    --surface: light-dark(#fff, #292a2d);
-    --ink: light-dark(#0f1115, #f1f1f1);
-    --muted: light-dark(#61666b, #adadb2);
-    --line: light-dark(#0000001a, #ffffff24);
-    --hover: light-dark(#2631480f, #ffffff12);
-    --press: light-dark(#2631481a, #ffffff20);
-    --accent: light-dark(#4176e6, #90acff);
+    --surface: light-dark(#fff, #2c2c2e);
+    --ink: light-dark(#0f1115, #f9fafb);
+    --muted: light-dark(#61666b, #adb2b8);
+    --line: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.12));
+    --hover: light-dark(rgba(38, 49, 72, 0.06), rgba(255, 255, 255, 0.08));
+    --press: light-dark(rgba(38, 49, 72, 0.1), rgba(255, 255, 255, 0.14));
+    --accent: light-dark(#4176e6, #7aaaff);
     --input-focus: light-dark(#4176e6, #7aaaff);
-    --input-border: light-dark(#00000029, #fff3);
-    --selected: light-dark(#edf2ff, #343b59);
-    --primary: light-dark(#0f1115, #f1f1f1);
-    --primary-hover: light-dark(#43454a, #d8d8db);
-    --error: light-dark(#b42318, #ffa39e);
-    --success: light-dark(#15803d, #6ee7a0);
-    --success-bg: light-dark(#edf9f1, #1b2f24);
+    --input-border: light-dark(rgba(0, 0, 0, 0.16), rgba(255, 255, 255, 0.2));
+    --selected: light-dark(#edf3fe, rgba(122, 170, 255, 0.14));
+    --primary: light-dark(#0f1115, #f9fafb);
+    --primary-hover: light-dark(#43454a, #ebeef2);
+    --error: light-dark(#ec1313, #f25a5a);
+    --success: light-dark(#15803d, #4ed17e);
+    --success-bg: light-dark(#edf9f1, rgba(34, 197, 94, 0.14));
     --success-border: light-dark(#16a34a33, #4ade803d);
-    --warn: light-dark(#b45309, #fbbf24);
-    --warn-bg: light-dark(#fef7ec, #332717);
+    --warn: light-dark(#b45309, #f7ad31);
+    --warn-bg: light-dark(#fef5e7, rgba(247, 173, 49, 0.14));
     --warn-border: light-dark(#d9770633, #fbbf2438);
-    --progress-surface: light-dark(#f6f7fa, #222327);
-    --progress-track: light-dark(#e3e7f0, #383a42);
+    --progress-surface: light-dark(#f9fafb, #353638);
+    --progress-track: light-dark(rgba(0, 0, 0, 0.1), rgba(255, 255, 255, 0.12));
     --progress-fill-end: light-dark(#5e92f5, #b4ccff);
     margin: 0;
     color: var(--ink);
@@ -73,9 +83,9 @@
     scrollbar-color: var(--line) transparent;
     color: inherit;
     background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    box-shadow: 0 8px 28px light-dark(#0f111533, #0008);
+    border: 0.5px solid var(--input-border);
+    border-radius: 16px;
+    box-shadow: 0 8px 28px light-dark(#0f111524, #0009);
     transform-origin: top right;
   }
   dialog::-webkit-scrollbar,
@@ -596,9 +606,9 @@
     gap: 12px;
     align-items: start;
     padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: light-dark(#f8f9fb, #232427);
+    border: 0.5px solid var(--line);
+    border-radius: 12px;
+    background: var(--progress-surface);
   }
   .pairing-card img,
   .lan-pairing-body img {
@@ -614,9 +624,9 @@
     display: grid;
     gap: 8px;
     padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: light-dark(#f8f9fb, #232427);
+    border: 0.5px solid var(--line);
+    border-radius: 12px;
+    background: var(--progress-surface);
   }
   .lan-pairing-head {
     display: flex;

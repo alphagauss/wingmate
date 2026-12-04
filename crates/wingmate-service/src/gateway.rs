@@ -1557,6 +1557,20 @@ impl Gateway {
                 Bytes::from_static(include_bytes!("gateway/hosts.js")),
             );
         }
+        if request.method() == Method::GET && path == "/_wingmate/shell.css" {
+            return content(
+                StatusCode::OK,
+                "text/css; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../apps/launcher/shell.css")),
+            );
+        }
+        if request.method() == Method::GET && path == "/_wingmate/logo.svg" {
+            return content(
+                StatusCode::OK,
+                "image/svg+xml",
+                Bytes::from_static(include_bytes!("../../../src-tauri/icons/logo.svg")),
+            );
+        }
         let session = request_cookie(headers, &self.cookie)
             .and_then(|token| {
                 self.auth
@@ -1639,11 +1653,6 @@ impl Gateway {
                     StatusCode::OK,
                     "text/javascript; charset=utf-8",
                     Bytes::from_static(include_bytes!("../../../apps/launcher/home.js")),
-                ),
-                (&Method::GET, "/_wingmate/logo.svg") => content(
-                    StatusCode::OK,
-                    "image/svg+xml",
-                    Bytes::from_static(include_bytes!("../../../src-tauri/icons/logo.svg")),
                 ),
                 (&Method::POST, "/_wingmate/manage") => self.manage(request, session).await,
                 (&Method::GET, "/_wingmate/update") => {

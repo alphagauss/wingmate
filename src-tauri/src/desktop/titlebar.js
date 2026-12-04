@@ -50,10 +50,13 @@
         color: var(--dsw-alias-label-primary, #0f1115);
         --caption-fill: var(--dsw-specific-sidebar-fill, #f9fafb);
       }
+      :host([data-home-theme]) {
+        --caption-fill: #ffffff;
+      }
       :host([data-home-theme]:not([data-macos])) {
         background: var(--caption-fill);
       }
-      :host([data-home-theme="dark"]) { --caption-fill: #1b1b1c; color: #f9fafb; }
+      :host([data-home-theme="dark"]) { --caption-fill: #151517; color: #f9fafb; }
       .drag {
         position: absolute;
         inset: 0 182px 0 0;
@@ -143,7 +146,7 @@
       }
       @keyframes transport-spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
-        :host([data-home-theme="system"]) { --caption-fill: #1b1b1c; color: #f9fafb; }
+        :host([data-home-theme="system"]) { --caption-fill: #151517; color: #f9fafb; }
       }
       @media (prefers-reduced-motion: reduce) {
         button { transition: none; }

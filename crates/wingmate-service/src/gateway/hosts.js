@@ -3,8 +3,28 @@ const connectPath = '/_wingmate/host-connect';
 const pendingKey = 'wingmate-host-request';
 const hostsKey = 'wingmate-hosts';
 const message = document.getElementById('message');
+const modeBadge = document.getElementById('mode-badge');
 const fragment = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, '', location.pathname);
+
+const transportLabel = {
+  lan: '局域网',
+  public: '公网隧道',
+  local: '本机',
+};
+
+function setStatus(text, tone = '') {
+  message.textContent = text;
+  if (tone) message.dataset.tone = tone;
+  else delete message.dataset.tone;
+}
+
+function formatOtp(raw) {
+  const digits = raw.replace(/\D+/g, '').slice(0, 6);
+  return digits.length > 3
+    ? `${digits.slice(0, 3)} ${digits.slice(3)}`
+    : digits;
+}
 
 function address(value) {
   try {
@@ -24,10 +44,29 @@ function address(value) {
   }
 }
 
-function element(tag, value) {
+function element(tag, value, className) {
   const node = document.createElement(tag);
-  node.textContent = value;
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
   return node;
+}
+
+function chevronSvg() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'wm-chevron');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'm4 6 4 4 4-4');
+  svg.append(path);
+  return svg;
 }
 
 function nonce() {
@@ -67,6 +106,13 @@ function save(hosts) {
   localStorage.setItem(hostsKey, JSON.stringify(hosts));
 }
 
+function syncHostsState(hosts) {
+  const count = document.getElementById('hosts-count');
+  const empty = document.getElementById('hosts-empty');
+  count.textContent = hosts.length ? `${hosts.length} 台` : '';
+  empty.hidden = hosts.length > 0;
+}
+
 async function renderSelector() {
   const stored = JSON.parse(localStorage.getItem(hostsKey) ?? '[]');
   const request = JSON.parse(sessionStorage.getItem(pendingKey) ?? 'null');
@@ -84,7 +130,7 @@ async function renderSelector() {
       location.replace(origin + '/_wingmate/open');
       return;
     }
-    message.textContent = '主机身份已变化。请核对地址后重新添加。';
+    setStatus('主机身份已变化。请核对地址后重新添加。', 'error');
   }
   const currentSession = await fetch('/_wingmate/session');
   if (currentSession.status === 204) {
@@ -97,55 +143,107 @@ async function renderSelector() {
       )
     ) {
       const site = document.getElementById('current-site');
-      if (current.name)
-        site.querySelector('a').textContent = '打开当前主机 · ' + current.name;
+      const siteName = document.getElementById('current-site-name');
+      const siteLink = document.getElementById('current-site-link');
+      if (current.name) {
+        siteName.textContent = current.name;
+        siteLink.textContent = '打开工作台';
+      }
       site.hidden = false;
     }
   }
   const list = document.getElementById('hosts');
   for (const host of hosts) {
-    const item = document.createElement('li');
-    const details = document.createElement('details');
-    const id = element('code', host.id);
-    const copy = element('button', '复制主机 ID');
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(host.id);
-        message.textContent = '已复制主机 ID。';
-      } catch {
-        getSelection()?.selectAllChildren(id);
-        message.textContent = '主机 ID 已选中，可手动复制。';
-      }
-    };
-    details.append(element('summary', host.origins[0]), id, copy);
-    const routes = document.createElement('div');
-    routes.className = 'actions';
-    for (const origin of host.origins) {
-      const route = element('button', origin);
-      route.onclick = () => start(address(origin), host.id);
-      routes.append(route);
-    }
-    details.append(routes);
-    const name = document.createElement('div');
-    name.append(element('strong', host.name), details);
-    const connect = element('button', '连接');
+    const item = element('li', undefined, 'hosts-item');
+    const head = element('div', undefined, 'hosts-item-head');
+    const info = element('div', undefined, 'hosts-item-info');
+    info.append(
+      element('span', host.name, 'hosts-item-name'),
+      element('code', host.origins[0], 'wm-code-inline'),
+    );
+    const actions = element('div', undefined, 'hosts-item-actions');
+    const connect = element(
+      'button',
+      '连接',
+      'wm-btn wm-btn-primary wm-btn-sm',
+    );
+    connect.type = 'button';
     connect.onclick = () => start(address(host.origins[0]), host.id);
-    const forget = element('button', '忘记');
+    const forget = element(
+      'button',
+      '忘记',
+      'wm-btn wm-btn-danger-outline wm-btn-sm',
+    );
+    forget.type = 'button';
     forget.onclick = () => {
       hosts = hosts.filter((item) => item.id !== host.id);
       save(hosts);
       item.remove();
+      syncHostsState(hosts);
     };
-    item.append(name, connect, forget);
+    actions.append(connect, forget);
+    head.append(info, actions);
+
+    const details = element('details', undefined, 'wm-disclosure');
+    const summary = element('summary');
+    summary.append(
+      chevronSvg(),
+      element(
+        'span',
+        host.origins.length > 1 ? '主机详情与备用入口' : '主机详情',
+      ),
+    );
+    const body = element('div', undefined, 'wm-disclosure-body wm-inset');
+    const idRow = element('div', undefined, 'hosts-id-row');
+    const id = element('code', host.id, 'wm-code-inline');
+    const copy = element('button', '复制主机 ID', 'wm-btn wm-btn-sm');
+    copy.type = 'button';
+    let copyTimer;
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(host.id);
+        copy.textContent = '已复制';
+      } catch {
+        getSelection()?.selectAllChildren(id);
+        copy.textContent = '已选中';
+      }
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        copy.textContent = '复制主机 ID';
+      }, 1800);
+    };
+    idRow.append(id, copy);
+    const routes = element('div', undefined, 'hosts-routes');
+    for (const origin of host.origins) {
+      const route = element(
+        'button',
+        origin,
+        'wm-btn wm-btn-sm hosts-route-btn',
+      );
+      route.type = 'button';
+      route.onclick = () => start(address(origin), host.id);
+      routes.append(route);
+    }
+    body.append(idRow, routes);
+    details.append(summary, body);
+    item.append(head, details);
     list.append(item);
   }
+  syncHostsState(hosts);
+  const addressInput = document.getElementById('address');
+  addressInput.addEventListener('input', () => {
+    addressInput.removeAttribute('aria-invalid');
+  });
   document.getElementById('add-host').onsubmit = (event) => {
     event.preventDefault();
-    const url = address(document.getElementById('address').value);
+    const url = address(addressInput.value.trim());
     if (!url) {
-      message.textContent = '请输入 Wingmate 连接地址或配对链接。';
+      setStatus('请输入 Wingmate 连接地址或配对链接。', 'error');
+      addressInput.setAttribute('aria-invalid', 'true');
       return;
     }
+    addressInput.removeAttribute('aria-invalid');
+    setStatus('');
     const saved = hosts.find((host) => host.origins.includes(url.origin));
     start(url, saved?.id);
   };
@@ -154,6 +252,7 @@ async function renderSelector() {
 
 async function connectHost() {
   document.getElementById('heading').textContent = '连接主机';
+  modeBadge.textContent = '连接验证';
   document.getElementById('connect').hidden = false;
   const source = address(fragment.get('return'));
   const challenge = fragment.get('challenge');
@@ -166,22 +265,29 @@ async function connectHost() {
   ) {
     back.href = '/_wingmate/open';
     back.textContent = '打开此主机';
-    message.textContent = '请从「我的主机」重新发起连接。';
+    setStatus('请从「我的主机」重新发起连接。', 'error');
     return;
   }
   back.href = source.origin + selectorPath;
 
-  message.textContent = '正在连接…';
+  setStatus('正在连接…');
   const identity = await fetch('/_wingmate').then((reply) => reply.json());
   if (identity.product !== 'wingmate' || !identity.host_id) {
-    message.textContent = '这个入口未提供 Wingmate 主机身份。';
+    setStatus('这个入口未提供 Wingmate 主机身份。', 'error');
     return;
   }
   if (expected && identity.host_id !== expected) {
-    message.textContent = '此地址已指向另一台主机。请核对后重新添加。';
+    setStatus('此地址已指向另一台主机。请核对后重新添加。', 'error');
     return;
   }
   document.getElementById('heading').textContent = identity.name || '连接主机';
+  const pill = document.getElementById('connect-host-pill');
+  document.getElementById('connect-host-name').textContent =
+    identity.name || location.host;
+  document.getElementById('connect-host-kind').textContent =
+    transportLabel[identity.transport] ?? 'Web';
+  pill.hidden = false;
+
   const verify = () => fetch('/_wingmate/session');
   function finish(reply) {
     if (
@@ -209,57 +315,88 @@ async function connectHost() {
   if (code) {
     const reply = await authenticate('/?auth', code);
     if (reply.ok && finish(await verify())) return;
-    message.textContent = '配对未成功，请从主机获取新的链接。';
+    setStatus('配对未成功，请从主机获取新的链接。', 'error');
   } else {
-    message.textContent = identity.password
-      ? '请输入此主机的局域网密码。'
-      : identity.transport === 'lan'
-        ? '此主机未启用局域网密码，请输入主机上的 6 位配对码，或使用配对链接。'
-        : '请从主机获取新的配对链接。';
+    setStatus(
+      identity.password
+        ? '请输入此主机的局域网密码。'
+        : identity.transport === 'lan'
+          ? '此主机未启用局域网密码，请输入主机上的 6 位配对码，或使用配对链接。'
+          : '请从主机获取新的配对链接。',
+    );
   }
   if (identity.password) {
+    modeBadge.textContent = '局域网登录';
     const form = document.getElementById('login');
+    const passwordInput = document.getElementById('password');
+    const eye = document.getElementById('password-eye');
+    eye.addEventListener('click', () => {
+      const visible = passwordInput.type === 'password';
+      passwordInput.type = visible ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(visible));
+      eye.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+    });
+    passwordInput.addEventListener('input', () => {
+      passwordInput.removeAttribute('aria-invalid');
+    });
     form.hidden = false;
+    passwordInput.focus();
     form.onsubmit = async (event) => {
       event.preventDefault();
-      const button = form.querySelector('button');
+      const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
+      button.textContent = '正在连接…';
       try {
         const reply = await authenticate(
           '/_wingmate/login',
-          document.getElementById('password').value,
+          passwordInput.value,
         );
         if (reply.ok && finish(await verify())) return;
-        message.textContent = (await reply.text()) || '无法登录主机。';
+        setStatus((await reply.text()) || '无法登录主机。', 'error');
+        passwordInput.setAttribute('aria-invalid', 'true');
       } catch {
-        message.textContent = '无法连接主机。';
+        setStatus('无法连接主机。', 'error');
       } finally {
         button.disabled = false;
+        button.textContent = '连接';
       }
     };
   } else if (identity.transport === 'lan') {
+    modeBadge.textContent = '配对码登录';
+    modeBadge.dataset.tone = 'accent';
     const form = document.getElementById('pair-code');
+    const codeInput = document.getElementById('code');
+    codeInput.addEventListener('input', () => {
+      const formatted = formatOtp(codeInput.value);
+      if (codeInput.value !== formatted) codeInput.value = formatted;
+      codeInput.removeAttribute('aria-invalid');
+    });
     form.hidden = false;
+    codeInput.focus();
     form.onsubmit = async (event) => {
       event.preventDefault();
-      const digits = document
-        .getElementById('code')
-        .value.replace(/[\s-]+/g, '');
+      const digits = codeInput.value.replace(/[\s-]+/g, '');
       if (!/^\d{6}$/.test(digits)) {
-        message.textContent = '请输入 6 位数字配对码。';
+        setStatus('请输入 6 位数字配对码。', 'error');
+        codeInput.setAttribute('aria-invalid', 'true');
         return;
       }
-      const button = form.querySelector('button');
+      const button = form.querySelector('button[type="submit"]');
       button.disabled = true;
+      button.textContent = '正在配对…';
       try {
         const reply = await authenticate('/?auth', digits);
         if (reply.ok && finish(await verify())) return;
-        message.textContent =
-          (await reply.text()) || '配对码无效或已失效，请在主机重新生成。';
+        setStatus(
+          (await reply.text()) || '配对码无效或已失效，请在主机重新生成。',
+          'error',
+        );
+        codeInput.setAttribute('aria-invalid', 'true');
       } catch {
-        message.textContent = '无法连接主机。';
+        setStatus('无法连接主机。', 'error');
       } finally {
         button.disabled = false;
+        button.textContent = '配对并连接';
       }
     };
   }
@@ -269,5 +406,5 @@ try {
   if (location.pathname === selectorPath) await renderSelector();
   else await connectHost();
 } catch {
-  message.textContent = '无法读取主机记录或连接主机。';
+  setStatus('无法读取主机记录或连接主机。', 'error');
 }

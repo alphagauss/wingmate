@@ -1,149 +1,157 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>连接 Wingmate</title>
-  <style>
-  :root {
-    color-scheme: light dark;
-    font:
-      16px system-ui,
-      sans-serif;
-    --border: light-dark(#00000029, #fff3);
-    --focus: light-dark(#4176e6, #7aaaff);
-  }
-  body {
-    display: grid;
-    min-height: 100dvh;
-    margin: 0;
-    place-items: center;
-  }
-  main {
-    margin: 1.5rem;
-    width: min(22rem, calc(100% - 3rem));
-  }
-  form {
-    display: grid;
-    gap: 0.65rem;
-  }
-  .password {
-    position: relative;
-  }
-  input {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 44px;
-    padding: 0 44px 0 10px;
-    border: 0.5px solid var(--border);
-    border-radius: 6px;
-    background: Canvas;
-    color: CanvasText;
-    font: inherit;
-  }
-  input:focus {
-    outline: none;
-    border-color: var(--focus);
-  }
-  input::-ms-reveal {
-    display: none;
-  }
-  button {
-    cursor: pointer;
-    font: inherit;
-    min-height: 44px;
-    border-radius: 6px;
-  }
-  #eye {
-    position: absolute;
-    inset: 0 0 0 auto;
-    width: 44px;
-    border: none;
-    background: transparent;
-    color: inherit;
-    display: grid;
-    place-items: center;
-  }
-  #eye svg {
-    width: 18px;
-    height: 18px;
-  }
-  #eye[aria-pressed="false"] .slash {
-    display: none;
-  }
-  #message {
-    margin: 0;
-    color: light-dark(#b42318, #ffa39e);
-  }
-  #message:empty {
-    display: none;
-  }
-  </style>
-  <main id="loginForm">
-    <h1>连接 Wingmate</h1>
-    <form>
-      <label for="password">局域网密码</label>
-      <div class="password">
-        <input
-          id="password"
-          type="password"
-          required
-          maxlength="256"
-          autocomplete="current-password"
-        >
-        <button
-          id="eye"
-          type="button"
-          aria-label="显示密码"
-          aria-controls="password"
-          aria-pressed="false"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-            ><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
-            <circle cx="12" cy="12" r="2.5" />
-            <path class="slash" d="m4 4 16 16" /></svg
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>连接 Wingmate</title>
+    <link rel="stylesheet" href="/_wingmate/shell.css">
+  </head>
+  <body class="wm-page-center">
+    <!-- The DSH mobile WebView uses this marker to display authentication pages. -->
+    <main id="loginForm" class="wm-stage">
+      <header class="wm-brand">
+        <div class="wm-brand-id">
+          <img
+            class="wm-brand-logo"
+            src="/_wingmate/logo.svg"
+            width="28"
+            height="28"
+            alt=""
           >
-        </button>
+          <span class="wm-brand-name">Wingmate</span>
+        </div>
+        <span class="wm-badge">局域网登录</span>
+      </header>
+      <div class="wm-heading-block">
+        <h1 class="wm-title">连接 Wingmate</h1>
+        <div id="host-pill" class="wm-host-pill" hidden>
+          <span id="host-name" class="wm-host-pill-name"></span>
+          <span class="wm-host-pill-sep" aria-hidden="true">·</span>
+          <span id="host-kind" class="wm-host-pill-kind"></span>
+        </div>
+        <p class="wm-subtitle">请输入主机设置的局域网分享密码以进入工作台。</p>
       </div>
-      <p id="message" role="alert"></p>
-      <button id="connect" type="submit">连接</button>
-    </form>
-  </main>
-  <script>
-  const form = document.querySelector('form');
-  const password = document.getElementById('password');
-  const eye = document.getElementById('eye');
-  const message = document.getElementById('message');
-  const connect = document.getElementById('connect');
-  eye.addEventListener('click', () => {
-    const visible = password.type === 'password';
-    password.type = visible ? 'text' : 'password';
-    eye.setAttribute('aria-pressed', String(visible));
-    eye.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
-  });
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (connect.disabled) return;
-    connect.disabled = true;
-    message.textContent = '';
-    try {
-      const response = await fetch('/_wingmate/login', {
-        method: 'POST',
-        body: password.value,
-      });
-      if (response.ok) location.replace('/');
-      else message.textContent = await response.text();
-    } catch {
-      message.textContent = '无法连接主机，请检查网络。';
-    } finally {
-      connect.disabled = false;
-    }
-  });
-  </script>
+      <form class="wm-form">
+        <div class="wm-field">
+          <label class="wm-label" for="password">局域网密码</label>
+          <div class="wm-password-field">
+            <input
+              id="password"
+              class="wm-input"
+              type="password"
+              required
+              maxlength="256"
+              autocomplete="current-password"
+              placeholder="输入局域网密码"
+            >
+            <button
+              id="eye"
+              class="wm-password-eye"
+              type="button"
+              aria-label="显示密码"
+              aria-controls="password"
+              aria-pressed="false"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z" />
+                <circle cx="12" cy="12" r="2.5" />
+                <path class="wm-eye-slash" d="m4 4 16 16" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <p id="message" class="wm-alert" role="alert"></p>
+        <button
+          id="connect"
+          class="wm-btn wm-btn-primary wm-btn-block"
+          type="submit"
+        >
+          <span
+            id="connect-spinner"
+            class="wm-spinner wm-spinner-sm"
+            aria-hidden="true"
+            hidden
+          ></span>
+          <span id="connect-label">连接</span>
+        </button>
+      </form>
+    </main>
+    <script>
+    const form = document.querySelector('form');
+    const password = document.getElementById('password');
+    const eye = document.getElementById('eye');
+    const message = document.getElementById('message');
+    const connect = document.getElementById('connect');
+    const connectSpinner = document.getElementById('connect-spinner');
+    const connectLabel = document.getElementById('connect-label');
+    const hostPill = document.getElementById('host-pill');
+    const hostName = document.getElementById('host-name');
+    const hostKind = document.getElementById('host-kind');
+
+    const transportLabel = {
+      lan: '局域网',
+      public: '公网隧道',
+      local: '本机',
+    };
+
+    fetch('/_wingmate')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((identity) => {
+        if (!identity?.name) return;
+        hostName.textContent = identity.name;
+        hostKind.textContent = transportLabel[identity.transport] ?? '局域网';
+        hostPill.hidden = false;
+      })
+      .catch(() => {});
+
+    password.addEventListener('input', () => {
+      password.removeAttribute('aria-invalid');
+      if (message.textContent) message.textContent = '';
+    });
+
+    eye.addEventListener('click', () => {
+      const visible = password.type === 'password';
+      password.type = visible ? 'text' : 'password';
+      eye.setAttribute('aria-pressed', String(visible));
+      eye.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码');
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (connect.disabled) return;
+      connect.disabled = true;
+      connectSpinner.hidden = false;
+      connectLabel.textContent = '正在连接…';
+      message.textContent = '';
+      password.removeAttribute('aria-invalid');
+      try {
+        const response = await fetch('/_wingmate/login', {
+          method: 'POST',
+          body: password.value,
+        });
+        if (response.ok) {
+          location.replace('/');
+          return;
+        }
+        message.textContent = (await response.text()) || '密码不正确，请重试。';
+        password.setAttribute('aria-invalid', 'true');
+        password.focus();
+      } catch {
+        message.textContent = '无法连接主机，请检查网络。';
+      } finally {
+        connect.disabled = false;
+        connectSpinner.hidden = true;
+        connectLabel.textContent = '连接';
+      }
+    });
+    </script>
+  </body>
 </html>

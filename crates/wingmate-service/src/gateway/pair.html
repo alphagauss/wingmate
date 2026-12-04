@@ -1,140 +1,208 @@
 <!doctype html>
 <html lang="zh-CN">
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>连接 Wingmate</title>
-  <style>
-  :root {
-    color-scheme: light dark;
-    font:
-      16px system-ui,
-      sans-serif;
-    --border: light-dark(#00000029, #fff3);
-    --focus: light-dark(#4176e6, #7aaaff);
-  }
-  body {
-    display: grid;
-    min-height: 100dvh;
-    margin: 0;
-    place-items: center;
-  }
-  main {
-    margin: 1.5rem;
-    width: min(22rem, calc(100% - 3rem));
-  }
-  form {
-    display: grid;
-    gap: 0.65rem;
-    margin-top: 1rem;
-  }
-  input {
-    box-sizing: border-box;
-    width: 100%;
-    min-height: 44px;
-    padding: 0 12px;
-    border: 0.5px solid var(--border);
-    border-radius: 6px;
-    background: Canvas;
-    color: CanvasText;
-    font: inherit;
-    letter-spacing: 0.12em;
-  }
-  input:focus {
-    outline: none;
-    border-color: var(--focus);
-  }
-  button {
-    cursor: pointer;
-    font: inherit;
-    min-height: 44px;
-    border-radius: 6px;
-  }
-  #error {
-    margin: 0;
-    color: light-dark(#b42318, #ffa39e);
-  }
-  #error:empty,
-  [hidden] {
-    display: none;
-  }
-  </style>
-  <!-- The DSH mobile WebView uses this marker to display authentication pages. -->
-  <main id="loginForm">
-    <h1>连接 Wingmate</h1>
-    <p id="message" role="status">正在配对…</p>
-    <form id="codeForm" hidden>
-      <label for="code">6 位一次性配对码</label>
-      <input
-        id="code"
-        type="text"
-        inputmode="numeric"
-        autocomplete="one-time-code"
-        maxlength="12"
-        placeholder="输入主机显示的 6 位配对码"
-        required
-      >
-      <p id="error" role="alert"></p>
-      <button id="submit" type="submit">配对并连接</button>
-    </form>
-  </main>
-  <script>
-  (async () => {
-    const message = document.getElementById('message');
-    const form = document.getElementById('codeForm');
-    const input = document.getElementById('code');
-    const error = document.getElementById('error');
-    const submit = document.getElementById('submit');
-    const code = new URLSearchParams(location.search).get('auth');
-    history.replaceState(null, '', '/');
-    if (!code) {
-      message.textContent = '请在主机上生成配对链接或扫描二维码。';
-      try {
-        const identity = await fetch('/_wingmate').then((r) => r.json());
-        if (identity.transport === 'lan' && !identity.password) {
-          message.textContent =
-            '此主机未启用局域网密码。可在主机生成配对码后输入 6 位数字，或扫描配对二维码。';
-          form.hidden = false;
-          input.focus();
-          form.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            if (submit.disabled) return;
-            const digits = input.value.replace(/[\s-]+/g, '');
-            if (!/^\d{6}$/.test(digits)) {
-              error.textContent = '请输入 6 位数字配对码。';
-              return;
-            }
-            submit.disabled = true;
-            error.textContent = '';
-            try {
-              const response = await fetch('/?auth', {
-                method: 'POST',
-                body: digits,
-              });
-              if (response.ok) location.replace('/');
-              else
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>连接 Wingmate</title>
+    <link rel="stylesheet" href="/_wingmate/shell.css">
+    <style>
+    .pair-status {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    </style>
+  </head>
+  <body class="wm-page-center">
+    <!-- The DSH mobile WebView uses this marker to display authentication pages. -->
+    <main id="loginForm" class="wm-stage">
+      <header class="wm-brand">
+        <div class="wm-brand-id">
+          <img
+            class="wm-brand-logo"
+            src="/_wingmate/logo.svg"
+            width="28"
+            height="28"
+            alt=""
+          >
+          <span class="wm-brand-name">Wingmate</span>
+        </div>
+        <span id="status-badge" class="wm-badge" data-tone="accent"
+          >配对验证</span
+        >
+      </header>
+      <div class="wm-heading-block">
+        <h1 class="wm-title">连接 Wingmate</h1>
+        <div id="host-pill" class="wm-host-pill" hidden>
+          <span id="host-name" class="wm-host-pill-name"></span>
+          <span class="wm-host-pill-sep" aria-hidden="true">·</span>
+          <span id="host-kind" class="wm-host-pill-kind"></span>
+        </div>
+        <div class="pair-status">
+          <span id="pair-spinner" class="wm-spinner" aria-hidden="true"></span>
+          <p id="message" class="wm-subtitle" role="status">正在配对…</p>
+        </div>
+      </div>
+      <form id="codeForm" class="wm-form" hidden>
+        <div class="wm-field">
+          <label class="wm-label" for="code">6 位一次性配对码</label>
+          <input
+            id="code"
+            class="wm-input wm-input-otp"
+            type="text"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="12"
+            placeholder="输入主机显示的 6 位配对码"
+            required
+          >
+          <p class="wm-muted">
+            在主机「远程连接 → 局域网」中可查看 6
+            位配对码，或直接扫描配对二维码。
+          </p>
+        </div>
+        <p id="error" class="wm-alert" role="alert"></p>
+        <button
+          id="submit"
+          class="wm-btn wm-btn-primary wm-btn-block"
+          type="submit"
+        >
+          <span
+            id="submit-spinner"
+            class="wm-spinner wm-spinner-sm"
+            aria-hidden="true"
+            hidden
+          ></span>
+          <span id="submit-label">配对并连接</span>
+        </button>
+      </form>
+    </main>
+    <script>
+    (async () => {
+      const badge = document.getElementById('status-badge');
+      const hostPill = document.getElementById('host-pill');
+      const hostName = document.getElementById('host-name');
+      const hostKind = document.getElementById('host-kind');
+      const pairSpinner = document.getElementById('pair-spinner');
+      const message = document.getElementById('message');
+      const form = document.getElementById('codeForm');
+      const input = document.getElementById('code');
+      const error = document.getElementById('error');
+      const submit = document.getElementById('submit');
+      const submitSpinner = document.getElementById('submit-spinner');
+      const submitLabel = document.getElementById('submit-label');
+      const transportLabel = {
+        lan: '局域网',
+        public: '公网隧道',
+        local: '本机',
+      };
+
+      function showHost(identity) {
+        if (!identity?.name) return;
+        hostName.textContent = identity.name;
+        hostKind.textContent = transportLabel[identity.transport] ?? '局域网';
+        hostPill.hidden = false;
+      }
+
+      function setBadge(label, tone = '') {
+        badge.textContent = label;
+        if (tone) badge.dataset.tone = tone;
+        else delete badge.dataset.tone;
+      }
+
+      function formatOtp(raw) {
+        const digits = raw.replace(/\D+/g, '').slice(0, 6);
+        return digits.length > 3
+          ? `${digits.slice(0, 3)} ${digits.slice(3)}`
+          : digits;
+      }
+
+      input.addEventListener('input', () => {
+        const formatted = formatOtp(input.value);
+        if (input.value !== formatted) input.value = formatted;
+        input.removeAttribute('aria-invalid');
+        if (error.textContent) error.textContent = '';
+      });
+
+      const code = new URLSearchParams(location.search).get('auth');
+      history.replaceState(null, '', '/');
+
+      if (!code) {
+        pairSpinner.hidden = true;
+        setBadge('需要配对');
+        message.textContent = '请在主机上生成配对链接或扫描二维码。';
+        try {
+          const identity = await fetch('/_wingmate').then((r) => r.json());
+          showHost(identity);
+          if (identity.transport === 'lan' && !identity.password) {
+            setBadge('配对码登录', 'accent');
+            message.textContent =
+              '此主机未启用局域网密码，请输入 6 位一次性配对码或扫码连接。';
+            form.hidden = false;
+            input.focus();
+            form.addEventListener('submit', async (event) => {
+              event.preventDefault();
+              if (submit.disabled) return;
+              const digits = input.value.replace(/[\s-]+/g, '');
+              if (!/^\d{6}$/.test(digits)) {
+                error.textContent = '请输入 6 位数字配对码。';
+                input.setAttribute('aria-invalid', 'true');
+                input.focus();
+                return;
+              }
+              submit.disabled = true;
+              submitSpinner.hidden = false;
+              submitLabel.textContent = '正在配对…';
+              error.textContent = '';
+              input.removeAttribute('aria-invalid');
+              try {
+                const response = await fetch('/?auth', {
+                  method: 'POST',
+                  body: digits,
+                });
+                if (response.ok) {
+                  location.replace('/');
+                  return;
+                }
                 error.textContent =
                   (await response.text()) ||
                   '配对码无效或已失效，请在主机重新生成。';
-            } catch {
-              error.textContent = '无法连接主机，请检查网络。';
-            } finally {
-              submit.disabled = false;
-            }
-          });
-        }
-      } catch {}
-      return;
-    }
-    try {
-      const response = await fetch('/?auth', { method: 'POST', body: code });
-      if (!response.ok) {
-        message.textContent = '配对未成功，请从主机获取新的链接。';
+                input.setAttribute('aria-invalid', 'true');
+                input.focus();
+              } catch {
+                error.textContent = '无法连接主机，请检查网络。';
+              } finally {
+                submit.disabled = false;
+                submitSpinner.hidden = true;
+                submitLabel.textContent = '配对并连接';
+              }
+            });
+          }
+        } catch {}
         return;
       }
-      location.replace('/');
-    } catch {
-      message.textContent = '无法连接主机，请检查网络并重新打开配对链接。';
-    }
-  })();
-  </script>
+
+      fetch('/_wingmate')
+        .then((r) => (r.ok ? r.json() : null))
+        .then(showHost)
+        .catch(() => {});
+
+      try {
+        const response = await fetch('/?auth', { method: 'POST', body: code });
+        if (!response.ok) {
+          pairSpinner.hidden = true;
+          setBadge('配对失败', 'danger');
+          message.textContent = '配对未成功，请从主机获取新的配对链接。';
+          return;
+        }
+        location.replace('/');
+      } catch {
+        pairSpinner.hidden = true;
+        setBadge('连接异常', 'danger');
+        message.textContent = '无法连接主机，请检查网络并重新打开配对链接。';
+      }
+    })();
+    </script>
+  </body>
 </html>

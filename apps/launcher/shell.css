@@ -1,0 +1,976 @@
+/* Wingmate 独立页面共享视觉体系：对齐 DSH 0.2.2 语义 Token、极细描边、超椭圆圆角与低重绘动效约束。 */
+
+:root {
+  color-scheme: light dark;
+  --dsw-font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial,
+    sans-serif;
+  --ds-font-family-code:
+    "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono",
+    Menlo, Courier, "PingFang SC", "Microsoft YaHei";
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration: 0.2s;
+  --ds-transition-duration-fast: 0.1s;
+  --dsw-radius-xs: 4px;
+  --dsw-radius-sm: 8px;
+  --dsw-radius-md: 12px;
+  --dsw-radius-lg: 16px;
+  --dsw-radius-xl: 20px;
+  --dsw-focus-ring-width: 2px;
+
+  --dsw-alias-bg-base: light-dark(#ffffff, #151517);
+  --dsw-alias-bg-layer-1: light-dark(#ffffff, #232324);
+  --dsw-alias-bg-layer-2: light-dark(#ffffff, #2c2c2e);
+  --dsw-alias-bg-layer-3: light-dark(#ffffff, #353638);
+  --dsw-alias-bg-module-platform: light-dark(#f9fafb, #353638);
+  --dsw-alias-settings-card-fill: light-dark(#ffffff, #232324);
+  --dsw-alias-settings-card-stroke: var(--dsw-alias-border-l2);
+  --wm-surface-subtle: light-dark(#f9fafb, #232324);
+  --wm-surface-code: light-dark(#f9fafb, #1d1d20);
+  --wm-surface-input: light-dark(#ffffff, #232324);
+  --wm-surface-input-inset: light-dark(#ffffff, #1b1b1d);
+  --wm-surface-modal: light-dark(#ffffff, #2c2c2e);
+
+  --dsw-alias-label-primary: light-dark(#0f1115, #f9fafb);
+  --dsw-alias-label-secondary: light-dark(#61666b, #cfd3d6);
+  --dsw-alias-label-tertiary: light-dark(#81858c, #adb2b8);
+  --dsw-alias-label-primary-foreground: light-dark(#ffffff, #0f1115);
+
+  --dsw-alias-border-l1: light-dark(
+    rgba(0, 0, 0, 0.06),
+    rgba(255, 255, 255, 0.06)
+  );
+  --dsw-alias-border-l2: light-dark(
+    rgba(0, 0, 0, 0.1),
+    rgba(255, 255, 255, 0.12)
+  );
+  --dsw-alias-border-l3: light-dark(
+    rgba(0, 0, 0, 0.12),
+    rgba(255, 255, 255, 0.16)
+  );
+  --dsw-alias-border-l4: light-dark(
+    rgba(0, 0, 0, 0.16),
+    rgba(255, 255, 255, 0.2)
+  );
+
+  --dsw-alias-brand-primary: light-dark(#0f1115, #f9fafb);
+  --dsw-alias-button-primary-fill: var(--dsw-alias-brand-primary);
+  --dsw-alias-button-primary-hover: light-dark(#43454a, #ebeef2);
+  --dsw-alias-interactive-bg-hover: light-dark(
+    rgba(38, 49, 72, 0.06),
+    rgba(255, 255, 255, 0.08)
+  );
+  --dsw-alias-interactive-bg-active: light-dark(
+    rgba(38, 49, 72, 0.1),
+    rgba(255, 255, 255, 0.14)
+  );
+
+  --dsw-alias-state-business-primary: light-dark(#4176e6, #7aaaff);
+  --dsw-alias-state-business-bg: light-dark(#edf3fe, rgba(122, 170, 255, 0.14));
+  --dsw-alias-state-error-primary: light-dark(#ec1313, #f25a5a);
+  --dsw-alias-state-error-bg: light-dark(#fef2f2, rgba(242, 90, 90, 0.14));
+  --dsw-alias-state-success-primary: light-dark(#15803d, #4ed17e);
+  --dsw-alias-state-success-bg: light-dark(#edf9f1, rgba(34, 197, 94, 0.14));
+  --dsw-alias-state-warning-primary: light-dark(#b45309, #f7ad31);
+  --dsw-alias-state-warning-bg: light-dark(#fef5e7, rgba(247, 173, 49, 0.14));
+  --dsw-alias-link: var(--dsw-alias-state-business-primary);
+
+  --wm-shadow-card: light-dark(0 1px 2px rgba(15, 17, 21, 0.03), none);
+  --wm-shadow-modal: light-dark(
+    0 16px 40px rgba(15, 17, 21, 0.14),
+    0 16px 48px rgba(0, 0, 0, 0.56)
+  );
+  --wm-backdrop: light-dark(rgba(15, 17, 21, 0.36), rgba(0, 0, 0, 0.62));
+}
+
+html[data-wingmate-home-titlebar="light"],
+html[data-theme="light"] {
+  color-scheme: light;
+}
+
+html[data-wingmate-home-titlebar="dark"],
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+html[data-wingmate-home-titlebar="system"],
+html[data-remote-launcher] {
+  color-scheme: light dark;
+}
+
+@supports (corner-shape: superellipse(1.5)) {
+  :root {
+    --dsw-corner-shape: superellipse(1.5);
+  }
+  *,
+  ::before,
+  ::after {
+    corner-shape: var(--dsw-corner-shape);
+  }
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 居中单任务画布（启动页、密码登录、配对页） */
+body.wm-page-center {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: calc(28px + var(--wingmate-titlebar-height, 0px)) 24px
+    calc(36px + env(safe-area-inset-bottom, 0px));
+}
+
+/* 流式单栏画布（我的主机列表页） */
+body.wm-page-flow {
+  min-height: 100dvh;
+  padding: calc(36px + var(--wingmate-titlebar-height, 0px)) 20px
+    calc(36px + env(safe-area-inset-bottom, 0px));
+}
+
+.wm-container {
+  width: min(100%, 560px);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* 开放画布单任务容器（启动页、密码登录、配对页）：去外框直落画布 */
+.wm-stage {
+  width: min(100%, 368px);
+  padding: 4px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.wm-stage-wide {
+  width: min(100%, 420px);
+}
+
+/* 极简过渡态：与 DSH 官方 boot 启动屏同频 */
+.wm-stage[data-surface="minimal"] {
+  width: min(100%, 340px);
+  align-items: center;
+  text-align: center;
+  gap: 16px;
+}
+
+/* 主卡片：用于多区块管理页，对齐 DSH SettingsCard 柔和细描边 */
+.wm-card {
+  width: min(100%, 420px);
+  padding: 28px;
+  border: 0.5px solid var(--dsw-alias-settings-card-stroke);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--dsw-alias-settings-card-fill);
+  box-shadow: var(--wm-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.wm-card-wide {
+  width: min(100%, 460px);
+}
+
+.wm-card-full {
+  width: 100%;
+  padding: 20px;
+  gap: 14px;
+}
+
+/* 品牌头 */
+.wm-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wm-brand-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wm-brand-logo {
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.wm-brand-name {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--dsw-alias-label-primary);
+}
+
+.wm-stage[data-surface="minimal"] .wm-brand {
+  justify-content: center;
+}
+
+.wm-stage[data-surface="minimal"] .wm-brand-id {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wm-stage[data-surface="minimal"] .wm-brand-logo {
+  width: 44px;
+  height: 44px;
+}
+
+.wm-stage[data-surface="minimal"] .wm-brand-name {
+  font-size: 16px;
+  letter-spacing: 0.04em;
+}
+
+/* 标题与副文案 */
+.wm-heading-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wm-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.wm-subtitle {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  overflow-wrap: anywhere;
+}
+
+.wm-muted {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+/* 状态胶囊与主机身份胶囊 */
+.wm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--wm-surface-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.wm-badge[data-tone="accent"] {
+  color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-state-business-bg);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-business-primary) 24%,
+    transparent
+  );
+}
+
+.wm-badge[data-tone="warning"] {
+  color: var(--dsw-alias-state-warning-primary);
+  background: var(--dsw-alias-state-warning-bg);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-warning-primary) 26%,
+    transparent
+  );
+}
+
+.wm-badge[data-tone="danger"] {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-state-error-bg);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 26%,
+    transparent
+  );
+}
+
+.wm-badge[data-tone="success"] {
+  color: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-bg);
+  border-color: color-mix(
+    in srgb,
+    var(--dsw-alias-state-success-primary) 26%,
+    transparent
+  );
+}
+
+.wm-host-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--wm-surface-subtle);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.wm-host-pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+}
+
+.wm-host-pill-sep {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.wm-host-pill-kind {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* DSH 同款锥形弧线旋转环 */
+.wm-spinner {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  corner-shape: round;
+  border: 2px solid var(--dsw-alias-border-l2);
+  animation: wm-spin 0.8s linear infinite;
+}
+
+.wm-spinner::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: conic-gradient(
+    var(--dsw-alias-brand-primary) 78deg,
+    transparent 0
+  );
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 2px),
+    #000 0
+  );
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 0);
+}
+
+.wm-spinner-sm {
+  width: 14px;
+  height: 14px;
+  border-width: 1.75px;
+  border-color: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+.wm-spinner-sm::after {
+  inset: -1.75px;
+  background: conic-gradient(currentColor 90deg, transparent 0);
+  -webkit-mask: radial-gradient(
+    farthest-side,
+    transparent calc(100% - 1.75px),
+    #000 0
+  );
+  mask: radial-gradient(farthest-side, transparent calc(100% - 1.75px), #000 0);
+}
+
+@keyframes wm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 细轨不定进度条：仅过渡 transform，零重排 */
+.wm-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-border-l2);
+}
+
+.wm-progress-fill {
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-state-business-primary);
+  animation: wm-progress-slide 1.25s var(--ds-ease-in-out) infinite;
+}
+
+@keyframes wm-progress-slide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(290%);
+  }
+}
+
+/* 内嵌次级表面 */
+.wm-inset {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+/* 表单与输入框 */
+.wm-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.wm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wm-label {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.wm-input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  background: var(--wm-surface-input);
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  transition:
+    border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.wm-input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.wm-input:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
+}
+
+.wm-input[aria-invalid="true"] {
+  border-color: var(--dsw-alias-state-error-primary);
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+
+.wm-input::-ms-reveal {
+  display: none;
+}
+
+.wm-card .wm-input {
+  background: var(--wm-surface-input-inset);
+}
+
+/* 6 位一次性配对码专用单输入框（居中大号等宽 + 3+3 视觉分组） */
+.wm-input-otp {
+  height: 52px;
+  padding: 0 14px;
+  text-align: center;
+  font-family: var(--ds-font-family-code);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.22em;
+  background: var(--wm-surface-subtle);
+}
+
+.wm-input-otp:focus {
+  background: var(--wm-surface-input);
+}
+
+.wm-input-otp::placeholder {
+  font-family: var(--dsw-font-family);
+  font-size: 14px;
+  font-weight: 400;
+  letter-spacing: normal;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* 密码输入与显隐眼睛按钮 */
+.wm-password-field {
+  position: relative;
+  min-width: 0;
+}
+
+.wm-password-field .wm-input {
+  padding-right: 44px;
+}
+
+.wm-password-eye {
+  position: absolute;
+  inset: 3px 3px 3px auto;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  transition:
+    background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.wm-password-eye svg {
+  width: 18px;
+  height: 18px;
+}
+
+.wm-password-eye[aria-pressed="false"] .wm-eye-slash {
+  display: none;
+}
+
+.wm-password-eye:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-alias-state-business-primary);
+  outline-offset: 1px;
+}
+
+/* 按钮体系：对齐 DSH Button */
+.wm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wm-actions-end {
+  justify-content: flex-end;
+}
+
+.wm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex: none;
+  height: 38px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l4);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    opacity var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    box-shadow var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.wm-btn:active:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.wm-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wm-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+}
+
+.wm-btn-primary {
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  box-shadow: none;
+}
+
+.wm-btn-primary:active:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+  opacity: 0.9;
+}
+
+.wm-btn-danger {
+  background: var(--dsw-alias-state-error-primary);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.wm-btn-danger:active:not(:disabled) {
+  opacity: 0.88;
+}
+
+.wm-btn-danger-outline {
+  color: var(--dsw-alias-state-error-primary);
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(in srgb, var(--dsw-alias-state-error-primary) 34%, transparent);
+}
+
+.wm-btn-subtle {
+  background: var(--dsw-alias-bg-module-platform);
+  box-shadow: none;
+}
+
+.wm-btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: 12px;
+}
+
+.wm-btn-block {
+  width: 100%;
+  height: 42px;
+  font-size: 14px;
+}
+
+/* 悬停态严格限定在有悬停能力的指针设备 */
+@media (hover: hover) {
+  .wm-btn:hover:not(:disabled) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+  .wm-btn-primary:hover:not(:disabled) {
+    background: var(--dsw-alias-button-primary-hover);
+  }
+  .wm-btn-danger:hover:not(:disabled) {
+    background: color-mix(
+      in srgb,
+      var(--dsw-alias-state-error-primary) 88%,
+      var(--dsw-alias-label-primary)
+    );
+  }
+  .wm-btn-danger-outline:hover:not(:disabled) {
+    background: var(--dsw-alias-state-error-bg);
+  }
+  .wm-password-eye:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+  .wm-link:hover {
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+  .wm-disclosure summary:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+/* 链接 */
+.wm-link {
+  color: var(--dsw-alias-link);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.wm-link:focus-visible {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  outline: none;
+}
+
+/* 错误提示条 */
+.wm-alert {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-state-error-bg);
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.wm-alert:empty {
+  display: none;
+}
+
+/* 折叠诊断详情 */
+.wm-disclosure {
+  min-width: 0;
+}
+
+.wm-disclosure summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  transition: color var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.wm-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.wm-disclosure summary:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid
+    var(--dsw-alias-state-business-primary);
+  outline-offset: 2px;
+  border-radius: var(--dsw-radius-xs);
+}
+
+.wm-chevron {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 160ms var(--ds-ease-in-out);
+}
+
+.wm-disclosure[open] > summary .wm-chevron {
+  transform: rotate(180deg);
+}
+
+.wm-disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.wm-code-block {
+  margin: 0;
+  max-height: 180px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-sm);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  background: var(--wm-surface-code);
+  color: var(--dsw-alias-label-secondary);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-border-l3) transparent;
+}
+
+.wm-code-inline {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 模态对话框：对齐 DSH Modal */
+.wm-dialog {
+  width: min(380px, calc(100vw - 32px));
+  max-width: none;
+  margin: auto;
+  padding: 24px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-xl);
+  background: var(--wm-surface-modal);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--wm-shadow-modal);
+}
+
+.wm-dialog::backdrop {
+  background: var(--wm-backdrop);
+}
+
+.wm-dialog[open] {
+  animation: wm-dialog-in 160ms var(--ds-ease-in-out);
+}
+
+@keyframes wm-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+.wm-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.wm-dialog-body {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.wm-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+/* 窄屏移动端适配（390px 基线） */
+@media (max-width: 480px) {
+  body.wm-page-center {
+    padding: calc(24px + var(--wingmate-titlebar-height, 0px)) 24px
+      calc(32px + env(safe-area-inset-bottom, 0px));
+  }
+  body.wm-page-flow {
+    padding: calc(20px + var(--wingmate-titlebar-height, 0px)) 16px
+      calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+  .wm-stage {
+    gap: 18px;
+  }
+  .wm-card {
+    padding: 20px;
+    border-radius: var(--dsw-radius-lg);
+    gap: 16px;
+  }
+  .wm-card-full {
+    padding: 16px;
+  }
+  .wm-title {
+    font-size: 17px;
+    line-height: 24px;
+  }
+  .wm-input-otp {
+    height: 48px;
+    font-size: 20px;
+    letter-spacing: 0.18em;
+  }
+  .wm-dialog {
+    padding: 20px;
+    border-radius: var(--dsw-radius-lg);
+  }
+  .wm-dialog-footer .wm-btn {
+    flex: 1 1 0;
+  }
+}
+
+/* 触控设备防自动缩放与最小触控目标 */
+@media (pointer: coarse) {
+  .wm-input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .wm-input-otp {
+    font-size: 22px;
+    min-height: 52px;
+  }
+  .wm-btn {
+    min-height: 42px;
+  }
+  .wm-btn-sm {
+    min-height: 36px;
+  }
+  .wm-password-eye {
+    width: 40px;
+  }
+}
+
+/* 减少动态效果完整降级 */
+@media (prefers-reduced-motion: reduce) {
+  .wm-spinner,
+  .wm-progress-fill,
+  .wm-dialog[open] {
+    animation: none;
+  }
+  .wm-btn,
+  .wm-input,
+  .wm-password-eye,
+  .wm-chevron,
+  .wm-disclosure summary {
+    transition: none;
+  }
+}
