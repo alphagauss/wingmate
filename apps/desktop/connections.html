@@ -69,12 +69,32 @@
     max-height: min(560px, calc(100dvh - var(--panel-top) - 8px));
     padding: 14px;
     overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
     color: inherit;
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 12px;
     box-shadow: 0 8px 28px light-dark(#0f111533, #0008);
     transform-origin: top right;
+  }
+  dialog::-webkit-scrollbar,
+  #share-address-options::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  dialog::-webkit-scrollbar-track,
+  #share-address-options::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  dialog::-webkit-scrollbar-thumb,
+  #share-address-options::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: light-dark(#00000024, #ffffff2e);
+  }
+  dialog::-webkit-scrollbar-thumb:hover,
+  #share-address-options::-webkit-scrollbar-thumb:hover {
+    background: light-dark(#0000003d, #ffffff47);
   }
   dialog::backdrop {
     background: transparent;
@@ -421,6 +441,19 @@
     font-weight: 500;
     white-space: nowrap;
   }
+  .share-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  #share-toggle {
+    min-height: 27px;
+    padding: 0 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
   #local-pair[aria-disabled="true"] {
     color: var(--accent);
     background: var(--selected);
@@ -577,26 +610,6 @@
     width: 124px;
     height: 124px;
   }
-  .pairing-collapsed {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 7px 10px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: light-dark(#f8f9fb, #232427);
-  }
-  .pairing-collapsed button,
-  .pairing-toggle {
-    min-height: 24px;
-    padding: 0 8px;
-    border-radius: 6px;
-    font-size: 12px;
-  }
-  .pairing-toggle {
-    margin-inline-start: auto;
-  }
   .lan-pairing-card {
     display: grid;
     gap: 8px;
@@ -608,8 +621,11 @@
   .lan-pairing-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
+  }
+  .lan-pairing-foot {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
   }
   .pairing-countdown {
     font-variant-numeric: tabular-nums;
@@ -618,6 +634,10 @@
     padding-top: 8px;
     border-top: 1px solid var(--line);
     min-width: 0;
+  }
+  #share-pin-row[hidden] + .lan-pairing-target {
+    padding-top: 0;
+    border-top: 0;
   }
   .lan-pairing-body {
     display: grid;
@@ -763,11 +783,13 @@
     inset-inline: 0;
     top: calc(100% + 4px);
     display: grid;
-    gap: 2px;
-    max-height: 176px;
+    gap: 1px;
+    max-height: 164px;
     overflow: auto;
     overscroll-behavior: contain;
-    padding: 4px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line) transparent;
+    padding: 3px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
@@ -775,12 +797,14 @@
   }
   #share-address-options button {
     display: grid;
-    gap: 2px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+    justify-content: stretch;
     justify-items: stretch;
     width: 100%;
-    min-height: 28px;
+    min-height: 24px;
     min-width: 0;
-    padding: 5px 7px;
+    padding: 3px 8px;
     border-radius: 6px;
     background: transparent;
     text-align: start;
@@ -803,26 +827,31 @@
     background: light-dark(#dbe6ff, #3f4970);
   }
   .lan-option-main {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto 14px;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
+    width: 100%;
     min-width: 0;
   }
-  .lan-option-meta {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex: none;
+  .lan-option-main .lan-addr-ip {
+    grid-column: 1;
+    justify-self: start;
+  }
+  .lan-option-main .lan-addr-kind {
+    grid-column: 2;
+    justify-self: end;
   }
   .lan-option-check {
-    display: none;
+    grid-column: 3;
+    visibility: hidden;
+    text-align: center;
     color: var(--accent);
     font-size: 12px;
     font-weight: 600;
   }
   #share-address-options button[aria-pressed="true"] .lan-option-check {
-    display: inline;
+    visibility: visible;
   }
   .lan-option-name {
     min-width: 0;
@@ -830,6 +859,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 11px;
+    line-height: 1.35;
     color: var(--muted);
   }
   #share-copy,
@@ -1831,12 +1861,15 @@
       </div>
       <div class="row share-row">
         <p id="share-status" class="muted" role="status"></p>
-        <button id="share-enable" class="share-action" type="button" hidden
-          >开启分享</button
-        >
-        <button id="share-pair" class="share-action" type="button" hidden
-          >生成配对码</button
-        >
+        <div class="share-actions">
+          <button id="share-enable" class="share-action" type="button" hidden
+            >开启分享</button
+          >
+          <button id="share-pair" class="share-action" type="button" hidden
+            >生成配对码</button
+          >
+          <button id="share-toggle" type="button" hidden>收起</button>
+        </div>
       </div>
       <form id="lan-password-form" autocomplete="off" hidden>
         <div class="row" id="lan-password-row">
@@ -1863,27 +1896,18 @@
         </div>
       </form>
       <div id="share-result" hidden>
-        <div id="share-collapsed" class="pairing-collapsed" hidden>
-          <span
-            id="share-collapsed-status"
-            class="muted pairing-countdown"
-          ></span>
-          <button id="share-expand" type="button">展开</button>
-        </div>
         <div id="share-card" class="lan-pairing-card">
-          <div class="lan-pairing-head">
-            <div id="share-pin-row" class="pairing-pin-row" hidden>
-              <span class="muted">配对码</span>
-              <code id="share-pin" class="pairing-pin"></code>
-              <button id="share-pin-copy" type="button" aria-live="polite"
-                >复制</button
-              >
-            </div>
-            <button id="share-collapse" class="pairing-toggle" type="button"
-              >收起</button
+          <div
+            id="share-pin-row"
+            class="lan-pairing-head pairing-pin-row"
+            hidden
+          >
+            <span class="muted">配对码</span>
+            <code id="share-pin" class="pairing-pin"></code>
+            <button id="share-pin-copy" type="button" aria-live="polite"
+              >复制</button
             >
           </div>
-          <p id="share-expiry" class="muted pairing-countdown"></p>
           <div class="lan-pairing-target">
             <div id="share-address" class="lan-addr-static" hidden>
               <code class="lan-addr-ip"></code>
@@ -1932,6 +1956,10 @@
               >
             </div>
           </div>
+          <p
+            id="share-expiry"
+            class="muted lan-pairing-foot pairing-countdown"
+          ></p>
         </div>
         <p id="share-link" class="pairing-address" hidden></p>
       </div>

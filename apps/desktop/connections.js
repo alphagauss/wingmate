@@ -20,12 +20,8 @@ const localPair = document.getElementById('local-pair');
 const shareStatus = document.getElementById('share-status');
 const shareEnable = document.getElementById('share-enable');
 const sharePair = document.getElementById('share-pair');
+const shareToggle = document.getElementById('share-toggle');
 const shareResult = document.getElementById('share-result');
-const shareCollapsed = document.getElementById('share-collapsed');
-const shareCollapsedStatus = document.getElementById('share-collapsed-status');
-const shareExpand = document.getElementById('share-expand');
-const shareCard = document.getElementById('share-card');
-const shareCollapse = document.getElementById('share-collapse');
 const shareExpiry = document.getElementById('share-expiry');
 const shareLink = document.getElementById('share-link');
 const shareCode = document.getElementById('share-code');
@@ -605,14 +601,15 @@ const sharePanel = document.getElementById('share');
 let sharePoll;
 let shareRequest = 0;
 let shareBusy = false;
+let shareAutoRefreshing = false;
 let lanPairingId;
 let lanPairingExpires;
 
-async function updateShare(action = 'status') {
+async function updateShare(action = 'status', { silent = false } = {}) {
   clearTimeout(sharePoll);
   const request = ++shareRequest;
   shareBusy = action !== 'status';
-  if (action === 'pair') renderPairings([]);
+  if (action === 'pair' && !silent) renderPairings([]);
   try {
     const status = await invoke('local_share', { command: { action } });
     if (request !== shareRequest) return;
@@ -631,6 +628,7 @@ async function updateShare(action = 'status') {
     )
       renderLanPassword(status.lan_password_enabled);
     if (action === 'pair') {
+      shareAutoRefreshing = false;
       lanPairingId = status.lan_pairing_id;
       lanPairingExpires = status.pairing_expires_at;
       renderPairings(
@@ -638,24 +636,37 @@ async function updateShare(action = 'status') {
         status.lan_endpoints ?? [],
         status.pairing_code,
       );
-    } else if (
-      selectedPairing &&
-      (!status.address ||
-        lanPairingExpires * 1000 <= Date.now() ||
-        (lanPairingId && lanPairingId !== status.lan_pairing_id))
-    ) {
-      renderPairings([]);
+    } else if (selectedPairing) {
+      if (!status.address) {
+        renderPairings([]);
+      } else {
+        const nearExpiry =
+          Boolean(lanPairingExpires) &&
+          lanPairingExpires * 1000 - Date.now() <= 2000;
+        const expiredNow =
+          Boolean(lanPairingExpires) && lanPairingExpires * 1000 <= Date.now();
+        const idChanged =
+          Boolean(lanPairingId) && lanPairingId !== status.lan_pairing_id;
+        if (expiredNow || (nearExpiry && !status.lan_pairing_id)) {
+          if (canAutoRefreshShare()) refreshLanPairing();
+          else renderPairings([]);
+        } else if (idChanged) {
+          renderPairings([]);
+        }
+      }
     }
   } catch (error) {
     if (request === shareRequest) {
-      if (action !== 'status') throw error;
-      shareStatus.textContent = '无法读取分享状态';
+      shareAutoRefreshing = false;
+      if (action !== 'status' && !silent) throw error;
+      if (action === 'status') shareStatus.textContent = '无法读取分享状态';
       renderPairings([]);
       report(error);
     }
   } finally {
     if (request === shareRequest) {
       shareBusy = false;
+      shareAutoRefreshing = false;
       if (!sharePanel.hidden) sharePoll = setTimeout(updateShare, 1500);
     }
   }
@@ -818,38 +829,67 @@ function stopShareCountdown() {
   shareCountdownTimer = undefined;
 }
 
+function canAutoRefreshShare() {
+  return Boolean(
+    selectedPairing &&
+      !shareAutoRefreshing &&
+      !shareBusy &&
+      !sharePanel.hidden &&
+      !sharePairingCollapsed &&
+      !closing &&
+      !document.hidden,
+  );
+}
+
+function refreshLanPairing() {
+  if (!canAutoRefreshShare()) return;
+  shareAutoRefreshing = true;
+  stopShareCountdown();
+  shareExpiry.textContent = '正在刷新配对码、二维码与链接…';
+  void updateShare('pair', { silent: true });
+}
+
 function syncShareCountdown() {
   if (!selectedPairing || !lanPairingExpires) {
     stopShareCountdown();
     shareExpiry.textContent = '';
-    shareCollapsedStatus.textContent = '';
+    return;
+  }
+  if (shareAutoRefreshing) {
+    stopShareCountdown();
+    shareExpiry.textContent = '正在刷新配对码、二维码与链接…';
     return;
   }
   const expiry = formatExpiry(lanPairingExpires);
   if (expiry.expired) {
-    renderPairings([]);
+    if (canAutoRefreshShare()) refreshLanPairing();
+    else renderPairings([]);
     return;
   }
-  shareExpiry.textContent = `可用一次 · ${expiry.text}`;
-  shareCollapsedStatus.textContent = `配对码已收起 · ${expiry.text}`;
-  if (!sharePanel.hidden && expiry.countdown && !shareCountdownTimer) {
+  const subject = sharePairingCode ? '配对码、二维码与链接' : '二维码与链接';
+  shareExpiry.textContent = `${subject}可用一次 · ${expiry.text}`;
+  const visible = !sharePanel.hidden && !sharePairingCollapsed;
+  if (visible && expiry.countdown && !shareCountdownTimer) {
     shareCountdownTimer = setInterval(syncShareCountdown, 1000);
-  } else if (sharePanel.hidden || !expiry.countdown) {
+  } else if (!visible || !expiry.countdown) {
     stopShareCountdown();
   }
 }
 
-function setShareCollapsed(collapsed, moveFocus = false) {
+function setShareCollapsed(collapsed) {
   sharePairingCollapsed = Boolean(collapsed);
-  shareCollapsed.hidden = !sharePairingCollapsed;
-  shareCard.hidden = sharePairingCollapsed;
+  const hasPairing = Boolean(selectedPairing);
+  shareResult.hidden = !hasPairing || sharePairingCollapsed;
+  shareToggle.hidden = !hasPairing;
+  shareToggle.textContent = sharePairingCollapsed ? '展开' : '收起';
+  shareToggle.setAttribute('aria-expanded', String(!sharePairingCollapsed));
   if (sharePairingCollapsed) {
     shareAddressPicker.open = false;
     shareLink.hidden = true;
     shareLink.textContent = '';
-  }
-  if (moveFocus) {
-    (sharePairingCollapsed ? shareExpand : shareCollapse).focus();
+    stopShareCountdown();
+  } else if (hasPairing) {
+    syncShareCountdown();
   }
 }
 
@@ -906,14 +946,12 @@ function renderPairings(entries, endpoints = [], pairingCode = '') {
     const tooltip = [address, full].filter(Boolean).join(' · ');
     return { ...entry, address, kind, name, tooltip };
   });
-  shareResult.hidden = !pairings.length;
   sharePair.textContent = pairings.length ? '重新生成' : '生成配对码';
   if (!pairings.length) {
     lanPairingId = undefined;
     lanPairingExpires = undefined;
     stopShareCountdown();
   }
-  setShareCollapsed(false);
   shareAddressPicker.open = false;
   shareAddressPicker.hidden = pairings.length < 2;
   shareAddress.hidden = !shareAddressPicker.hidden;
@@ -929,20 +967,15 @@ function renderPairings(entries, endpoints = [], pairingCode = '') {
       const ip = document.createElement('code');
       ip.className = 'lan-addr-ip';
       ip.textContent = pairing.address;
-      const meta = document.createElement('span');
-      meta.className = 'lan-option-meta';
-      if (pairing.kind) {
-        const kind = document.createElement('span');
-        kind.className = 'lan-addr-kind';
-        kind.textContent = pairing.kind;
-        meta.append(kind);
-      }
+      const kind = document.createElement('span');
+      kind.className = 'lan-addr-kind';
+      kind.textContent = pairing.kind;
+      kind.hidden = !pairing.kind;
       const check = document.createElement('span');
       check.className = 'lan-option-check';
       check.setAttribute('aria-hidden', 'true');
       check.textContent = '✓';
-      meta.append(check);
-      main.append(ip, meta);
+      main.append(ip, kind, check);
       option.append(main);
       if (pairing.name) {
         const name = document.createElement('span');
@@ -962,14 +995,21 @@ function renderPairings(entries, endpoints = [], pairingCode = '') {
     pairings.find((pairing) => pairing.address === previousAddress) ??
       pairings[0],
   );
+  setShareCollapsed(false);
 }
 
-shareCollapse.addEventListener('click', () => setShareCollapsed(true, true));
-shareExpand.addEventListener('click', () => {
+shareToggle.addEventListener('click', () => {
   if (!selectedPairing) return;
-  syncShareCountdown();
-  if (!selectedPairing) return;
-  setShareCollapsed(false, true);
+  if (sharePairingCollapsed) {
+    const expiry = formatExpiry(lanPairingExpires);
+    if (expiry.expired) {
+      renderPairings([]);
+      return;
+    }
+    setShareCollapsed(false);
+  } else {
+    setShareCollapsed(true);
+  }
 });
 
 shareAddressPicker.addEventListener('keydown', (event) => {
@@ -1141,6 +1181,7 @@ let tunnelMode;
 let tunnelPairing;
 let tunnelPoll;
 let tunnelCountdownTimer;
+let tunnelAutoRefreshing = false;
 let tunnelRequest = 0;
 let tunnelBusy = false;
 let tunnelReadError;
@@ -1160,26 +1201,56 @@ function stopTunnelCountdown() {
   tunnelCountdownTimer = undefined;
 }
 
+function canAutoRefreshTunnel() {
+  return Boolean(
+    tunnelPairing &&
+      !tunnelPairing.named &&
+      !tunnelAutoRefreshing &&
+      !tunnelBusy &&
+      !tunnelPanel.hidden &&
+      !closing &&
+      !document.hidden &&
+      tunnel?.url &&
+      tunnel.mode === 'quick',
+  );
+}
+
+function refreshTunnelPairing() {
+  if (!canAutoRefreshTunnel()) return;
+  tunnelAutoRefreshing = true;
+  stopTunnelCountdown();
+  tunnelPairExpiry.textContent = '正在刷新二维码与链接…';
+  void updateTunnel({ action: 'tunnel_pair' }, { silent: true });
+}
+
 function syncTunnelCountdown() {
   if (!tunnelPairing) {
     stopTunnelCountdown();
     tunnelPairExpiry.textContent = '';
     return;
   }
+  if (tunnelAutoRefreshing) {
+    stopTunnelCountdown();
+    tunnelPairExpiry.textContent = '正在刷新二维码与链接…';
+    return;
+  }
   if (tunnelPairing.named && !tunnelPairing.expires) {
     stopTunnelCountdown();
-    tunnelPairExpiry.textContent = '可用一次';
+    tunnelPairExpiry.textContent = '二维码与链接可用一次';
     return;
   }
   const expiry = formatExpiry(tunnelPairing.expires);
   if (expiry.expired) {
-    showTunnelPairing(null);
-    renderTunnel();
+    if (canAutoRefreshTunnel()) refreshTunnelPairing();
+    else {
+      showTunnelPairing(null);
+      renderTunnel();
+    }
     return;
   }
   tunnelPairExpiry.textContent = expiry.text
-    ? `可用一次 · ${expiry.text}`
-    : '可用一次';
+    ? `二维码与链接可用一次 · ${expiry.text}`
+    : '二维码与链接可用一次';
   if (!tunnelPanel.hidden && expiry.countdown && !tunnelCountdownTimer) {
     tunnelCountdownTimer = setInterval(syncTunnelCountdown, 1000);
   } else if (tunnelPanel.hidden || !expiry.countdown) {
@@ -1296,14 +1367,17 @@ function renderTunnel() {
     control.disabled = tunnelBusy;
 }
 
-async function updateTunnel(command = { action: 'status' }) {
+async function updateTunnel(
+  command = { action: 'status' },
+  { silent = false } = {},
+) {
   clearTimeout(tunnelPoll);
   const id = ++tunnelRequest;
   if (command.action !== 'status') {
     tunnelBusy = true;
-    showTunnelPairing(null);
+    if (!silent) showTunnelPairing(null);
     message.textContent = '';
-    renderTunnel();
+    if (!silent) renderTunnel();
   }
   try {
     const status = await invoke('local_share', { command });
@@ -1313,28 +1387,49 @@ async function updateTunnel(command = { action: 'status' }) {
     tunnel = status.tunnel;
     tunnelInviteExpires = status.tunnel_invite_expires_at;
     if (command.action === 'tunnel_pair' && status.pairings?.[0]) {
+      tunnelAutoRefreshing = false;
       showTunnelPairing({
         ...status.pairings[0],
         id: status.tunnel_pairing_id,
         expires: status.pairing_expires_at,
         named: tunnel.mode === 'named',
       });
-    } else if (
-      tunnelPairing &&
-      (tunnelPairing.expires * 1000 <= Date.now() ||
-        (tunnelPairing.id && tunnelPairing.id !== status.tunnel_pairing_id) ||
-        (tunnelPairing.named && tunnelInviteExpires !== tunnelPairing.expires))
-    )
-      showTunnelPairing(null);
+    } else if (tunnelPairing) {
+      const nearExpiry =
+        Boolean(tunnelPairing.expires) &&
+        tunnelPairing.expires * 1000 - Date.now() <= 2000;
+      const expiredNow =
+        Boolean(tunnelPairing.expires) &&
+        tunnelPairing.expires * 1000 <= Date.now();
+      const idChanged =
+        Boolean(tunnelPairing.id) &&
+        tunnelPairing.id !== status.tunnel_pairing_id;
+      const namedChanged =
+        tunnelPairing.named && tunnelInviteExpires !== tunnelPairing.expires;
+      if (
+        !tunnelPairing.named &&
+        (expiredNow || (nearExpiry && !status.tunnel_pairing_id))
+      ) {
+        if (canAutoRefreshTunnel()) refreshTunnelPairing();
+        else showTunnelPairing(null);
+      } else if (expiredNow || idChanged || namedChanged) {
+        showTunnelPairing(null);
+      }
+    }
   } catch (error) {
     if (id !== tunnelRequest) return;
+    tunnelAutoRefreshing = false;
     if (command.action === 'status') {
       tunnelReadError = String(error);
       showTunnelPairing(null);
-    } else if (!tunnelPanel.hidden) report(error);
+    } else {
+      if (silent) showTunnelPairing(null);
+      if (!tunnelPanel.hidden) report(error);
+    }
   } finally {
     if (id === tunnelRequest) {
       tunnelBusy = false;
+      tunnelAutoRefreshing = false;
       renderTunnel();
       if (!tunnelPanel.hidden)
         tunnelPoll = setTimeout(updateTunnel, tunnel?.progress ? 350 : 1500);

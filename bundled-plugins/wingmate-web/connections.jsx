@@ -163,25 +163,56 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     return null;
   }
 
-  function Pairing({ pairing, onExpire }) {
+  function Pairing({ pairing, onExpire, onAutoRefresh }) {
     const [address, setAddress] = useState('');
-    const [collapsed, setCollapsed] = useState(false);
     const [nowMs, setNowMs] = useState(() => Date.now());
+    const [refreshing, setRefreshing] = useState(false);
     const onExpireRef = useRef(onExpire);
     onExpireRef.current = onExpire;
+    const onAutoRefreshRef = useRef(onAutoRefresh);
+    onAutoRefreshRef.current = onAutoRefresh;
+    const mountedRef = useRef(true);
+    const refreshedKeyRef = useRef('');
+    const pairingKey = `${pairing.id ?? ''}:${pairing.expires ?? ''}`;
+
+    useEffect(
+      () => () => {
+        mountedRef.current = false;
+      },
+      [],
+    );
 
     useEffect(() => {
-      setCollapsed(false);
       setNowMs(Date.now());
-    }, [pairing.id, pairing.expires]);
+      setRefreshing(false);
+      refreshedKeyRef.current = '';
+    }, [pairingKey]);
 
     const expiry = formatExpiry(pairing.expires, nowMs);
 
     useEffect(() => {
       if (!pairing.expires) return;
+      const triggerExpiry = () => {
+        if (onAutoRefreshRef.current && !document.hidden) {
+          if (refreshedKeyRef.current === pairingKey) return;
+          refreshedKeyRef.current = pairingKey;
+          setRefreshing(true);
+          Promise.resolve(onAutoRefreshRef.current()).then((reply) => {
+            if (
+              !reply?.pairings?.length &&
+              mountedRef.current &&
+              refreshedKeyRef.current === pairingKey
+            ) {
+              onExpireRef.current?.();
+            }
+          });
+        } else {
+          onExpireRef.current?.();
+        }
+      };
       const current = formatExpiry(pairing.expires, Date.now());
       if (current.expired) {
-        onExpireRef.current?.();
+        triggerExpiry();
         return;
       }
       if (!current.countdown) return;
@@ -189,48 +220,27 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         const tick = Date.now();
         if (formatExpiry(pairing.expires, tick).expired) {
           clearInterval(timer);
-          onExpireRef.current?.();
+          triggerExpiry();
           return;
         }
         setNowMs(tick);
       }, 1000);
       return () => clearInterval(timer);
-    }, [pairing.expires]);
+    }, [pairing.expires, pairingKey]);
 
-    if (expiry.expired) return null;
+    if (expiry.expired && !refreshing) return null;
 
     const entries = pairing.entries;
     const entry =
       entries.find((item) => new URL(item.url).origin === address) ??
       entries[0];
     const origin = new URL(entry.url).origin;
-    const expiryLabel = expiry.text ? `可用一次 · ${expiry.text}` : '可用一次';
-
-    if (collapsed) {
-      return (
-        <div className="wm-inset wm-pairing-collapsed wm-reveal">
-          <span className="wm-muted wm-tabular">
-            {pairing.code ? '配对码已收起' : '配对二维码已收起'}
-            {expiry.text ? ` · ${expiry.text}` : ''}
-          </span>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              const tick = Date.now();
-              if (formatExpiry(pairing.expires, tick).expired) {
-                onExpireRef.current?.();
-                return;
-              }
-              setNowMs(tick);
-              setCollapsed(false);
-            }}
-          >
-            展开
-          </Button>
-        </div>
-      );
-    }
+    const subject = pairing.code ? '配对码、二维码与链接' : '二维码与链接';
+    const footLabel = refreshing
+      ? `正在刷新${subject}…`
+      : expiry.text
+        ? `${subject}可用一次 · ${expiry.text}`
+        : `${subject}可用一次`;
 
     const selectOptions = entries.map((item) => {
       const itemOrigin = new URL(item.url).origin;
@@ -246,29 +256,25 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
 
     return (
       <div className="wm-inset wm-pairing-card wm-reveal">
-        <div className="wm-pairing-head">
-          <div className="wm-pairing-head-main">
-            {pairing.code ? (
-              <>
-                <div className="wm-pairing-pin-row">
-                  <span className="wm-muted">一次性配对码</span>
-                  <code className="wm-pairing-pin wm-tabular">
-                    {formatPairingPin(pairing.code)}
-                  </code>
-                  <CopyButton value={pairing.code}>复制配对码</CopyButton>
-                </div>
-                <span className="wm-muted wm-tabular">{expiryLabel}</span>
-              </>
-            ) : (
-              <span className="wm-muted wm-tabular">{expiryLabel}</span>
-            )}
+        {pairing.code && (
+          <div className="wm-pairing-head">
+            <div className="wm-pairing-pin-row">
+              <span className="wm-muted">一次性配对码</span>
+              <code className="wm-pairing-pin wm-tabular">
+                {formatPairingPin(pairing.code)}
+              </code>
+              <CopyButton value={pairing.code}>复制配对码</CopyButton>
+            </div>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => setCollapsed(true)}>
-            收起
-          </Button>
-        </div>
+        )}
 
-        <div className="wm-pairing-target">
+        <div
+          className={
+            pairing.code
+              ? 'wm-pairing-target wm-pairing-target-divided'
+              : 'wm-pairing-target'
+          }
+        >
           {entries.length > 1 ? (
             <SelectMenu
               label="配对地址"
@@ -317,6 +323,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             )}
             <CopyButton value={entry.url} />
           </div>
+        </div>
+
+        <div className="wm-pairing-foot">
+          <span className="wm-muted wm-tabular">{footLabel}</span>
         </div>
       </div>
     );
@@ -570,6 +580,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     publicPair,
     onLanPairExpire,
     onPublicPairExpire,
+    lanCardVisibleRef,
+    publicCardVisibleRef,
     mode,
     setMode,
     expanded,
@@ -584,7 +596,37 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const [localNotice, setLocalNotice] = useState('');
     const [localLink, setLocalLink] = useState('');
     const [duration, setDuration] = useState('5m');
+    const [lanCollapsed, setLanCollapsed] = useState(false);
+    const [publicCollapsed, setPublicCollapsed] = useState(false);
     const localTimer = useRef(null);
+
+    useEffect(() => {
+      setLanCollapsed(false);
+    }, [lanPair?.id, lanPair?.expires]);
+
+    useEffect(() => {
+      setPublicCollapsed(false);
+    }, [publicPair?.id, publicPair?.expires]);
+
+    const lanCardVisible = Boolean(lanPair && !lanCollapsed);
+    const publicCardVisible = Boolean(
+      !switching && publicPair && !publicCollapsed,
+    );
+
+    useEffect(() => {
+      if (lanCardVisibleRef) lanCardVisibleRef.current = lanCardVisible;
+      return () => {
+        if (lanCardVisibleRef) lanCardVisibleRef.current = false;
+      };
+    }, [lanCardVisible, lanCardVisibleRef]);
+
+    useEffect(() => {
+      if (publicCardVisibleRef)
+        publicCardVisibleRef.current = publicCardVisible;
+      return () => {
+        if (publicCardVisibleRef) publicCardVisibleRef.current = false;
+      };
+    }, [publicCardVisible, publicCardVisibleRef]);
 
     useEffect(
       () => () => {
@@ -769,14 +811,35 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   compact
                   wrap
                   control={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={pending}
-                      onClick={() => run({ action: 'pair' })}
-                    >
-                      {lanPair ? '重新生成' : '生成配对链接'}
-                    </Button>
+                    <div className="wm-actions">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={pending}
+                        onClick={() => run({ action: 'pair' })}
+                      >
+                        {lanPair ? '重新生成' : '生成配对链接'}
+                      </Button>
+                      {lanPair && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-expanded={!lanCollapsed}
+                          onClick={() => {
+                            if (
+                              lanCollapsed &&
+                              formatExpiry(lanPair.expires).expired
+                            ) {
+                              onLanPairExpire?.();
+                              return;
+                            }
+                            setLanCollapsed((prev) => !prev);
+                          }}
+                        >
+                          {lanCollapsed ? '展开' : '收起'}
+                        </Button>
+                      )}
+                    </div>
                   }
                 >
                   <div className="wm-lan-list">
@@ -809,8 +872,14 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   </div>
                 </SettingRow>
               )}
-              {lanPair && (
-                <Pairing pairing={lanPair} onExpire={onLanPairExpire} />
+              {lanPair && !lanCollapsed && (
+                <Pairing
+                  pairing={lanPair}
+                  onExpire={onLanPairExpire}
+                  onAutoRefresh={() =>
+                    run({ action: 'pair' }, { silent: true })
+                  }
+                />
               )}
             </div>
           </div>
@@ -954,6 +1023,25 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                                 ? '重新生成'
                                 : '生成配对链接'}
                             </Button>
+                            {publicPair && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                aria-expanded={!publicCollapsed}
+                                onClick={() => {
+                                  if (
+                                    publicCollapsed &&
+                                    formatExpiry(publicPair.expires).expired
+                                  ) {
+                                    onPublicPairExpire?.();
+                                    return;
+                                  }
+                                  setPublicCollapsed((prev) => !prev);
+                                }}
+                              >
+                                {publicCollapsed ? '展开' : '收起'}
+                              </Button>
+                            )}
                           </>
                         )}
                         {named && status.tunnel_invite_expires_at && (
@@ -978,8 +1066,20 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   </SettingRow>
                 </div>
               )}
-              {!switching && publicPair && (
-                <Pairing pairing={publicPair} onExpire={onPublicPairExpire} />
+              {!switching && publicPair && !publicCollapsed && (
+                <Pairing
+                  pairing={publicPair}
+                  onExpire={onPublicPairExpire}
+                  onAutoRefresh={
+                    !publicPair.named
+                      ? () =>
+                          run(
+                            { action: 'tunnel_pair', long_lived: false },
+                            { silent: true },
+                          )
+                      : undefined
+                  }
+                />
               )}
             </>
           )}
@@ -1732,6 +1832,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const [linkingDevice, setLinkingDevice] = useState(false);
     const updating = useRef(false);
     const sequence = useRef(0);
+    const lanCardVisible = useRef(false);
+    const publicCardVisible = useRef(false);
     const report = (reason) => setError(String(reason));
     const confirm = (label, description, command) =>
       setConfirmation({ label, description, command });
@@ -1761,16 +1863,21 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       }
     }
 
-    async function run(command = { action: 'status' }) {
+    async function run(
+      command = { action: 'status' },
+      { silent = false } = {},
+    ) {
       if (updating.current) return;
       const id = ++sequence.current;
       const mutation = command.action !== 'status';
       if (mutation) {
         updating.current = true;
-        setPending(true);
-        setError('');
-        if (command.action === 'pair') setLanPair(null);
-        if (command.action === 'tunnel_pair') setPublicPair(null);
+        if (!silent) {
+          setPending(true);
+          setError('');
+          if (command.action === 'pair') setLanPair(null);
+          if (command.action === 'tunnel_pair') setPublicPair(null);
+        }
       }
       try {
         const reply = await bridge.share(command);
@@ -1784,51 +1891,74 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           code: code || '',
           expires: reply.pairing_expires_at,
         });
-        setLanPair((current) =>
-          command.action === 'pair' && reply.pairings?.length
-            ? pair(
-                reply.lan_pairing_id,
-                reply.pairings.map((entry) => {
-                  const url = new URL(entry.url);
-                  const info = describeLanEndpoint(
-                    url.host,
-                    reply.lan_endpoints,
-                  );
-                  return {
-                    ...entry,
-                    address: url.host,
-                    kind: info.kind,
-                    name: info.name,
-                    label: [url.host, info.kind, info.name]
-                      .filter(Boolean)
-                      .join(' · '),
-                    tooltip: [url.host, info.full].filter(Boolean).join(' · '),
-                  };
-                }),
-                reply.pairing_code,
-              )
-            : reply.address
-              ? currentPairing(current, reply.lan_pairing_id)
-              : null,
-        );
-        setPublicPair((current) =>
-          command.action === 'tunnel_pair' && reply.pairings?.length
-            ? {
-                ...pair(reply.tunnel_pairing_id, reply.pairings),
-                address: reply.tunnel.url,
-                named: reply.tunnel.mode === 'named',
-              }
-            : current?.address === reply.tunnel?.url &&
-                (!current?.named ||
-                  current.expires === reply.tunnel_invite_expires_at)
-              ? currentPairing(current, reply.tunnel_pairing_id)
-              : null,
-        );
+        setLanPair((current) => {
+          if (command.action === 'pair' && reply.pairings?.length) {
+            return pair(
+              reply.lan_pairing_id,
+              reply.pairings.map((entry) => {
+                const url = new URL(entry.url);
+                const info = describeLanEndpoint(url.host, reply.lan_endpoints);
+                return {
+                  ...entry,
+                  address: url.host,
+                  kind: info.kind,
+                  name: info.name,
+                  label: [url.host, info.kind, info.name]
+                    .filter(Boolean)
+                    .join(' · '),
+                  tooltip: [url.host, info.full].filter(Boolean).join(' · '),
+                };
+              }),
+              reply.pairing_code,
+            );
+          }
+          if (!reply.address) return null;
+          if (
+            current &&
+            lanCardVisible.current &&
+            !document.hidden &&
+            current.expires * 1000 - Date.now() <= 2000 &&
+            !reply.lan_pairing_id
+          ) {
+            return current;
+          }
+          return currentPairing(current, reply.lan_pairing_id);
+        });
+        setPublicPair((current) => {
+          if (command.action === 'tunnel_pair' && reply.pairings?.length) {
+            return {
+              ...pair(reply.tunnel_pairing_id, reply.pairings),
+              address: reply.tunnel.url,
+              named: reply.tunnel.mode === 'named',
+            };
+          }
+          if (
+            current?.address !== reply.tunnel?.url ||
+            (current?.named &&
+              current.expires !== reply.tunnel_invite_expires_at)
+          ) {
+            return null;
+          }
+          if (
+            current &&
+            !current.named &&
+            publicCardVisible.current &&
+            !document.hidden &&
+            current.expires * 1000 - Date.now() <= 2000 &&
+            !reply.tunnel_pairing_id
+          ) {
+            return current;
+          }
+          return currentPairing(current, reply.tunnel_pairing_id);
+        });
         return reply;
       } catch (reason) {
         if (id === sequence.current) {
-          if (mutation) report(reason);
-          else {
+          if (mutation) {
+            if (silent && command.action === 'pair') setLanPair(null);
+            if (silent && command.action === 'tunnel_pair') setPublicPair(null);
+            report(reason);
+          } else {
             setStatusError(String(reason));
             setLanPair(null);
             setPublicPair(null);
@@ -1837,7 +1967,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       } finally {
         if (mutation) {
           updating.current = false;
-          setPending(false);
+          if (!silent) setPending(false);
         }
       }
     }
@@ -1947,6 +2077,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                   publicPair,
                   onLanPairExpire: () => setLanPair(null),
                   onPublicPairExpire: () => setPublicPair(null),
+                  lanCardVisibleRef: lanCardVisible,
+                  publicCardVisibleRef: publicCardVisible,
                   mode,
                   setMode,
                   expanded,
