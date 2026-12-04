@@ -3,14 +3,26 @@ package dev.wingmate.mobile.remote
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.transition.AutoTransition
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.transition.ChangeBounds
+import android.transition.Fade
 import android.transition.TransitionManager
+import android.transition.TransitionSet
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.webkit.CookieManager
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import dev.wingmate.mobile.MainActivity
 import dev.wingmate.mobile.OPEN_HOST_SELECTION
 import dev.wingmate.mobile.R
@@ -39,9 +51,28 @@ internal class RemoteHostSettings(
     private var health = emptyMap<String, Boolean>()
     private var notice: String? = null
     private var checking = false
-    private var selected: String? = null
-    private var openPassword: LinearLayout? = null
+    private var connectingKey: String? = null
+    private var expandedKey: String? = null
+    private var openInlineView: LinearLayout? = null
+    private var restoreStatusSlot: (() -> Unit)? = null
+    private var refreshHeaderSlot: FrameLayout? = null
+    private var backupRoutesExpanded = false
     private var sshProfiles = emptyMap<String, SshProfile>()
+
+    private var scanPanelVisible = false
+    private var scanning = false
+    private var scanThread: Thread? = null
+    private var scanNotice: String? = null
+    private val discoveredHosts = mutableListOf<Pair<DiscoveredHost, String>>()
+    private val discoveredKeys = mutableSetOf<String>()
+    private var lanSectionSlot: LinearLayout? = null
+    private var lanResultsContainer: LinearLayout? = null
+    private var lanStatusView: View? = null
+    private var lanHeaderSlot: FrameLayout? = null
+    private var lanScanRowTrailing: FrameLayout? = null
+
+    private val isConnected: Boolean
+        get() = localCurrent || current != null || ssh != null
 
     val currentName: String?
         get() =
@@ -57,27 +88,27 @@ internal class RemoteHostSettings(
 
     val currentMethod: String?
         get() =
-            if (ssh != null) "SSH"
+            if (ssh != null) labels["ssh.badge"]
             else
                 current?.let { origin ->
-                    val route =
-                        flow.store.entries().firstOrNull(::isCurrent)?.advertised?.find {
-                            it.origin == origin
-                        }
-                    labels[
-                        "route." +
-                            (route?.kind ?: if (origin.startsWith("https://")) "public" else "lan")]
+                    val entry = flow.store.entries().firstOrNull(::isCurrent)
+                    val kind =
+                        entry?.let { hostRouteKind(it, origin) }
+                            ?: if (origin.startsWith("https://")) "public" else "lan"
+                    labels["route.$kind"]
                 }
 
     fun routesChanged() {
-        if (selected == null) render()
+        if (expandedKey == null && connectingKey == null) render()
     }
 
     private fun isCurrent(entry: SavedConnection): Boolean =
-        if (ssh == null) current in entry.origins else ssh.connection.identity.id == entry.hostId
+        if (localCurrent) false
+        else if (ssh == null) current != null && current in entry.origins
+        else ssh.connection.identity.id == entry.hostId
 
     private fun sshRoutes(entry: SavedConnection): List<SshProfile> =
-        entry.sshProfiles.mapNotNull(sshProfiles::get).filter { it.hostId == entry.hostId }
+        matchingSshRoutes(entry, sshProfiles)
 
     fun attach(ui: SettingsUi, parent: LinearLayout, openLocal: (() -> Unit)?) {
         stop()
@@ -92,126 +123,170 @@ internal class RemoteHostSettings(
     }
 
     fun stop() {
+        cancelLanScan(updateUi = false)
         content = null
-        if (selected != null) flow.cancelConnection()
-        selected = null
-        openPassword = null
+        if (connectingKey != null || expandedKey != null) flow.cancelConnection()
+        connectingKey = null
+        expandedKey = null
+        openInlineView = null
+        restoreStatusSlot = null
+        refreshHeaderSlot = null
+        lanSectionSlot = null
+        lanResultsContainer = null
+        lanStatusView = null
+        lanHeaderSlot = null
+        lanScanRowTrailing = null
         openLocal = null
     }
+
+    private fun fallbackActiveEntry(): SavedConnection? =
+        if (current != null || ssh != null) {
+            SavedConnection(
+                current.orEmpty(),
+                hostId = ssh?.connection?.identity?.id.orEmpty(),
+                hostName = currentName.orEmpty(),
+                sshProfiles = listOfNotNull(ssh?.profileId),
+            )
+        } else null
 
     private fun render() {
         val body = content ?: return
         val entries = flow.store.entries()
         sshProfiles = flow.ssh.profiles.entries().associateBy(SshProfile::id)
-        val recent = entries.filter {
-            !isCurrent(it) && (it.origins.isNotEmpty() || sshRoutes(it).isNotEmpty())
-        }
-        if (selected != null) flow.cancelConnection()
-        selected = null
-        openPassword = null
-        body.removeAllViews()
-        with(ui) {
-            notice?.let { body.addView(text(it, 14f, danger)) }
-            body.section(labels["connection.currentConnection"]) {
-                if (current != null || ssh != null) {
-                    val entry = entries.firstOrNull(::isCurrent)
-                    addView(
-                        hostRow(
-                            entry
-                                ?: SavedConnection(
-                                    current.orEmpty(),
-                                    hostId = ssh?.connection?.identity?.id.orEmpty(),
-                                    hostName = currentName.orEmpty(),
-                                    sshProfiles = listOfNotNull(ssh?.profileId),
-                                ),
-                        ),
-                    )
-                    if (entry != null) {
-                        for (route in entry.advertised.orEmpty().filter { it.origin != current }) {
-                            val saved = route.origin in entry.origins
-                            addView(
-                                row(
-                                    labels["route." + route.kind],
-                                    subtitle =
-                                        if (saved) route.origin + " · " + labels["route.saved"]
-                                        else route.origin,
-                                    value = labels[if (saved) "route.switch" else "route.pair"],
-                                    action = {
-                                        chooseRoute(
-                                            entry.hostId,
-                                            route,
-                                            saved,
-                                        )
-                                    },
-                                ),
-                            )
-                        }
-                    }
-                } else {
-                    addView(
-                        row(
-                            currentName ?: labels["connection.noConnection"],
-                            subtitle = labels["connection.connected"].takeIf { localCurrent },
-                            icon = R.drawable.ic_settings_engine.takeIf { localCurrent },
-                            subtitleColor = success,
-                            trailing = if (localCurrent) disconnectButton() else null,
-                            action = returnToWorkbench.takeIf { localCurrent },
-                        ),
-                    )
-                }
+        val savedHosts =
+            orderedSavedHosts(entries, sshProfiles, ::isCurrent).let { ordered ->
+                if ((current != null || ssh != null) && ordered.none(::isCurrent)) {
+                    listOfNotNull(fallbackActiveEntry()) + ordered
+                } else ordered
             }
-            if (!localCurrent)
-                openLocal?.let { open ->
-                    body.section {
-                        addView(
-                            row(
-                                labels["localAgent.workbench"],
-                                value = labels["connection.available"],
-                                icon = R.drawable.ic_settings_engine,
-                                valueColor = success,
-                                action = open,
-                            ),
-                        )
+        if (connectingKey != null || expandedKey != null) flow.cancelConnection()
+        connectingKey = null
+        expandedKey = null
+        openInlineView = null
+        restoreStatusSlot = null
+        refreshHeaderSlot = null
+        lanSectionSlot = null
+        lanResultsContainer = null
+        lanStatusView = null
+        lanHeaderSlot = null
+        lanScanRowTrailing = null
+        body.removeAllViews()
+
+        with(ui) {
+            notice?.let { message ->
+                var noticeBanner: View? = null
+                noticeBanner =
+                    banner(message, labels["common.close"]) {
+                        notice = null
+                        val view = noticeBanner ?: return@banner
+                        animateLocalChange(body, view, duration = 180)
+                        body.removeView(view)
                     }
-                }
-            body.section(labels["connection.recentConnections"]) {
-                recent.forEach { addView(hostRow(it)) }
-                if (recent.isEmpty()) addView(row(labels["connection.noHistory"]))
-                addView(
-                    actionButton(
-                        labels["connection.refreshConnections"],
-                        R.drawable.ic_refresh,
-                        action = ::refresh,
-                    ),
-                    LinearLayout.LayoutParams(-1, -2).apply {
-                        setMargins(activity.dp(16), activity.dp(8), activity.dp(16), 0)
-                    },
+                body.addView(
+                    noticeBanner,
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(16) },
                 )
             }
-            body.section {
+
+            if (isConnected) {
+                renderActiveSection(body, entries.firstOrNull(::isCurrent) ?: fallbackActiveEntry())
+            }
+
+            val hasCheckableHosts = savedHosts.any { it.origins.isNotEmpty() } || current != null
+            val refreshSlot =
+                if (hasCheckableHosts) {
+                    FrameLayout(activity).also { slot ->
+                        refreshHeaderSlot = slot
+                        updateRefreshHeader(slot)
+                    }
+                } else null
+            body.section(labels["connection.recentConnections"], headerAction = refreshSlot) {
+                val showLocalEntry = !localCurrent && openLocal != null
+                if (showLocalEntry) {
+                    val open = requireNotNull(openLocal)
+                    addView(
+                        row(
+                            labels["localAgent.workbench"],
+                            subtitle = labels["localAgent.running"],
+                            icon = R.drawable.ic_settings_engine,
+                            tone = SettingsUi.Tone.SUCCESS,
+                            trailing = badge(labels["connection.available"], success, successFill),
+                            showChevron = true,
+                            action = open,
+                        ),
+                    )
+                }
+                savedHosts.forEach { addView(hostRow(it)) }
+                if (savedHosts.isEmpty() && !showLocalEntry) {
+                    addView(emptyHostsView())
+                }
+            }
+
+            body.section(labels["connection.addHost"]) {
+                val trailingSlot =
+                    FrameLayout(activity).also { slot ->
+                        lanScanRowTrailing = slot
+                        updateLanRowTrailing(slot)
+                    }
+                addView(
+                    row(
+                        labels["connection.autoScan"],
+                        icon = R.drawable.ic_settings_search,
+                        tone = SettingsUi.Tone.GENERAL,
+                        trailing = trailingSlot,
+                        showChevron = false,
+                        action = {
+                            if (scanning) cancelLanScan(updateUi = true) else startLanScan()
+                        },
+                    ),
+                )
                 addView(
                     row(
                         labels["scan.scanQr"],
                         icon = R.drawable.ic_scan,
-                        action = { flow.scan(::showNotice) },
+                        tone = SettingsUi.Tone.HOSTS,
+                        action = {
+                            notice = null
+                            flow.scan(::showNotice)
+                        },
                     ),
                 )
                 addView(
                     row(
                         labels["scan.enterAddress"],
-                        icon = R.drawable.ic_settings_host,
-                        action = { flow.scan(::showNotice, manual = true) },
+                        icon = R.drawable.ic_link,
+                        tone = SettingsUi.Tone.HELP,
+                        action = {
+                            notice = null
+                            flow.scan(::showNotice, manual = true)
+                        },
                     ),
                 )
                 addView(
                     row(
                         labels["ssh.title"],
-                        icon = R.drawable.ic_settings_host,
-                        action = flow.ssh::open,
+                        icon = R.drawable.ic_terminal,
+                        tone = SettingsUi.Tone.HOSTS,
+                        action = {
+                            notice = null
+                            flow.ssh.open()
+                        },
                     ),
                 )
             }
-            body.section {
+
+            val lanSlot =
+                LinearLayout(activity)
+                    .apply { orientation = LinearLayout.VERTICAL }
+                    .also {
+                        lanSectionSlot = it
+                        body.addView(it, LinearLayout.LayoutParams(-1, -2))
+                    }
+            if (scanPanelVisible) {
+                mountLanDiscoverySection(lanSlot)
+            }
+
+            body.section(labels["settings.startup"]) {
                 val title =
                     if (hasLocalEngine) "settings.autoConnectLocalFirst" else "settings.autoConnect"
                 addView(
@@ -221,111 +296,807 @@ internal class RemoteHostSettings(
         }
     }
 
-    private fun hostRow(entry: SavedConnection): View {
-        val active = isCurrent(entry)
-        val status = health[(if (active) current else entry.key)]
-        val connected = active && status != false
-        val state =
-            labels[
-                when {
-                    connected -> "connection.connected"
-                    status == true -> "connection.available"
-                    status == false -> "connection.unavailable"
-                    entry.origins.isEmpty() -> "ssh.title"
-                    else -> "connection.checking"
-                }]
-        val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val row =
-            ui.row(
-                    entry.label,
-                    subtitle =
-                        if (active) listOfNotNull(state, currentMethod).joinToString(" · ")
-                        else null,
-                    value = state.takeUnless { active },
-                    icon = R.drawable.ic_settings_host,
-                    valueColor = if (status == true) ui.success else ui.primaryText,
-                    subtitleColor = if (connected) ui.success else ui.primaryText,
-                    trailing = if (active) disconnectButton() else null,
-                    action = if (active) returnToWorkbench else ({ select(entry, details) }),
+    private fun renderActiveSection(body: LinearLayout, activeEntry: SavedConnection?) =
+        with(ui) {
+            body.section(labels["connection.currentConnection"], highlight = true) {
+                val status = if (localCurrent) true else health[current]
+                val connected = localCurrent || status != false
+                val icon =
+                    if (localCurrent) R.drawable.ic_settings_engine else R.drawable.ic_settings_host
+                val activeTitle =
+                    if (localCurrent) labels["localAgent.workbench"]
+                    else activeEntry?.label ?: currentName.orEmpty()
+                val activeSubtitle =
+                    when {
+                        localCurrent -> labels["localAgent.running"]
+                        ssh != null -> "${labels["ssh.badge"]} · ${ssh.connection.target.address}"
+                        current != null ->
+                            listOfNotNull(
+                                    currentMethod,
+                                    originAuthority(current).ifBlank { current },
+                                )
+                                .joinToString(" · ")
+                        else -> null
+                    }
+                val statusBadge =
+                    if (connected) badge(labels["connection.connected"], success, successFill)
+                    else badge(labels["connection.unavailable"], danger, dangerFill)
+
+                val cardBody =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(
+                            activity.dp(14),
+                            activity.dp(10),
+                            activity.dp(14),
+                            activity.dp(12),
+                        )
+                    }
+                val header =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(
+                            toneIcon(
+                                icon,
+                                if (connected) SettingsUi.Tone.SUCCESS else SettingsUi.Tone.HOSTS,
+                                sizeDp = 36,
+                                paddingDp = 8,
+                            ),
+                            LinearLayout.LayoutParams(activity.dp(36), activity.dp(36)).apply {
+                                marginEnd = activity.dp(12)
+                            },
+                        )
+                        addView(
+                            LinearLayout(activity).apply {
+                                orientation = LinearLayout.VERTICAL
+                                addView(
+                                    LinearLayout(activity).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        gravity = Gravity.CENTER_VERTICAL
+                                        addView(
+                                            text(activeTitle, 16f, primaryText, bold = true).apply {
+                                                maxLines = 1
+                                                ellipsize = TextUtils.TruncateAt.END
+                                            },
+                                            LinearLayout.LayoutParams(0, -2, 1f),
+                                        )
+                                        addView(
+                                            statusBadge,
+                                            LinearLayout.LayoutParams(-2, -2).apply {
+                                                marginStart = activity.dp(8)
+                                            },
+                                        )
+                                    },
+                                )
+                                if (activeSubtitle != null) {
+                                    addView(
+                                        text(activeSubtitle, 13f, secondary).apply {
+                                            maxLines = 2
+                                            ellipsize = TextUtils.TruncateAt.END
+                                        },
+                                        LinearLayout.LayoutParams(-1, -2).apply {
+                                            topMargin = activity.dp(3)
+                                        },
+                                    )
+                                }
+                            },
+                            LinearLayout.LayoutParams(0, -2, 1f),
+                        )
+                        if (!localCurrent && activeEntry != null) {
+                            addView(
+                                iconButton(
+                                    R.drawable.ic_more,
+                                    labels["connection.moreActions"],
+                                    secondary,
+                                    38,
+                                ) {
+                                    showHostSheet(activeEntry)
+                                },
+                                LinearLayout.LayoutParams(activity.dp(38), activity.dp(38)).apply {
+                                    marginStart = activity.dp(4)
+                                },
+                            )
+                        }
+                    }
+                cardBody.addView(header)
+
+                val actionsRow =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        addView(
+                            compactButton(
+                                labels["connection.returnWorkbench"],
+                                primary = true,
+                                action = returnToWorkbench,
+                            ),
+                            LinearLayout.LayoutParams(0, -2, 1f).apply {
+                                marginEnd = activity.dp(8)
+                            },
+                        )
+                        addView(
+                            compactButton(
+                                labels["connection.disconnect"],
+                                primary = false,
+                                action = ::disconnect,
+                            ),
+                            LinearLayout.LayoutParams(0, -2, 1f),
+                        )
+                    }
+                cardBody.addView(
+                    actionsRow,
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(12) },
                 )
-                .apply {
-                    setOnLongClickListener {
-                        edit(entry, details)
+                if (!localCurrent && activeEntry != null) {
+                    cardBody.setOnLongClickListener {
+                        showHostSheet(activeEntry)
                         true
                     }
-                    androidx.core.view.ViewCompat.setTooltipText(
-                        this,
-                        labels["connection.editHint"],
+                }
+                addView(cardBody)
+
+                if (!localCurrent && activeEntry != null) {
+                    val backupRoutes = hostBackupRoutes(activeEntry, current)
+                    if (backupRoutes.isNotEmpty()) {
+                        addView(backupRoutesView(activeEntry, backupRoutes))
+                    }
+                }
+            }
+        }
+
+    private fun backupRoutesView(entry: SavedConnection, backupRoutes: List<WebRoute>): View =
+        with(ui) {
+            val container =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(activity.dp(14), activity.dp(10), activity.dp(14), activity.dp(8))
+                }
+            container.addView(
+                text(
+                    labels["connection.backupRoutes"].format(backupRoutes.size),
+                    12f,
+                    secondary,
+                    bold = true,
+                ),
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(6) },
+            )
+            fun backupRouteRow(route: WebRoute): View {
+                val saved = route.origin in entry.origins
+                return LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, activity.dp(6), 0, activity.dp(6))
+                    addView(
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(
+                                LinearLayout(activity).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    addView(
+                                        text(
+                                            labels["route.${route.kind}"],
+                                            14f,
+                                            primaryText,
+                                        ),
+                                    )
+                                    if (saved) {
+                                        addView(
+                                            badge(
+                                                labels["route.saved"],
+                                                secondary,
+                                                neutralPillFill,
+                                            ),
+                                            LinearLayout.LayoutParams(-2, -2).apply {
+                                                marginStart = activity.dp(6)
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                            addView(
+                                text(
+                                        originAuthority(route.origin).ifBlank { route.origin },
+                                        12.5f,
+                                        secondary,
+                                    )
+                                    .apply {
+                                        maxLines = 1
+                                        ellipsize = TextUtils.TruncateAt.END
+                                    },
+                                LinearLayout.LayoutParams(-1, -2).apply {
+                                    topMargin = activity.dp(2)
+                                },
+                            )
+                        },
+                        LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = activity.dp(8) },
+                    )
+                    addView(
+                        compactButton(
+                            labels[if (saved) "route.switch" else "route.pair"],
+                            primary = saved,
+                        ) {
+                            chooseRoute(entry.hostId, route, pairAsBackup = !saved)
+                        },
                     )
                 }
-        wrapper.addView(row)
-        wrapper.addView(details)
-        return wrapper
+            }
+
+            val collapsible = backupRoutes.size > 2
+            if (!collapsible) {
+                backupRoutes.forEach { container.addView(backupRouteRow(it)) }
+            } else {
+                container.addView(backupRouteRow(backupRoutes.first()))
+                val extraContainer =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        visibility = if (backupRoutesExpanded) View.VISIBLE else View.GONE
+                        backupRoutes.drop(1).forEach { addView(backupRouteRow(it)) }
+                    }
+                container.addView(extraContainer)
+
+                val toggleText =
+                    text(
+                        if (backupRoutesExpanded) labels["connection.collapseRoutes"]
+                        else labels["connection.showAllRoutes"].format(backupRoutes.size - 1),
+                        13f,
+                        actionInk,
+                        bold = true,
+                    )
+                val chevron =
+                    ImageView(activity).apply {
+                        setImageResource(R.drawable.ic_chevron_down)
+                        setColorFilter(actionInk)
+                        rotation = if (backupRoutesExpanded) 180f else 0f
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                val toggleRow =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, activity.dp(6), 0, activity.dp(4))
+                        addView(toggleText, LinearLayout.LayoutParams(-2, -2))
+                        addView(
+                            chevron,
+                            LinearLayout.LayoutParams(activity.dp(16), activity.dp(16)).apply {
+                                marginStart = activity.dp(4)
+                            },
+                        )
+                        setOnClickListener {
+                            backupRoutesExpanded = !backupRoutesExpanded
+                            content?.let { list -> animateLocalChange(list, extraContainer) }
+                            extraContainer.visibility =
+                                if (backupRoutesExpanded) View.VISIBLE else View.GONE
+                            toggleText.text =
+                                if (backupRoutesExpanded) labels["connection.collapseRoutes"]
+                                else
+                                    labels["connection.showAllRoutes"].format(backupRoutes.size - 1)
+                            chevron
+                                .animate()
+                                .rotation(if (backupRoutesExpanded) 180f else 0f)
+                                .setDuration(200)
+                                .start()
+                        }
+                    }
+                container.addView(toggleRow)
+            }
+            container
+        }
+
+    private fun emptyHostsView(): View =
+        with(ui) {
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(activity.dp(16), activity.dp(18), activity.dp(16), activity.dp(18))
+                addView(text(labels["connection.noHistory"], 14.5f, secondary, bold = true))
+                addView(
+                    text(labels["connection.noHistoryHint"], 13f, tertiary),
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = activity.dp(4) },
+                )
+            }
+        }
+
+    private fun hostRow(entry: SavedConnection): View =
+        with(ui) {
+            val active = isCurrent(entry)
+            val routes = sshRoutes(entry)
+            val endpoint =
+                primaryHostEndpoint(
+                    entry,
+                    routes,
+                    current.takeIf { active },
+                    ssh?.connection?.target?.address.takeIf { active },
+                )
+            val subtitle = endpoint?.let { info ->
+                val base = "${labels[info.transportKey]} · ${info.address}"
+                if (info.routeCount > 1) {
+                    "$base · ${labels["connection.routeCount"].format(info.routeCount)}"
+                } else base
+            }
+
+            val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val statusSlot = FrameLayout(activity)
+
+            fun bindStatus() {
+                statusSlot.removeAllViews()
+                if (connectingKey == entry.key) {
+                    statusSlot.addView(spinner(16, actionInk))
+                    return
+                }
+                val status = health[if (active) current else entry.key]
+                val statusView =
+                    when {
+                        active && status == false ->
+                            badge(labels["connection.unavailable"], danger, dangerFill)
+                        active -> badge(labels["connection.currentBadge"], success, successFill)
+                        entry.origins.isNotEmpty() ->
+                            when (status) {
+                                true -> badge(labels["connection.available"], success, successFill)
+                                false -> text(labels["connection.unavailable"], 12.5f, danger)
+                                null -> text(labels["connection.checking"], 12.5f, tertiary)
+                            }
+                        else -> badge(labels["ssh.badge"], secondary, neutralPillFill)
+                    }
+                statusSlot.addView(statusView)
+            }
+            bindStatus()
+
+            val trailing =
+                LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(statusSlot)
+                    addView(
+                        iconButton(
+                            R.drawable.ic_more,
+                            labels["connection.moreActions"],
+                            secondary,
+                            36,
+                        ) {
+                            showHostSheet(entry, details)
+                        },
+                        LinearLayout.LayoutParams(activity.dp(36), activity.dp(36)).apply {
+                            marginStart = activity.dp(4)
+                        },
+                    )
+                }
+
+            val row =
+                row(
+                        entry.label,
+                        subtitle = subtitle,
+                        icon = R.drawable.ic_settings_host,
+                        tone = if (active) SettingsUi.Tone.SUCCESS else SettingsUi.Tone.HOSTS,
+                        trailing = trailing,
+                        showChevron = false,
+                        action =
+                            if (active) ({ showHostSheet(entry, details) })
+                            else ({ select(entry, details, ::bindStatus) }),
+                    )
+                    .apply {
+                        setOnLongClickListener {
+                            showHostSheet(entry, details)
+                            true
+                        }
+                        ViewCompat.setTooltipText(this, labels["connection.editHint"])
+                    }
+            wrapper.addView(row)
+            wrapper.addView(details)
+            wrapper
+        }
+
+    private fun animateLocalChange(root: ViewGroup, target: View? = null, duration: Long = 200) {
+        TransitionManager.endTransitions(root)
+        TransitionManager.beginDelayedTransition(
+            root,
+            TransitionSet().apply {
+                ordering = TransitionSet.ORDERING_TOGETHER
+                this.duration = duration
+                interpolator = DecelerateInterpolator()
+                addTransition(ChangeBounds())
+                if (target != null) addTransition(Fade().addTarget(target))
+            },
+        )
     }
 
-    private fun select(entry: SavedConnection, details: LinearLayout, web: Boolean = false) {
+    private fun mountLanDiscoverySection(slot: LinearLayout) =
+        with(ui) {
+            slot.removeAllViews()
+            lanStatusView = null
+            val headerSlot =
+                FrameLayout(activity).also { header ->
+                    lanHeaderSlot = header
+                    updateLanHeader(header)
+                }
+            slot.section(labels["connection.lanHosts"], headerAction = headerSlot) {
+                val container =
+                    LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        dividerDrawable =
+                            GradientDrawable().apply {
+                                setColor(divider)
+                                setSize(0, 1)
+                            }
+                        dividerPadding = activity.dp(16)
+                        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+                    }
+                lanResultsContainer = container
+                addView(container)
+                for ((host, name) in discoveredHosts) {
+                    container.addView(discoveredHostRow(host, name))
+                }
+                syncLanStatusRow(container)
+            }
+        }
+
+    private fun syncLanStatusRow(container: LinearLayout) =
+        with(ui) {
+            lanStatusView?.let(container::removeView)
+            lanStatusView = null
+            val statusRow =
+                when {
+                    discoveredHosts.isEmpty() ->
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(
+                                activity.dp(14),
+                                activity.dp(14),
+                                activity.dp(14),
+                                activity.dp(14),
+                            )
+                            if (scanning) {
+                                addView(
+                                    spinner(18, actionInk),
+                                    LinearLayout.LayoutParams(activity.dp(18), activity.dp(18))
+                                        .apply { marginEnd = activity.dp(10) },
+                                )
+                                addView(text(labels["connection.scanning"], 14f, secondary))
+                            } else {
+                                addView(
+                                    text(
+                                        scanNotice ?: labels["connection.noHosts"],
+                                        13.5f,
+                                        if (scanNotice != null) danger else secondary,
+                                    ),
+                                )
+                            }
+                        }
+                    scanning ->
+                        LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(
+                                activity.dp(14),
+                                activity.dp(8),
+                                activity.dp(14),
+                                activity.dp(10),
+                            )
+                            addView(
+                                spinner(14, actionInk),
+                                LinearLayout.LayoutParams(activity.dp(14), activity.dp(14)).apply {
+                                    marginEnd = activity.dp(8)
+                                },
+                            )
+                            addView(text(labels["connection.scanning"], 12.5f, tertiary))
+                        }
+                    else -> null
+                }
+            if (statusRow != null) {
+                lanStatusView = statusRow
+                container.addView(statusRow)
+            }
+        }
+
+    private fun appendDiscoveredHost(host: DiscoveredHost, name: String) {
+        val container = lanResultsContainer ?: return
+        val status = lanStatusView
+        val row = discoveredHostRow(host, name)
+        content?.let { list -> animateLocalChange(list, row, duration = 180) }
+        if (status != null) {
+            val index = container.indexOfChild(status)
+            if (index >= 0) container.addView(row, index) else container.addView(row)
+        } else {
+            container.addView(row)
+        }
+        syncLanStatusRow(container)
+    }
+
+    private fun discoveredHostRow(host: DiscoveredHost, name: String): View =
+        with(ui) {
+            val address = originAuthority(host.origin).ifBlank { host.origin }
+            val authBadge =
+                when {
+                    host.paired -> badge(labels["connection.lanPaired"], success, successFill)
+                    host.identity.password ->
+                        badge(labels["connection.lanPasswordAuth"], actionInk, actionFill)
+                    else -> badge(labels["connection.lanPairAuth"], secondary, neutralPillFill)
+                }
+            val wrapper = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val details = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val statusSlot = FrameLayout(activity)
+            val rowKey = "lan:${host.key}"
+
+            fun bindStatus() {
+                statusSlot.removeAllViews()
+                statusSlot.addView(
+                    if (connectingKey == rowKey) spinner(16, actionInk) else authBadge,
+                )
+            }
+            bindStatus()
+
+            wrapper.addView(
+                row(
+                    name.ifBlank { address },
+                    subtitle = address,
+                    icon = R.drawable.ic_settings_host,
+                    tone = if (host.paired) SettingsUi.Tone.SUCCESS else SettingsUi.Tone.HOSTS,
+                    trailing = statusSlot,
+                    showChevron = true,
+                    action = { selectDiscoveredHost(host, rowKey, details, ::bindStatus) },
+                ),
+            )
+            wrapper.addView(details)
+            wrapper
+        }
+
+    private fun selectDiscoveredHost(
+        host: DiscoveredHost,
+        rowKey: String,
+        details: LinearLayout,
+        bindStatus: () -> Unit,
+    ) {
+        if (connectingKey == rowKey) return
+        val list = content ?: return
+        val wasExpanded = expandedKey == rowKey
+        clearInlineSelection()
+        if (wasExpanded) {
+            expandedKey = null
+            return
+        }
+        expandedKey = null
+        connectingKey = rowKey
+        restoreStatusSlot = bindStatus
+        bindStatus()
+        flow.select(host) { message, resolved ->
+            if (connectingKey != rowKey || content !== list) return@select
+            connectingKey = null
+            restoreStatusSlot = null
+            bindStatus()
+            showInlineAuth(list, details, rowKey, message, resolved)
+        }
+    }
+
+    private fun startLanScan() {
+        cancelLanScan(updateUi = false)
+        if (expandedKey?.startsWith("lan:") == true || connectingKey?.startsWith("lan:") == true) {
+            clearInlineSelection()
+            expandedKey = null
+        }
+        notice = null
+        scanPanelVisible = true
+        scanning = true
+        scanNotice = null
+        discoveredHosts.clear()
+        discoveredKeys.clear()
+        val body = content
+        val slot = lanSectionSlot
+        if (body != null && slot != null) {
+            animateLocalChange(body, slot, duration = 200)
+            mountLanDiscoverySection(slot)
+            lanScanRowTrailing?.let(::updateLanRowTrailing)
+        } else {
+            render()
+        }
+        val worker = Thread {
+            val self = Thread.currentThread()
+            val history = flow.store.entries()
+            val saved = history.associateBy { it.key }
+            fun label(host: DiscoveredHost) =
+                host to (saved[host.key]?.name?.takeIf { it.isNotBlank() } ?: host.identity.name)
+            val result = runCatching {
+                discoverConnections(activity, history, historyOnly = false) { host ->
+                    val item = label(host)
+                    activity.runOnUiThread {
+                        if (scanThread !== self || content == null) return@runOnUiThread
+                        if (discoveredKeys.add(host.key)) {
+                            discoveredHosts.add(item)
+                            appendDiscoveredHost(item.first, item.second)
+                        }
+                    }
+                }
+            }
+            activity.runOnUiThread {
+                if (scanThread !== self || content == null) return@runOnUiThread
+                scanThread = null
+                scanning = false
+                if (discoveredHosts.isEmpty()) {
+                    scanNotice =
+                        when {
+                            result.exceptionOrNull() is NoLanNetwork ->
+                                labels["connection.noNetwork"]
+                            result.isFailure -> labels["connection.scanFailed"]
+                            else -> null
+                        }
+                }
+                lanHeaderSlot?.let(::updateLanHeader)
+                lanScanRowTrailing?.let(::updateLanRowTrailing)
+                lanResultsContainer?.let(::syncLanStatusRow)
+            }
+        }
+        scanThread = worker
+        worker.start()
+    }
+
+    private fun cancelLanScan(updateUi: Boolean) {
+        val worker = scanThread
+        scanThread = null
+        scanning = false
+        worker?.interrupt()
+        if (!updateUi) return
+        lanScanRowTrailing?.let(::updateLanRowTrailing)
+        if (discoveredHosts.isEmpty()) {
+            scanPanelVisible = false
+            val body = content
+            val slot = lanSectionSlot
+            if (body != null && slot != null) {
+                animateLocalChange(body, slot, duration = 180)
+                slot.removeAllViews()
+                lanResultsContainer = null
+                lanStatusView = null
+                lanHeaderSlot = null
+            }
+        } else {
+            lanHeaderSlot?.let(::updateLanHeader)
+            lanResultsContainer?.let(::syncLanStatusRow)
+        }
+    }
+
+    private fun updateLanHeader(slot: FrameLayout) {
+        slot.removeAllViews()
+        slot.addView(
+            ui.headerActionButton(
+                labels[if (scanning) "connection.cancelSearch" else "connection.rescanLan"],
+                icon = if (scanning) null else R.drawable.ic_refresh,
+                loading = false,
+            ) {
+                if (scanning) cancelLanScan(updateUi = true) else startLanScan()
+            },
+        )
+    }
+
+    private fun updateLanRowTrailing(slot: FrameLayout) {
+        slot.removeAllViews()
+        if (scanning) {
+            slot.addView(ui.spinner(16, ui.actionInk))
+        } else {
+            slot.addView(
+                ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_settings_chevron)
+                    setColorFilter(ui.tertiary)
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                },
+                FrameLayout.LayoutParams(activity.dp(16), activity.dp(20)),
+            )
+        }
+    }
+
+    private fun updateRefreshHeader(slot: FrameLayout) {
+        slot.removeAllViews()
+        slot.addView(
+            ui.headerActionButton(
+                labels[if (checking) "connection.checking" else "connection.checkStatus"],
+                icon = R.drawable.ic_refresh,
+                loading = checking,
+                action = ::refresh,
+            ),
+        )
+    }
+
+    private fun clearInlineSelection() {
+        flow.cancelConnection()
+        val restore = restoreStatusSlot
+        connectingKey = null
+        restoreStatusSlot = null
+        restore?.invoke()
+        val inline = openInlineView
+        if (inline != null) {
+            content?.let { list -> animateLocalChange(list, inline, duration = 180) }
+            inline.removeAllViews()
+            openInlineView = null
+        }
+    }
+
+    private fun showInlineAuth(
+        list: LinearLayout,
+        details: LinearLayout,
+        key: String,
+        message: String?,
+        host: DiscoveredHost?,
+    ) {
+        val view =
+            when {
+                message != null -> inlineErrorView(message)
+                host == null -> null
+                host.identity.password ->
+                    lanPasswordView(activity, ConnectionUi(activity, ui.dark)) { password, onError
+                        ->
+                        flow.login(host, password, onError)
+                    }
+                host.isLan ->
+                    lanPairingView(
+                        activity,
+                        ConnectionUi(activity, ui.dark),
+                        submitCode = { code, onError ->
+                            flow.login(host, code, onError, invite = true)
+                        },
+                        onScanQr = { showError -> flow.pairHost(host, false, showError) },
+                        onEnterLink = { showError -> flow.pairHost(host, true, showError) },
+                    )
+                else -> null
+            } ?: return
+        animateLocalChange(list, details, duration = 180)
+        expandedKey = key
+        openInlineView = details
+        details.addView(view)
+    }
+
+    private fun inlineErrorView(message: String): View =
+        LinearLayout(activity).apply {
+            setPadding(activity.dp(14), activity.dp(4), activity.dp(14), activity.dp(10))
+            addView(ui.text(message, 13.5f, ui.danger))
+        }
+
+    private fun select(
+        entry: SavedConnection,
+        details: LinearLayout,
+        bindStatus: (() -> Unit)? = null,
+        web: Boolean = false,
+    ) {
+        if (connectingKey == entry.key) return
         if (!web) {
             val routes = sshRoutes(entry)
-            val ssh =
+            val sshRoute =
                 routes.firstOrNull { it.id == entry.lastSsh }
                     ?: routes.firstOrNull().takeIf { entry.origins.isEmpty() }
-            if (ssh != null) {
-                selected = null
-                openPassword?.removeAllViews()
-                openPassword = null
-                flow.ssh.select(ssh)
+            if (sshRoute != null) {
+                clearInlineSelection()
+                expandedKey = null
+                flow.ssh.select(sshRoute)
                 return
             }
         }
         val list = content ?: return
-        flow.cancelConnection()
-        TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
-        openPassword?.removeAllViews()
-        openPassword = null
-        if (selected == entry.key) {
-            selected = null
+        val wasExpanded = expandedKey == entry.key
+        clearInlineSelection()
+        if (wasExpanded) {
+            expandedKey = null
             return
         }
-        selected = entry.key
+        expandedKey = null
+        connectingKey = entry.key
+        if (bindStatus != null) {
+            restoreStatusSlot = bindStatus
+            bindStatus()
+        }
         flow.select(entry) { message, host ->
-            if (selected != entry.key || content !== list) return@select
-            TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
-            openPassword = details
-            if (message != null) details.addView(ui.text(message, 14f, ui.danger))
-            else if (host != null) {
-                if (host.identity.password) {
-                    details.addView(
-                        lanPasswordView(activity, ConnectionUi(activity, ui.dark)) {
-                            password,
-                            onError ->
-                            flow.login(host, password, onError)
-                        },
-                    )
-                } else if (host.isLan) {
-                    details.addView(
-                        lanPairingView(
-                            activity,
-                            ConnectionUi(activity, ui.dark),
-                            submitCode = { code, onError ->
-                                flow.login(host, code, onError, invite = true)
-                            },
-                            onScanQr = { showError -> flow.pairHost(host, false, showError) },
-                            onEnterLink = { showError -> flow.pairHost(host, true, showError) },
-                        ),
-                    )
-                }
-            }
+            if (connectingKey != entry.key || content !== list) return@select
+            connectingKey = null
+            restoreStatusSlot = null
+            bindStatus?.invoke()
+            showInlineAuth(list, details, entry.key, message, host)
         }
     }
 
-    private fun chooseRoute(hostId: String, route: WebRoute, saved: Boolean) {
-        flow.selectRoute(route.origin, hostId, if (saved) null else ::showNotice) { message, host ->
+    private fun chooseRoute(hostId: String, route: WebRoute, pairAsBackup: Boolean) {
+        val backupCallback: ((String?) -> Unit)? = if (pairAsBackup) ::showNotice else null
+        flow.selectRoute(route.origin, hostId, backupCallback) { message, host ->
             when {
                 host == null -> showNotice(message)
                 host.identity.password -> {
                     val dialog =
-                        AlertDialog.Builder(activity)
+                        AlertDialog.Builder(ui.dialogContext())
                             .setTitle(labels["route." + route.kind])
                             .setNegativeButton(labels["common.cancel"], null)
                             .create()
@@ -336,10 +1107,14 @@ internal class RemoteHostSettings(
                             flow.login(
                                 host,
                                 password,
-                                onError,
                                 { error ->
-                                    if (error == null) dialog.dismiss()
-                                    showNotice(error)
+                                    if (error == null) dialog.dismiss() else onError(error)
+                                },
+                                backupCallback?.let { notify ->
+                                    { error ->
+                                        if (error == null) dialog.dismiss()
+                                        notify(error)
+                                    }
                                 },
                             )
                         },
@@ -348,21 +1123,20 @@ internal class RemoteHostSettings(
                 }
                 host.isLan -> {
                     val dialog =
-                        AlertDialog.Builder(activity)
+                        AlertDialog.Builder(ui.dialogContext())
                             .setTitle(labels["route." + route.kind])
                             .setNegativeButton(labels["common.cancel"], null)
                             .create()
-                    val onBackup: ((String?) -> Unit)? =
-                        if (saved) null
-                        else
-                            { error ->
-                                if (error == null) dialog.dismiss()
-                                showNotice(error)
-                            }
+                    val onBackup: ((String?) -> Unit)? = backupCallback?.let { notify ->
+                        { error ->
+                            if (error == null) dialog.dismiss()
+                            notify(error)
+                        }
+                    }
                     fun pair(manual: Boolean) {
                         dialog.dismiss()
-                        if (saved) flow.pairHost(host, manual, ::showNotice)
-                        else flow.pairRoute(host, manual, ::showNotice)
+                        if (pairAsBackup) flow.pairRoute(host, manual, ::showNotice)
+                        else flow.pairHost(host, manual, ::showNotice)
                     }
                     dialog.setView(
                         lanPairingView(
@@ -373,7 +1147,7 @@ internal class RemoteHostSettings(
                                     host,
                                     code,
                                     { error ->
-                                        if (error == null && saved) dialog.dismiss()
+                                        if (error == null && !pairAsBackup) dialog.dismiss()
                                         else onError(error)
                                     },
                                     onBackup,
@@ -387,29 +1161,22 @@ internal class RemoteHostSettings(
                     dialog.show()
                 }
                 else ->
-                    AlertDialog.Builder(activity)
+                    AlertDialog.Builder(ui.dialogContext())
                         .setTitle(labels["route.pair"])
                         .setMessage(message)
                         .setPositiveButton(labels["scan.scanQr"]) { _, _ ->
-                            flow.pairRoute(host, false, ::showNotice)
+                            if (pairAsBackup) flow.pairRoute(host, false, ::showNotice)
+                            else flow.pairHost(host, false, ::showNotice)
                         }
                         .setNeutralButton(labels["scan.enterAddress"]) { _, _ ->
-                            flow.pairRoute(host, true, ::showNotice)
+                            if (pairAsBackup) flow.pairRoute(host, true, ::showNotice)
+                            else flow.pairHost(host, true, ::showNotice)
                         }
                         .setNegativeButton(labels["common.cancel"], null)
                         .show()
             }
         }
     }
-
-    private fun disconnectButton() =
-        ui.actionButton(labels["connection.disconnect"], action = ::disconnect).apply {
-            insetTop = activity.dp(7)
-            insetBottom = activity.dp(7)
-            minWidth = 0
-            minimumWidth = 0
-            setPaddingRelative(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8))
-        }
 
     private fun showNotice(message: String?) {
         notice = message
@@ -419,10 +1186,12 @@ internal class RemoteHostSettings(
     private fun refresh() {
         if (checking) return
         if (
-            selected == null &&
+            connectingKey == null &&
+                expandedKey == null &&
                 sshProfiles != flow.ssh.profiles.entries().associateBy(SshProfile::id)
-        )
+        ) {
             render()
+        }
         val entries =
             flow.store
                 .entries()
@@ -432,6 +1201,7 @@ internal class RemoteHostSettings(
         if (current != null) entries[current] = listOf(current)
         if (entries.isEmpty()) return
         checking = true
+        refreshHeaderSlot?.let(::updateRefreshHeader)
         val workers = Executors.newFixedThreadPool(minOf(entries.size, 5))
         val results = entries.mapValues { (key, origins) ->
             workers.submit<Boolean> {
@@ -446,59 +1216,236 @@ internal class RemoteHostSettings(
             val updated = results.mapValues { (_, result) -> result.get() }
             activity.runOnUiThread {
                 checking = false
+                if (content == null) return@runOnUiThread
+                val noticeBefore = notice
                 if (current != null && health[current] == true && updated[current] == false) {
                     notice = labels["connection.hostOffline"]
                 } else if (updated[current] == true && notice == labels["connection.hostOffline"]) {
                     notice = null
                 }
-                if (health != updated) {
-                    health = updated
-                    if (selected == null) render()
+                val changed = health != updated || noticeBefore != notice
+                health = updated
+                if (changed && connectingKey == null && expandedKey == null) {
+                    render()
+                } else {
+                    refreshHeaderSlot?.let(::updateRefreshHeader)
                 }
             }
         }
             .start()
     }
 
-    private fun edit(entry: SavedConnection, inset: LinearLayout) {
-        val actions =
-            buildList<Pair<String, () -> Unit>> {
-                add(labels["connection.rename"] to { rename(entry) })
-                add(labels["connection.delete"] to { delete(entry) })
-                if (entry.hostId.isNotEmpty())
-                    add(labels["connection.hostDetails"] to { details(entry) })
-                val routes = sshRoutes(entry)
-                if (routes.isNotEmpty() && entry.origins.isNotEmpty()) {
-                    add(
-                        labels["ssh.webRoute"] to
-                            {
-                                selected = null
-                                select(entry, inset, web = true)
-                            },
-                    )
+    private fun showHostSheet(entry: SavedConnection, inset: LinearLayout? = null) =
+        with(ui) {
+            val active = isCurrent(entry)
+            val status = health[if (active) current else entry.key]
+            val headerBadge =
+                when {
+                    active && status == false ->
+                        badge(labels["connection.unavailable"], danger, dangerFill)
+                    active -> badge(labels["connection.connected"], success, successFill)
+                    entry.origins.isNotEmpty() && status == true ->
+                        badge(labels["connection.available"], success, successFill)
+                    entry.origins.isNotEmpty() && status == false ->
+                        badge(labels["connection.unavailable"], danger, dangerFill)
+                    entry.origins.isEmpty() ->
+                        badge(labels["ssh.badge"], secondary, neutralPillFill)
+                    else -> null
                 }
-                for (route in routes) add("SSH · ${route.name}" to { flow.ssh.select(route) })
-            }
-        AlertDialog.Builder(activity)
-            .setTitle(entry.label)
-            .setItems(actions.map { it.first }.toTypedArray()) { _, index ->
-                actions[index].second()
-            }
-            .setNegativeButton(labels["common.cancel"], null)
-            .show()
-    }
+            val webRoutes = hostWebRoutes(entry, current.takeIf { active })
+            val sshList = sshRoutes(entry)
+            bottomSheet(
+                    title = entry.label,
+                    subtitle = entry.hostName.takeIf { it.isNotBlank() && it != entry.label },
+                    badgeView = headerBadge,
+                ) { dialog, body ->
+                    if (entry.hostId.isNotEmpty()) {
+                        body.section(labels["connection.hostId"]) {
+                            addView(
+                                LinearLayout(activity).apply {
+                                    orientation = LinearLayout.HORIZONTAL
+                                    gravity = Gravity.CENTER_VERTICAL
+                                    setPadding(
+                                        activity.dp(14),
+                                        activity.dp(10),
+                                        activity.dp(12),
+                                        activity.dp(10),
+                                    )
+                                    addView(
+                                        text(entry.hostId, 12.5f, secondary).apply {
+                                            typeface = Typeface.MONOSPACE
+                                            setTextIsSelectable(true)
+                                        },
+                                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                                            marginEnd = activity.dp(8)
+                                        },
+                                    )
+                                    addView(
+                                        compactButton(labels["connection.copy"], primary = true) {
+                                            activity
+                                                .getSystemService(ClipboardManager::class.java)
+                                                .setPrimaryClip(
+                                                    ClipData.newPlainText(
+                                                        "Wingmate",
+                                                        entry.hostId,
+                                                    ),
+                                                )
+                                            Toast.makeText(
+                                                    activity,
+                                                    labels["connection.copied"],
+                                                    Toast.LENGTH_SHORT,
+                                                )
+                                                .show()
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    if (webRoutes.isNotEmpty() || sshList.isNotEmpty()) {
+                        body.section(labels["connection.routesTitle"]) {
+                            for (route in webRoutes) {
+                                val trailingBadge =
+                                    when {
+                                        route.active ->
+                                            badge(
+                                                labels["connection.currentBadge"],
+                                                success,
+                                                successFill,
+                                            )
+                                        route.saved ->
+                                            badge(
+                                                labels["connection.lanPaired"],
+                                                secondary,
+                                                neutralPillFill,
+                                            )
+                                        else ->
+                                            badge(
+                                                labels["route.pair"],
+                                                actionInk,
+                                                actionFill,
+                                            )
+                                    }
+                                addView(
+                                    row(
+                                        labels["route.${route.kind}"],
+                                        subtitle = route.origin,
+                                        icon = R.drawable.ic_link,
+                                        tone =
+                                            if (route.active) SettingsUi.Tone.SUCCESS
+                                            else SettingsUi.Tone.HELP,
+                                        trailing = trailingBadge,
+                                        showChevron = !route.active,
+                                        action =
+                                            if (route.active) null
+                                            else {
+                                                {
+                                                    dialog.dismiss()
+                                                    if (entry.hostId.isNotEmpty()) {
+                                                        chooseRoute(
+                                                            entry.hostId,
+                                                            WebRoute(route.kind, route.origin),
+                                                            pairAsBackup = active && !route.saved,
+                                                        )
+                                                    } else if (inset != null) {
+                                                        select(entry, inset, web = true)
+                                                    }
+                                                }
+                                            },
+                                    ),
+                                )
+                            }
+                            for (profile in sshList) {
+                                val activeSsh = active && ssh?.profileId == profile.id
+                                addView(
+                                    row(
+                                        "${labels["ssh.badge"]} · ${profile.name}",
+                                        subtitle = profile.target.address,
+                                        icon = R.drawable.ic_terminal,
+                                        tone =
+                                            if (activeSsh) SettingsUi.Tone.SUCCESS
+                                            else SettingsUi.Tone.HOSTS,
+                                        trailing =
+                                            if (activeSsh)
+                                                badge(
+                                                    labels["connection.currentBadge"],
+                                                    success,
+                                                    successFill,
+                                                )
+                                            else null,
+                                        showChevron = !activeSsh,
+                                        action =
+                                            if (activeSsh) null
+                                            else {
+                                                {
+                                                    dialog.dismiss()
+                                                    flow.ssh.select(profile)
+                                                }
+                                            },
+                                    ),
+                                )
+                            }
+                        }
+                    }
+
+                    body.section(labels["connection.manageHost"]) {
+                        addView(
+                            row(
+                                labels["connection.rename"],
+                                showChevron = true,
+                                action = {
+                                    dialog.dismiss()
+                                    rename(entry)
+                                },
+                            ),
+                        )
+                        if (active) {
+                            addView(
+                                row(
+                                    labels["connection.disconnect"],
+                                    showChevron = false,
+                                    action = {
+                                        dialog.dismiss()
+                                        disconnect()
+                                    },
+                                ),
+                            )
+                        }
+                        addView(
+                            row(
+                                labels["connection.delete"],
+                                titleColor = danger,
+                                showChevron = false,
+                                action = {
+                                    dialog.dismiss()
+                                    delete(entry)
+                                },
+                            ),
+                        )
+                    }
+                }
+                .show()
+        }
 
     private fun rename(entry: SavedConnection) {
         val input =
-            EditText(activity).apply {
+            EditText(ui.dialogContext()).apply {
                 setText(entry.label)
                 setSelectAllOnFocus(true)
                 setSingleLine()
+                setTextColor(ui.primaryText)
                 contentDescription = labels["connection.name"]
             }
-        AlertDialog.Builder(activity)
+        val box =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(activity.dp(20), activity.dp(8), activity.dp(20), activity.dp(4))
+                addView(input)
+            }
+        AlertDialog.Builder(ui.dialogContext())
             .setTitle(labels["connection.rename"])
-            .setView(input)
+            .setView(box)
             .setNegativeButton(labels["common.cancel"], null)
             .setPositiveButton(labels["common.save"]) { _, _ ->
                 val name = input.text.toString().trim()
@@ -508,29 +1455,9 @@ internal class RemoteHostSettings(
             .show()
     }
 
-    private fun details(entry: SavedConnection) {
-        val id =
-            entry.hostId.ifEmpty {
-                return
-            }
-        AlertDialog.Builder(activity)
-            .setTitle(entry.label)
-            .setMessage(
-                (listOf(id) + entry.origins + sshRoutes(entry).map { "SSH · ${it.target.address}" })
-                    .joinToString("\n"),
-            )
-            .setNegativeButton(labels["common.cancel"], null)
-            .setPositiveButton(labels["connection.copyHostId"]) { _, _ ->
-                activity
-                    .getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("Wingmate", id))
-            }
-            .show()
-    }
-
     private fun delete(entry: SavedConnection) {
         val active = isCurrent(entry)
-        AlertDialog.Builder(activity)
+        AlertDialog.Builder(ui.dialogContext())
             .setTitle(labels["connection.delete"])
             .setMessage(
                 if (active) labels["connection.deleteCurrentConfirm"]
@@ -546,7 +1473,7 @@ internal class RemoteHostSettings(
                     cookies.setCookie(origin, "$name=; Path=/; Max-Age=0; HttpOnly$secure")
                 }
                 cookies.flush()
-                if (active) activity.finish() else render()
+                if (active) disconnect() else render()
             }
             .show()
     }

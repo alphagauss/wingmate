@@ -213,7 +213,10 @@ internal class AppSettings(
                         remote.currentName?.let {
                             listOfNotNull(it, remote.currentMethod).joinToString(" · ")
                         } ?: labels["connection.noConnection"],
-                        value = labels["settings.switchHost"],
+                        value =
+                            labels[
+                                if (remote.currentName != null) "settings.switchHost"
+                                else "settings.hostManagement"],
                         icon = R.drawable.ic_settings_host,
                         action = { navigate(Page.REMOTE) },
                     ),
@@ -269,15 +272,28 @@ internal class AppSettings(
             body.addView(matches)
             val items =
                 groups().flatMap { it.items } +
-                    item(Page.REMOTE, R.drawable.ic_settings_host) +
+                    item(
+                        Page.REMOTE,
+                        R.drawable.ic_settings_host,
+                        keywords =
+                            listOf(
+                                "settings.switchHost",
+                                "connection.recentConnections",
+                                "connection.currentConnection",
+                                "ssh.title",
+                            ),
+                    ) +
                     listOfNotNull(
                         localEngine?.let { item(Page.LOCAL, R.drawable.ic_settings_engine) },
                         phone?.let { item(Page.PHONE, R.drawable.ic_settings_phone) },
                     )
             fun update(query: String) {
                 matches.removeAllViews()
-                val found = items.filter {
-                    labels[it.title].contains(query.trim(), ignoreCase = true)
+                val needle = query.trim()
+                val found = items.filter { item ->
+                    (listOf(item.title) + item.keywords).any { key ->
+                        labels[key].contains(needle, ignoreCase = true)
+                    }
                 }
                 matches.section {
                     if (found.isEmpty()) addView(row(labels["settings.noResults"]))
@@ -326,14 +342,19 @@ internal class AppSettings(
         )
     }
 
-    private fun item(page: Page, icon: Int, value: String? = null) =
-        Item(page.title, icon, value) { navigate(page) }
+    private fun item(
+        page: Page,
+        icon: Int,
+        value: String? = null,
+        keywords: List<String> = emptyList(),
+    ) = Item(page.title, icon, value, { navigate(page) }, keywords)
 
     private data class Item(
         val title: String,
         val icon: Int,
         val value: String? = null,
         val action: () -> Unit,
+        val keywords: List<String> = emptyList(),
     )
 
     private data class Group(val title: String, val tone: SettingsUi.Tone, val items: List<Item>)
@@ -341,7 +362,7 @@ internal class AppSettings(
     private enum class Page(val title: String) {
         HOME("settings.title"),
         SEARCH("settings.search"),
-        REMOTE("settings.switchHost"),
+        REMOTE("settings.hostManagement"),
         NOTIFICATIONS("settings.taskNotifications"),
         PERMISSIONS("settings.permissions"),
         DIAGNOSTICS("settings.diagnostics"),
