@@ -166,7 +166,7 @@
   "scan.invalidQr": "이 코드에 유효한 Wingmate 링크가 없습니다.",
   "scan.enterAddress": "호스트 주소 입력",
   "scan.addressTitle": "호스트에 연결",
-  "scan.addressHint": "페어링 링크를 붙여넣거나 192.168.1.10:3088 같은 호스트 주소를 입력하세요.",
+  "scan.addressHint": "IP 주소를 입력하면 Wingmate 포트를 차례로 확인합니다. 특정 포트에 연결하려면 192.168.1.10:8746처럼 입력하세요. 전체 링크를 붙여넣을 수도 있습니다.",
   "scan.address": "호스트 주소",
   "scan.connect": "연결",
   "scan.scanInstead": "QR 스캐너 사용",

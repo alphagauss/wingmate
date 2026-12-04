@@ -2,6 +2,7 @@ package dev.wingmate.mobile.remote
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.webkit.CookieManager
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,23 +52,32 @@ internal class ConnectionFlow(
     fun connect(raw: String, onNotice: (String?) -> Unit) {
         onConnectionRequested()
         val generation = ++attempt
-        val target = ConnectionTarget.parse(raw)
-        if (target == null) {
+        val debug = activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val targets = ConnectionTarget.manualTargets(raw, debug)
+        if (targets.isEmpty()) {
             onNotice(labels["scan.invalidAddress"])
             return
         }
         Thread {
-            val saved = store.entries().firstOrNull { target.origin in it.origins }
-            val resolved = resolveConnection(activity, target, 5000, saved?.hostId)
+            val history = store.entries()
+            fun savedAt(origin: String) = history.firstOrNull { origin in it.origins }
+            val resolved = targets.firstNotNullOfOrNull { target ->
+                inspectRoute(
+                    target.origin,
+                    savedAt(target.origin)?.hostId,
+                    if (targets.size == 1) 5000 else 650,
+                )
+            }
             val session = resolved != null && hasSession(resolved)
-            val code = target.inviteCode
+            val code = targets.singleOrNull()?.inviteCode
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
                 when {
                     resolved == null ->
                         onNotice(
                             labels[
-                                if (saved != null) "connection.savedUnavailable"
+                                if (targets.any { savedAt(it.origin) != null })
+                                    "connection.savedUnavailable"
                                 else "connection.connectionFailed"],
                         )
                     session -> {

@@ -29,6 +29,17 @@ internal data class ConnectionTarget(val origin: String, val link: String) {
         get() = URI(link).query?.removePrefix("auth=")
 
     companion object {
+        fun manualTargets(raw: String, debug: Boolean): List<ConnectionTarget> {
+            val input = raw.trim()
+            if (isBareIpv4(input)) {
+                return lanPorts(debug).map { port ->
+                    val origin = "http://$input:$port"
+                    ConnectionTarget(origin, "$origin/")
+                }
+            }
+            return listOfNotNull(parse(input))
+        }
+
         fun parse(raw: String, manual: Boolean = false): ConnectionTarget? {
             if (raw.length > 8192) return null
             val input = raw.trim()
@@ -535,6 +546,16 @@ internal fun submitPairing(
 internal class NoLanNetwork : Exception()
 
 private fun lanPorts(debug: Boolean) = if (debug) 8746..8749 else 8746..8748
+
+internal fun isBareIpv4(input: String): Boolean {
+    if (input.length !in 7..15) return false
+    val octets = input.split('.')
+    return octets.size == 4 &&
+        octets.all { part ->
+            val value = part.toIntOrNull()
+            value != null && value in 0..255 && value.toString() == part
+        }
+}
 
 internal fun privateIpv4(host: String): Boolean {
     val octets = host.split('.')

@@ -166,7 +166,7 @@
   "scan.invalidQr": "This code does not contain a valid Wingmate link.",
   "scan.enterAddress": "Enter a host address",
   "scan.addressTitle": "Connect to a host",
-  "scan.addressHint": "Paste the pairing link or enter a host address, such as 192.168.1.10:3088.",
+  "scan.addressHint": "Enter an IP address to search the Wingmate ports, specify a single port (192.168.1.10:8746), or paste a full link.",
   "scan.address": "Host address",
   "scan.connect": "Connect",
   "scan.scanInstead": "Use the QR scanner",

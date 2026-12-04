@@ -11,7 +11,7 @@ use wingmate_launcher::{
 const PROBE_TIMEOUT: Duration = Duration::from_millis(600);
 const PARALLEL_PROBES: usize = 128;
 
-fn ports() -> impl Iterator<Item = u16> {
+pub(super) fn ports() -> impl Iterator<Item = u16> {
     WEB_PORTS
         .iter()
         .copied()

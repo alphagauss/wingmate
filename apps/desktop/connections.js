@@ -418,7 +418,17 @@ form.addEventListener('submit', (event) => {
   event.preventDefault();
   if (connectionBusy) return;
   clearLogin();
-  act(form.querySelector('button'), () => connectRemote(link.value));
+  act(form.querySelector('button'), () =>
+    connectRemote(
+      link.value,
+      undefined,
+      undefined,
+      message,
+      link.value,
+      undefined,
+      'manual',
+    ),
+  );
 });
 link.addEventListener('input', () => {
   if (!connectionBusy) clearLogin();

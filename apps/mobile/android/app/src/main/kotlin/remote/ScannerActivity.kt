@@ -77,7 +77,7 @@ class ScannerActivity : AppCompatActivity() {
                 if (isFinishing || camera !== preview) return@decodeContinuous
                 val target = ConnectionTarget.parse(code.text.orEmpty())
                 if (target == null) preview.setStatusText(labels["scan.invalidQr"])
-                else finishWith(target)
+                else finishWith(target.link)
             }
             preview.resume()
         } else {
@@ -133,8 +133,13 @@ class ScannerActivity : AppCompatActivity() {
                 background = ui.modelInputBackground()
             }
         val submit = {
-            val target = ConnectionTarget.parse(field.text.toString(), manual = true)
-            if (target == null) field.error = labels["scan.invalidAddress"] else finishWith(target)
+            val input = field.text.toString().trim()
+            if (isBareIpv4(input)) finishWith(input)
+            else {
+                val target = ConnectionTarget.parse(input, manual = true)
+                if (target == null) field.error = labels["scan.invalidAddress"]
+                else finishWith(target.link)
+            }
         }
         field.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_GO) false
@@ -201,8 +206,8 @@ class ScannerActivity : AppCompatActivity() {
         )
     }
 
-    private fun finishWith(target: ConnectionTarget) {
-        setResult(RESULT_OK, Intent().putExtra("text", target.link))
+    private fun finishWith(text: String) {
+        setResult(RESULT_OK, Intent().putExtra("text", text))
         finish()
     }
 

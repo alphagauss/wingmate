@@ -166,7 +166,7 @@
   "scan.invalidQr": "此二维码不是有效的 Wingmate 配对链接。",
   "scan.enterAddress": "输入连接地址",
   "scan.addressTitle": "按地址连接",
-  "scan.addressHint": "粘贴配对链接，或输入主机地址（如 192.168.1.10:8746）。",
+  "scan.addressHint": "输入 IP 可依次试连网关端口，输入 IP:端口（如 192.168.1.10:8746）可直连指定端口，也可粘贴完整链接。",
   "scan.address": "主机地址",
   "scan.connect": "连接",
   "scan.scanInstead": "切换到扫码",

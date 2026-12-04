@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     future::Future,
-    net::Ipv4Addr,
+    net::{Ipv4Addr, SocketAddrV4},
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -249,6 +249,22 @@ fn target(link: &str) -> Result<Url> {
         "请输入 Wingmate 的连接地址或配对链接"
     );
     Ok(url)
+}
+
+fn manual_targets(input: &str) -> Result<Vec<Url>> {
+    let input = input.trim();
+    if let Ok(ip) = input.parse::<Ipv4Addr>() {
+        return lan::ports()
+            .map(|port| target(&format!("http://{ip}:{port}")))
+            .collect();
+    }
+    let url = if let Ok(address) = input.parse::<SocketAddrV4>() {
+        target(&format!("http://{address}"))?
+    } else {
+        target(input).context("请输入有效的 IPv4、IPv4:端口或完整连接链接")?
+    };
+    anyhow::ensure!(url.port() != Some(0), "端口应在 1 到 65535 之间");
+    Ok(vec![url])
 }
 
 fn bounds(window: &Window) -> tauri::Result<Rect> {
@@ -1383,6 +1399,7 @@ pub(super) fn check_saved_transport(
 #[serde(rename_all = "snake_case")]
 pub(super) enum WebChoice {
     Auto,
+    Manual,
     Exact,
     Pair,
 }
@@ -1399,7 +1416,14 @@ pub(super) async fn connect_remote(
     instance: Option<String>,
 ) -> Result<ConnectionReply, String> {
     let attempt = Attempt::start(&webview, &desktop, instance.as_deref())?;
-    let url = target(&link).map_err(|error| error.to_string())?;
+    let manual = mode == Some(WebChoice::Manual);
+    let mut candidates = if manual {
+        manual_targets(&link)
+    } else {
+        target(&link).map(|url| vec![url])
+    }
+    .map_err(|error| error.to_string())?;
+    let url = candidates[0].clone();
     let requested_origin = requested
         .as_deref()
         .and_then(|link| target(link).ok())
@@ -1411,9 +1435,16 @@ pub(super) async fn connect_remote(
         return Err("配对链接与所选入口不一致".into());
     }
     let history = read_history(&desktop.home).map_err(|error| error.to_string())?;
-    let by_origin = history
-        .iter()
-        .find(|host| host.origins().any(|origin| origin == requested_origin));
+    let host_at = |address: &str| {
+        history
+            .iter()
+            .find(|host| host.origins().any(|origin| origin == address))
+    };
+    let by_origin = if candidates.len() == 1 {
+        host_at(&requested_origin)
+    } else {
+        None
+    };
     let saved_id = by_origin.map(|host| host.host_id.as_str());
     let selected_id = expected_host_id.as_deref();
     if saved_id
@@ -1428,8 +1459,7 @@ pub(super) async fn connect_remote(
             .as_deref()
             .and_then(|id| history.iter().find(|host| host.host_id == id))
     });
-    let can_fallback = !exact && password.is_none() && url.query().is_none();
-    let mut candidates = vec![url.clone()];
+    let can_fallback = !manual && !exact && password.is_none() && url.query().is_none();
     if can_fallback {
         if let Some(host) =
             saved.filter(|host| mode == Some(WebChoice::Auto) && host.advertised.is_some())
@@ -1472,7 +1502,10 @@ pub(super) async fn connect_remote(
             continue;
         };
         attempt.verify()?;
-        if expected.as_deref().is_some_and(|id| identity.host_id != id) {
+        let origin = candidate.origin().ascii_serialization();
+        if expected.as_deref().is_some_and(|id| identity.host_id != id)
+            || (manual && host_at(&origin).is_some_and(|host| host.host_id != identity.host_id))
+        {
             different_host = true;
             continue;
         }
@@ -1484,7 +1517,6 @@ pub(super) async fn connect_remote(
         {
             return Err("此主机未启用局域网密码登录".into());
         }
-        let origin = candidate.origin().ascii_serialization();
         let session = web_session(
             &webview,
             &desktop,
@@ -1516,6 +1548,9 @@ pub(super) async fn connect_remote(
                 needs_pairing: !identity.password,
                 lan: identity.transport == "lan",
             });
+            if manual {
+                break;
+            }
             continue;
         }
         attempt.verify()?;
@@ -1908,6 +1943,45 @@ __wingmate_connect_info__
         .await
         .unwrap();
         assert_eq!(gateway.port(), Some(8746));
+    }
+
+    #[test]
+    fn manual_ipv4_uses_discovery_ports_only_when_no_port_is_given() {
+        let ip = "192.168.1.5";
+        let urls = manual_targets(" 192.168.1.5 ").unwrap();
+        assert_eq!(
+            urls.iter()
+                .map(|url| url.port().unwrap())
+                .collect::<Vec<_>>(),
+            lan::ports().collect::<Vec<_>>()
+        );
+        assert!(urls
+            .iter()
+            .all(|url| url.host_str() == Some(ip) && url.query().is_none()));
+        for (input, link) in [
+            ("192.168.1.5:9000", "http://192.168.1.5:9000/"),
+            ("192.168.1.5:80", "http://192.168.1.5/"),
+            ("http://192.168.1.5/", "http://192.168.1.5/"),
+            (
+                "http://192.168.1.5:8747/?auth=abc",
+                "http://192.168.1.5:8747/?auth=abc",
+            ),
+            (
+                "https://example.com/?auth=code",
+                "https://example.com/?auth=code",
+            ),
+        ] {
+            assert_eq!(manual_targets(input).unwrap(), [target(link).unwrap()]);
+        }
+        for invalid in [
+            "192.168.1.256",
+            "192.168.1.5:0",
+            "192.168.1.5:65536",
+            "192.168.1.5:",
+            "192.168.1.5/path",
+        ] {
+            assert!(manual_targets(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

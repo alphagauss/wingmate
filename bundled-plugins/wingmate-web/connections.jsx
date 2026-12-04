@@ -1129,7 +1129,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           className="wm-stack"
           onSubmit={(event) => {
             event.preventDefault();
-            connect(address, '');
+            connect(address, '', undefined, address, undefined, 'manual');
           }}
         >
           <h3 className="wm-sub-title">连接地址或配对链接</h3>
@@ -1137,10 +1137,11 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             <div className="wm-input-grow">
               <Input
                 aria-label="连接地址或配对链接"
-                type="url"
+                type="text"
+                inputMode="url"
                 required
                 autoComplete="off"
-                placeholder="http://192.168.1.10:8746 或 https://域名/"
+                placeholder="IPv4、IPv4:端口或完整链接"
                 className="wm-input-full"
                 value={address}
                 disabled={busy}

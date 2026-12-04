@@ -297,6 +297,25 @@ class ConnectionTargetTest {
     }
 
     @Test
+    fun manualIpv4UsesDiscoveryPortsOnlyWhenNoPortIsGiven() {
+        val ip = "192.168.1.8"
+        fun links(input: String, debug: Boolean = false) =
+            ConnectionTarget.manualTargets(input, debug).map { it.link }
+        assertEquals((8746..8748).map { "http://$ip:$it/" }, links(" $ip "))
+        assertEquals((8746..8749).map { "http://$ip:$it/" }, links(ip, debug = true))
+        assertEquals(listOf("http://$ip:9000/"), links("$ip:9000"))
+        assertEquals(listOf("http://$ip/"), links("$ip:80"))
+        assertEquals(listOf("http://$ip/"), links("http://$ip/"))
+        val invite = "http://$ip:8747/?auth=keep%2Bthis"
+        assertEquals(listOf(invite), links(invite))
+        for (invalid in
+            listOf("192.168.1.256", "$ip:0", "$ip:65536", "$ip:", "$ip/path")) assertTrue(
+            invalid,
+            links(invalid).isEmpty(),
+        )
+    }
+
+    @Test
     fun acceptsGatewayLinksAndManualAddresses() {
         val lan = "http://192.168.1.8:3210"
         val tunnel = "https://wingmate-test.trycloudflare.com"
