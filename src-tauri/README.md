@@ -33,7 +33,7 @@
 
 ## 桌面标题栏
 
-Windows 和 macOS 的首页与工作台共用 40 DIP 的 Web 顶栏。首页初次打开跟随系统，返回首页时沿用本窗口上次收到的 DSH 明暗主题选择。Windows 使用 [DSH 桌面布局](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-layout/README.zh.md#窗口-chrome-座) 的顶栏避让和主题颜色。窗口按钮参考 [Electron Windows 窗口按钮](https://github.com/electron/electron/blob/v44.7.0/shell/browser/ui/views/win_caption_button.cc)，拖动和双击使用 WebView2 的拖动区域。
+Windows 和 macOS 的首页与工作台共用 40 DIP 的 Web 顶栏，右侧「远程连接」入口左侧提供深浅主题切换按钮（深色主题下显示浅色图标，浅色主题下显示深色图标，点击直接切换并同步工作台与浮层）。首页初次打开跟随系统，返回首页时沿用本窗口上次收到的 DSH 明暗主题选择。Windows 使用 [DSH 桌面布局](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-layout/README.zh.md#窗口-chrome-座) 的顶栏避让和主题颜色。窗口按钮参考 [Electron Windows 窗口按钮](https://github.com/electron/electron/blob/v44.7.0/shell/browser/ui/views/win_caption_button.cc)，拖动和双击使用 WebView2 的拖动区域。
 
 macOS 在 Web 顶栏就绪后启用 `Overlay`，保留原生红黄绿按钮，并为它们和工作台内容留出空间。Linux 使用 GTK HeaderBar，沿用系统主题、标题栏手势和窗口按钮布局。当系统仅配置关闭按钮时，Wingmate 在关闭按钮同侧补上最小化和最大化，便于在只提供关闭按钮的桌面会话中操作窗口。各平台的标题栏都提供同一个「远程连接」入口。Linux 子 WebView 使用 GTK Overlay，使远程工作台填充连接栏以下的区域，连接浮层可以覆盖当前工作台。
 

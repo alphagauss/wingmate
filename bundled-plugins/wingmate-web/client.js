@@ -973,6 +973,30 @@ window.__ModuleLoader__.load({
           }
         });
         if (desktop) {
+          ctx.inject(['theme'], (scope) => {
+            scope.effect(() => {
+              const applyTheme = (next) => {
+                if (next === 'light' || next === 'dark' || next === 'system') {
+                  scope.theme.setTheme(next);
+                }
+              };
+              let unbind;
+              const bindTitlebar = () => {
+                const titlebar = window.__WINGMATE_TITLEBAR__;
+                if (!titlebar?.bindTheme || unbind) return;
+                unbind = titlebar.bindTheme(applyTheme);
+              };
+              const onSetTheme = (event) => applyTheme(event.detail);
+              window.addEventListener('wingmate:titlebar', bindTitlebar);
+              window.addEventListener('wingmate:set-theme', onSetTheme);
+              bindTitlebar();
+              return () => {
+                window.removeEventListener('wingmate:titlebar', bindTitlebar);
+                window.removeEventListener('wingmate:set-theme', onSetTheme);
+                unbind?.();
+              };
+            }, 'Wingmate theme toggle');
+          });
           ctx.effect(() => {
             let unregister;
             const registerTitlebar = () => {

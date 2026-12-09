@@ -17,8 +17,8 @@
         :host([data-theme="system"]) { background: var(--dsw-specific-sidebar-fill, #1b1b1c); color: var(--dsw-alias-label-primary, #f9fafb); }
       }
       header { display: flex; align-items: center; gap: 10px; height: 100%; padding: 0 12px; app-region: drag; }
-      :host([data-platform="windows"]) header { padding-right: 188px; }
-      :host([data-platform="macos"]) header { padding-inline: 88px 44px; }
+      :host([data-platform="windows"]) header { padding-right: 220px; }
+      :host([data-platform="macos"]) header { padding-inline: 88px 76px; }
       span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       button { flex: none; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; app-region: no-drag; }
       button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }

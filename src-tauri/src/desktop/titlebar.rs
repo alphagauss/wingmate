@@ -1,4 +1,4 @@
-use super::{connection_panel, desktop_webview, Desktop, StartupPage, Workspace};
+use super::{connection_panel, desktop_webview, remote, Desktop, StartupPage, Workspace};
 use std::{cell::Cell, sync::Arc, time::Duration};
 use tauri::{Manager, Url, Webview, WebviewWindow, Window, WindowEvent};
 
@@ -291,6 +291,7 @@ pub(super) enum Action {
     ToggleMaximize,
     Close,
     Theme(Theme),
+    ApplyTheme(Theme),
 }
 
 #[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
@@ -352,6 +353,23 @@ pub(super) fn window_chrome(
             }
             desktop.connection.lock().unwrap().titlebar_theme = theme;
             connection_panel::sync_theme(webview.app_handle(), theme);
+            remote::render_header(webview.app_handle());
+            return Ok(false);
+        }
+        Action::ApplyTheme(theme) => {
+            let remote_view = {
+                let mut current = desktop.connection.lock().unwrap();
+                current.titlebar_theme = theme;
+                current.remote.as_ref().map(|remote| remote.view.clone())
+            };
+            connection_panel::sync_theme(webview.app_handle(), theme);
+            remote::render_header(webview.app_handle());
+            if let Some(view) = remote_view {
+                let value = serde_json::json!(theme);
+                let _ = view.eval(format!(
+                    "window.dispatchEvent(new CustomEvent('wingmate:set-theme', {{ detail: {value} }}))"
+                ));
+            }
             return Ok(false);
         }
         Action::Drag if !cfg!(target_os = "macos") => return Err("此平台使用原生拖动区域".into()),

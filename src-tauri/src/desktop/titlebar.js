@@ -59,13 +59,13 @@
       :host([data-home-theme="dark"]) { --caption-fill: #151517; color: #f9fafb; }
       .drag {
         position: absolute;
-        inset: 0 182px 0 0;
+        inset: 0 214px 0 0;
         pointer-events: auto;
         app-region: drag;
       }
       :host(:not([data-home-theme]):not([data-macos])) .drag { display: none; }
       :host([data-macos]) .drag {
-        inset: 0 44px 0 88px;
+        inset: 0 76px 0 88px;
         display: var(--wingmate-local-drag-display, block);
       }
       .status {
@@ -103,13 +103,19 @@
       button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
       button[data-action="close"]:hover { background: #e81123; color: white; }
       button[data-action="close"]:active { background: #e8112398; color: white; }
+      .theme-toggle,
       .connections {
-        width: 28px; height: 28px; align-self: center; margin: 0 8px;
+        width: 28px; height: 28px; align-self: center;
         border-radius: var(--dsw-radius-sm, 8px); cursor: pointer;
         color: var(--dsw-alias-label-secondary, inherit);
       }
+      .theme-toggle { margin: 0 0 0 8px; }
+      .connections { margin: 0 8px 0 4px; }
+      .theme-toggle:hover,
       .connections:hover { background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent)); }
+      .theme-toggle:active,
       .connections:active { background: var(--dsw-alias-interactive-bg-active, color-mix(in srgb, currentColor 14%, transparent)); }
+      .theme-toggle:focus-visible,
       .connections:focus-visible {
         outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, currentColor));
         outline-offset: -2px;
@@ -181,6 +187,71 @@
     </div>`;
   const buttons = [...shadow.querySelectorAll('button')];
   const maximizeIcon = buttons[1]?.querySelector('path');
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  let homeTheme = theme;
+  let sentTheme;
+  let applyWorkbenchTheme = null;
+  let pendingTheme = null;
+  const lightThemeIcon =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="3.5"/><path d="M13.39 8h1.56M11.81 11.81l1.1 1.1M8 13.39v1.56M4.19 11.81l-1.1 1.1M2.61 8H1.05M4.19 4.19l-1.1-1.1M8 2.61V1.05M11.81 4.19l1.1-1.1"/></svg>';
+  const darkThemeIcon =
+    '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.1127 8.70663C14.2576 8.60602 14.4627 8.71355 14.4386 8.88834C14.2901 9.96567 13.8731 10.9912 13.2229 11.8692C12.479 12.8735 11.4613 13.6421 10.2917 14.0829C9.1222 14.5236 7.85038 14.6179 6.62865 14.3543C5.40692 14.0907 4.28709 13.4805 3.40332 12.5967C2.51955 11.7129 1.90931 10.5931 1.64572 9.37135C1.38212 8.14962 1.47635 6.87779 1.91711 5.70825C2.35787 4.5387 3.12647 3.52103 4.13083 2.77714C5.00878 2.12689 6.03433 1.70994 7.11166 1.5614C7.28645 1.5373 7.39397 1.74238 7.29337 1.88734C6.68703 2.76099 6.37885 3.81241 6.42313 4.88345C6.47392 6.11194 6.98471 7.27645 7.85413 8.14587C8.72355 9.01529 9.88805 9.52608 11.1166 9.57687C12.1876 9.62114 13.239 9.31296 14.1127 8.70663Z"/></svg>';
+  const themeToggle = document.createElement('button');
+  themeToggle.type = 'button';
+  themeToggle.className = 'theme-toggle';
+  let renderedDark = null;
+  function isDarkTheme() {
+    if (home) {
+      return (
+        homeTheme === 'dark' || (homeTheme === 'system' && darkQuery.matches)
+      );
+    }
+    if (document.body?.hasAttribute('data-ds-dark-theme')) return true;
+    const source = document.documentElement.getAttribute(
+      'data-ds-theme-source',
+    );
+    if (source === 'dark') return true;
+    if (source === 'light') return false;
+    return darkQuery.matches;
+  }
+  function updateThemeToggle() {
+    const dark = isDarkTheme();
+    const chinese = /^zh\b/i.test(document.documentElement.lang || 'zh');
+    const label = dark
+      ? chinese
+        ? '切换到浅色主题'
+        : 'Switch to light theme'
+      : chinese
+        ? '切换到深色主题'
+        : 'Switch to dark theme';
+    if (renderedDark !== dark) {
+      renderedDark = dark;
+      themeToggle.innerHTML = dark ? lightThemeIcon : darkThemeIcon;
+    }
+    if (themeToggle.title !== label) {
+      themeToggle.title = themeToggle.ariaLabel = label;
+    }
+  }
+  themeToggle.addEventListener('click', () => {
+    const next = isDarkTheme() ? 'light' : 'dark';
+    if (home) {
+      homeTheme = next;
+      controls.dataset.homeTheme = next;
+      if (mounted) document.documentElement.dataset.wingmateHomeTitlebar = next;
+    } else if (applyWorkbenchTheme) {
+      pendingTheme = null;
+      applyWorkbenchTheme(next);
+    } else {
+      pendingTheme = next;
+      document.documentElement.style.colorScheme = next;
+      document.documentElement.setAttribute('data-ds-theme-source', next);
+      document.body?.toggleAttribute('data-ds-dark-theme', next === 'dark');
+    }
+    sentTheme = next;
+    updateThemeToggle();
+    invoke({ applyTheme: next }).catch(report);
+  });
+  updateThemeToggle();
   const connection = document.createElement('button');
   connection.type = 'button';
   connection.className = 'connections';
@@ -309,7 +380,9 @@
       openConnections();
     }
   });
-  shadow.querySelector('.buttons').prepend(transportPill, connection);
+  shadow
+    .querySelector('.buttons')
+    .prepend(transportPill, themeToggle, connection);
   const status = shadow.querySelector('.status');
   let maximized = false;
 
@@ -397,8 +470,9 @@
     prepare();
     setMaximized(maximized);
     const root = document.documentElement;
-    let sentTheme;
+    sentTheme = undefined;
     const syncTheme = () => {
+      updateThemeToggle();
       const source = root.getAttribute('data-ds-theme-source');
       if (!home && source && source !== sentTheme) {
         sentTheme = source;
@@ -412,13 +486,20 @@
     presentation.observe(root, {
       attributeFilter: ['lang', 'data-ds-theme-source'],
     });
+    if (!home && document.body) {
+      presentation.observe(document.body, {
+        attributeFilter: ['data-ds-dark-theme'],
+      });
+    }
+    darkQuery.addEventListener('change', updateThemeToggle);
     syncTheme();
     document.body.append(controls);
     mounted = true;
-    if (home) root.dataset.wingmateHomeTitlebar = theme;
+    if (home) root.dataset.wingmateHomeTitlebar = homeTheme;
     unmount = () => {
       mounted = false;
       presentation.disconnect();
+      darkQuery.removeEventListener('change', updateThemeToggle);
       controls.remove();
       if (layout) {
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
@@ -446,6 +527,18 @@
       setMaximized,
       setDisconnected,
       setTransport,
+      bindTheme(setter) {
+        applyWorkbenchTheme = setter;
+        if (pendingTheme) {
+          const target = pendingTheme;
+          pendingTheme = null;
+          setter(target);
+        }
+        updateThemeToggle();
+        return () => {
+          if (applyWorkbenchTheme === setter) applyWorkbenchTheme = null;
+        };
+      },
       drag,
       rebind(nextNavigation) {
         if (nextNavigation <= navigation) return;
