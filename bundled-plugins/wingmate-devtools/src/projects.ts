@@ -51,6 +51,12 @@ export type BuildResult = {
   archive?: string;
   unchanged?: boolean;
 };
+export type UninstallResult = {
+  name: string;
+  removed: boolean;
+  uninstalled: boolean;
+  result?: Application;
+};
 type Options = {
   storage: string;
   manager: Manager;
@@ -68,6 +74,7 @@ export function createProjects({
   let loaded: Promise<Project[]> | undefined;
   let writing = Promise.resolve();
   const running = new Map<string, string>();
+  const removing = new Set<string>();
   const pending = new Set<Promise<unknown>>();
   const lifetime = new AbortController();
 
@@ -151,6 +158,7 @@ export function createProjects({
   ): Promise<BuildResult> {
     lifetime.signal.throwIfAborted();
     if (running.has(name)) throw new Error('这个插件正在编译更新');
+    if (removing.has(name)) throw new Error('这个插件正在移除卸载');
     running.set(name, '检查插件项目');
     const signal = AbortSignal.any([
       caller,
@@ -289,6 +297,47 @@ export function createProjects({
     }
   }
 
+  async function uninstall(
+    name: string,
+    caller: AbortSignal,
+  ): Promise<UninstallResult> {
+    lifetime.signal.throwIfAborted();
+    caller.throwIfAborted();
+    if (running.has(name)) throw new Error('编译期间不能移除并卸载插件');
+    if (removing.has(name)) throw new Error('这个插件正在移除卸载');
+    removing.add(name);
+    const signal = AbortSignal.any([caller, lifetime.signal]);
+    try {
+      const project = (await read()).find((item) => item.name === name);
+      if (!project) throw new Error('未找到已关联的插件项目');
+      const installed = (await manager.listBundles()).find(
+        (bundle) => bundle.name === name,
+      );
+      if (name === 'dsh-wingmate-devtools' || installed?.removable === false)
+        throw new Error('随包插件不能在此卸载');
+      signal.throwIfAborted();
+      let result: Application | undefined;
+      let uninstalled = false;
+      if (installed && installed.installed !== false) {
+        result = await manager.removeBundle(name);
+        if (
+          result.application !== 'applied' &&
+          result.application !== 'restart-required' &&
+          result.application !== 'overridden'
+        ) {
+          return { name, removed: false, uninstalled: false, result };
+        }
+        uninstalled = true;
+      }
+      await edit(async () => {
+        await save((await read()).filter((item) => item.name !== name));
+      });
+      return { name, removed: true, uninstalled, result };
+    } finally {
+      removing.delete(name);
+    }
+  }
+
   return {
     async preview(directory: string, caller: AbortSignal) {
       const signal = AbortSignal.any([caller, lifetime.signal]);
@@ -324,8 +373,10 @@ export function createProjects({
     async list() {
       return (await read()).map((project) => ({
         ...project,
-        building: running.has(project.name),
-        latestLine: running.get(project.name),
+        building: running.has(project.name) || removing.has(project.name),
+        latestLine:
+          running.get(project.name) ??
+          (removing.has(project.name) ? '正在卸载插件…' : undefined),
       }));
     },
     register(directory: string) {
@@ -335,6 +386,8 @@ export function createProjects({
         const value = await manifest(resolved);
         if (running.has(value.name))
           throw new Error('编译期间不能修改源码关联');
+        if (removing.has(value.name))
+          throw new Error('卸载期间不能修改源码关联');
         const project = { name: value.name, directory: resolved };
         await save([
           ...(await read()).filter((item) => item.name !== value.name),
@@ -346,8 +399,15 @@ export function createProjects({
     forget(name: string) {
       return edit(async () => {
         if (running.has(name)) throw new Error('编译期间不能移除源码关联');
+        if (removing.has(name)) throw new Error('卸载期间不能移除源码关联');
         await save((await read()).filter((item) => item.name !== name));
       });
+    },
+    uninstall(name: string, signal: AbortSignal) {
+      const operation = uninstall(name, signal);
+      pending.add(operation);
+      void operation.finally(() => pending.delete(operation)).catch(() => {});
+      return operation;
     },
     build(name: string, signal: AbortSignal) {
       const operation = build(name, signal);

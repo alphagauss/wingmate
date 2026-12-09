@@ -1,9 +1,9 @@
 import { apiPath } from './operations.ts';
-import type { BuildResult, Project } from './projects.ts';
+import type { BuildResult, Project, UninstallResult } from './projects.ts';
 
 export type DevtoolsPostPayload =
   | { action: 'register'; directory: string }
-  | { action: 'build' | 'forget'; name: string };
+  | { action: 'build' | 'forget' | 'uninstall'; name: string };
 
 export type DevtoolsPoster = (
   payload: DevtoolsPostPayload,
@@ -43,4 +43,27 @@ export async function registerAndBuildProject(options: {
     options.signal,
   )) as BuildResult;
   return { project, report };
+}
+
+export function describeUninstallOutcome(result: UninstallResult): {
+  tone: 'neutral' | 'success' | 'warning' | 'danger';
+  label: string;
+} {
+  if (!result.removed) {
+    if (result.result?.application === 'cancelled')
+      return { tone: 'warning', label: '卸载已取消，已保留关联' };
+    return { tone: 'danger', label: '卸载失败，已保留关联' };
+  }
+  if (!result.uninstalled)
+    return { tone: 'neutral', label: '已移除关联（当前未安装）' };
+  switch (result.result?.application) {
+    case 'applied':
+      return { tone: 'success', label: '已移除并卸载' };
+    case 'restart-required':
+      return { tone: 'warning', label: '已移除关联，卸载需重启 DSH 后生效' };
+    case 'overridden':
+      return { tone: 'warning', label: '已移除当前配置，但被其他配置覆盖' };
+    default:
+      return { tone: 'warning', label: '请检查卸载结果' };
+  }
 }

@@ -360,3 +360,140 @@ test('拒绝相对路径、随包插件和构建期间重复操作；原样报�
     await f.close();
   }
 });
+
+test('移除并卸载按安装状态调用官方卸载，失败时保留源码关联', async () => {
+  const f = await fixture();
+  const removedNames: string[] = [];
+  let removeResult: Application = { application: 'applied' };
+  let bundles = [
+    {
+      name: 'test-demo',
+      enabled: true,
+      removable: true,
+      installed: true,
+      availability: 'profile' as const,
+    },
+  ];
+  try {
+    const service = createProjects({
+      ...f,
+      manager: {
+        ...f.manager,
+        async listBundles() {
+          return bundles;
+        },
+        async removeBundle(name) {
+          removedNames.push(name);
+          return removeResult;
+        },
+      },
+    });
+
+    await assert.rejects(
+      service.uninstall('test-demo', new AbortController().signal),
+      /未找到已关联/,
+    );
+
+    await service.register(f.directory);
+    removeResult = {
+      application: 'failed',
+      error: { code: 'operation-error' },
+    };
+    const failed = await service.uninstall(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(failed.removed, false);
+    assert.equal(failed.uninstalled, false);
+    assert.equal(failed.result?.application, 'failed');
+    assert.equal((await service.list()).length, 1);
+
+    removeResult = {
+      application: 'restart-required',
+      restartReason: 'active-plugin',
+    };
+    const restart = await service.uninstall(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(restart.removed, true);
+    assert.equal(restart.uninstalled, true);
+    assert.equal(restart.result?.application, 'restart-required');
+    assert.deepEqual(await service.list(), []);
+
+    await service.register(f.directory);
+    bundles = [];
+    const notInstalled = await service.uninstall(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(notInstalled.removed, true);
+    assert.equal(notInstalled.uninstalled, false);
+    assert.equal(notInstalled.result, undefined);
+    assert.deepEqual(await service.list(), []);
+    assert.deepEqual(removedNames, ['test-demo', 'test-demo']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('移除并卸载期间阻止并发操作，并拒绝卸载随包插件', async () => {
+  const f = await fixture();
+  let finish!: (result: Application) => void;
+  let removable = true;
+  try {
+    const service = createProjects({
+      ...f,
+      manager: {
+        ...f.manager,
+        async listBundles() {
+          return [
+            {
+              name: 'test-demo',
+              enabled: true,
+              removable,
+              installed: true,
+              availability: 'profile',
+            },
+          ];
+        },
+        removeBundle() {
+          return new Promise((resolve) => {
+            finish = resolve;
+          });
+        },
+      },
+    });
+    await service.register(f.directory);
+    removable = false;
+    await assert.rejects(
+      service.uninstall('test-demo', new AbortController().signal),
+      /随包插件/,
+    );
+    removable = true;
+    const operation = service.uninstall(
+      'test-demo',
+      new AbortController().signal,
+    );
+    while (!finish) await new Promise((resolve) => setTimeout(resolve, 5));
+    const [status] = await service.list();
+    assert.equal(status.building, true);
+    assert.equal(status.latestLine, '正在卸载插件…');
+    await assert.rejects(
+      service.build('test-demo', new AbortController().signal),
+      /正在移除卸载/,
+    );
+    await assert.rejects(service.forget('test-demo'), /卸载期间/);
+    await assert.rejects(
+      service.uninstall('test-demo', new AbortController().signal),
+      /正在移除卸载/,
+    );
+    finish({ application: 'applied' });
+    const done = await operation;
+    assert.equal(done.removed, true);
+    assert.equal(done.uninstalled, true);
+    assert.deepEqual(await service.list(), []);
+  } finally {
+    await f.close();
+  }
+});

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  describeUninstallOutcome,
   postDevtoolsAction,
   registerAndBuildProject,
 } from '../src/client-actions.ts';
@@ -135,5 +136,61 @@ test('postDevtoolsAction 发送 JSON POST 并在错误响应时抛出后端消�
         )) as typeof fetch,
     ),
     /请先关联插件源码目录/,
+  );
+});
+
+test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: true,
+      uninstalled: true,
+      result: { application: 'applied' },
+    }),
+    { tone: 'success', label: '已移除并卸载' },
+  );
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: true,
+      uninstalled: true,
+      result: { application: 'restart-required' },
+    }),
+    { tone: 'warning', label: '已移除关联，卸载需重启 DSH 后生效' },
+  );
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: true,
+      uninstalled: true,
+      result: { application: 'overridden' },
+    }),
+    { tone: 'warning', label: '已移除当前配置，但被其他配置覆盖' },
+  );
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: true,
+      uninstalled: false,
+    }),
+    { tone: 'neutral', label: '已移除关联（当前未安装）' },
+  );
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: false,
+      uninstalled: false,
+      result: { application: 'failed' },
+    }),
+    { tone: 'danger', label: '卸载失败，已保留关联' },
+  );
+  assert.deepEqual(
+    describeUninstallOutcome({
+      name: 'demo',
+      removed: false,
+      uninstalled: false,
+      result: { application: 'cancelled' },
+    }),
+    { tone: 'warning', label: '卸载已取消，已保留关联' },
   );
 });

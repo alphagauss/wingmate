@@ -129,6 +129,30 @@
   );
 }
 
+.wingmate-devtools-danger-primary {
+  --dsw-alias-button-primary-fill: var(--dsw-alias-state-error-primary);
+  --dsw-alias-button-primary-hover: color-mix(
+    in srgb,
+    var(--dsw-alias-state-error-primary) 88%,
+    var(--dsw-alias-label-primary)
+  );
+}
+
+.wingmate-devtools-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wingmate-devtools-report-name {
+  color: var(--dsw-alias-label-tertiary);
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
 .wingmate-devtools-empty {
   display: flex;
   align-items: center;

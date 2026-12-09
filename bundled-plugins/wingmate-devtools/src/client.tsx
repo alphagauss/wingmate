@@ -9,8 +9,9 @@ import {
   StateDot,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
-import type { BuildResult, Project } from './projects.ts';
+import type { BuildResult, Project, UninstallResult } from './projects.ts';
 import {
+  describeUninstallOutcome,
   postDevtoolsAction,
   registerAndBuildProject,
 } from './client-actions.ts';
@@ -42,10 +43,13 @@ type Context = {
   };
 };
 type Row = Project & { building: boolean; latestLine?: string };
+type OperationReport =
+  | { kind: 'build'; value: BuildResult }
+  | { kind: 'uninstall'; value: UninstallResult };
 type DevtoolsCache = {
   rows?: Row[];
   directory: string;
-  report?: BuildResult;
+  report?: OperationReport;
 };
 
 const outcomes: Record<string, string> = {
@@ -106,11 +110,12 @@ export function apply(ctx: Context) {
     const [directory, setDirectoryState] = useState(() => cache.directory);
     const [busy, setBusy] = useState('');
     const [error, setError] = useState('');
-    const [report, setReportState] = useState<BuildResult | undefined>(
+    const [report, setReportState] = useState<OperationReport | undefined>(
       () => cache.report,
     );
     const [loading, setLoading] = useState(() => cache.rows === undefined);
     const [logOpen, setLogOpen] = useState(false);
+    const [confirmRemove, setConfirmRemove] = useState<Row | null>(null);
     const current = useRef<AbortController | null>(null);
     const latestLine = rows.find((row) => row.name === busy)?.latestLine;
     const building = rows.some((row) => row.building);
@@ -120,7 +125,7 @@ export function apply(ctx: Context) {
       setDirectoryState(next);
     }
 
-    function setReport(next: BuildResult | undefined) {
+    function setReport(next: OperationReport | undefined) {
       cache.report = next;
       setReportState(next);
     }
@@ -172,7 +177,7 @@ export function apply(ctx: Context) {
     }, [busy, building]);
 
     async function run(
-      action: 'register' | 'build' | 'forget',
+      action: 'register' | 'build' | 'uninstall',
       target?: string,
     ) {
       if (current.current) return;
@@ -194,7 +199,7 @@ export function apply(ctx: Context) {
               await load(controller.signal, true);
             },
           });
-          setReport(report);
+          setReport({ kind: 'build', value: report });
           await load(controller.signal, true);
           return;
         }
@@ -202,7 +207,10 @@ export function apply(ctx: Context) {
           { action, name: target! },
           controller.signal,
         );
-        if (action === 'build') setReport(value as BuildResult);
+        if (action === 'build')
+          setReport({ kind: 'build', value: value as BuildResult });
+        if (action === 'uninstall')
+          setReport({ kind: 'uninstall', value: value as UninstallResult });
         await load(controller.signal, true);
       } catch (cause) {
         setError(
@@ -326,9 +334,9 @@ export function apply(ctx: Context) {
                       variant="ghost"
                       className="wingmate-devtools-danger"
                       disabled={!!busy || row.building}
-                      onClick={() => void run('forget', row.name)}
+                      onClick={() => setConfirmRemove(row)}
                     >
-                      移除关联
+                      移除并卸载
                     </Button>
                   </div>
                 </article>
@@ -337,7 +345,7 @@ export function apply(ctx: Context) {
           </AnimatedRows>
         )}
         <p className="wingmate-devtools-hint">
-          源码修改不会自动替换已安装版本，移除关联会保留源码和已安装插件
+          源码修改不会自动替换已安装版本；移除并卸载会从当前环境卸载插件，但保留源码目录
         </p>
         {busy && (
           <div className="wingmate-devtools-progress" role="status">
@@ -368,27 +376,28 @@ export function apply(ctx: Context) {
             <span>{error}</span>
           </p>
         )}
-        {report && (
+        {report?.kind === 'build' && (
           <section className="wingmate-devtools-report" aria-live="polite">
             <div className="wingmate-devtools-heading">
               <h3>更新结果</h3>
               <div className="wingmate-devtools-actions">
                 <Tag
                   tone={
-                    report.error
+                    report.value.error
                       ? 'danger'
-                      : report.unchanged
+                      : report.value.unchanged
                         ? 'neutral'
-                        : report.result?.application === 'applied'
+                        : report.value.result?.application === 'applied'
                           ? 'success'
                           : 'warning'
                   }
                 >
-                  {report.error
-                    ? (stages[report.stage] || report.stage) + '失败'
-                    : report.unchanged
+                  {report.value.error
+                    ? (stages[report.value.stage] || report.value.stage) +
+                      '失败'
+                    : report.value.unchanged
                       ? '内容未变化，无需更新'
-                      : outcomes[report.result?.application || ''] ||
+                      : outcomes[report.value.result?.application || ''] ||
                         '请检查安装结果'}
                 </Tag>
                 <Button
@@ -400,21 +409,22 @@ export function apply(ctx: Context) {
                 </Button>
               </div>
             </div>
-            {report.error && (
+            {report.value.error && (
               <p className="wingmate-devtools-error" role="alert">
                 <StateDot state="error" />
-                <span>{report.error}</span>
+                <span>{report.value.error}</span>
               </p>
             )}
-            {report.result && report.result.application !== 'applied' && (
-              <pre>{JSON.stringify(report.result, null, 2)}</pre>
-            )}
+            {report.value.result &&
+              report.value.result.application !== 'applied' && (
+                <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
+              )}
             <Modal
               open={logOpen}
               onClose={() => setLogOpen(false)}
               title="构建日志"
               closeLabel="关闭构建日志"
-              description={report.name}
+              description={report.value.name}
               className="wingmate-devtools-log-modal"
               contentClassName="wingmate-devtools-log-content"
             >
@@ -424,11 +434,66 @@ export function apply(ctx: Context) {
                 data-modal-autofocus
                 aria-label="构建输出"
               >
-                {report.log || '没有构建输出'}
+                {report.value.log || '没有构建输出'}
               </pre>
             </Modal>
           </section>
         )}
+        {report?.kind === 'uninstall' &&
+          (() => {
+            const summary = describeUninstallOutcome(report.value);
+            return (
+              <section className="wingmate-devtools-report" aria-live="polite">
+                <div className="wingmate-devtools-heading">
+                  <div className="wingmate-devtools-title-group">
+                    <h3>移除结果</h3>
+                    <span className="wingmate-devtools-report-name">
+                      {report.value.name}
+                    </span>
+                  </div>
+                  <Tag tone={summary.tone}>{summary.label}</Tag>
+                </div>
+                {report.value.result &&
+                  report.value.result.application !== 'applied' && (
+                    <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
+                  )}
+              </section>
+            );
+          })()}
+        <Modal
+          open={Boolean(confirmRemove)}
+          tone="warning"
+          onClose={() => setConfirmRemove(null)}
+          title="移除并卸载插件？"
+          description={
+            confirmRemove
+              ? `将移除「${confirmRemove.name}」的源码关联，并从当前环境卸载该插件。源码目录和插件数据不会被删除。`
+              : undefined
+          }
+          closeLabel="关闭移除确认"
+          footer={
+            <div className="wingmate-devtools-modal-actions">
+              <Button
+                variant="outline"
+                data-modal-autofocus
+                onClick={() => setConfirmRemove(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                className="wingmate-devtools-danger-primary"
+                onClick={() => {
+                  const target = confirmRemove;
+                  setConfirmRemove(null);
+                  if (target) void run('uninstall', target.name);
+                }}
+              >
+                移除并卸载
+              </Button>
+            </div>
+          }
+        />
       </section>
     );
   }

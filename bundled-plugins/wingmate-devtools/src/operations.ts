@@ -34,6 +34,10 @@ export async function executeOperation(
         throw new Error('缺少插件名称');
       await projects.forget(input.name);
       return { removed: input.name };
+    case 'uninstall':
+      if (typeof input.name !== 'string' || !input.name)
+        throw new Error('缺少插件名称');
+      return projects.uninstall(input.name, signal);
     default:
       throw new Error('不支持的操作');
   }

@@ -51,6 +51,7 @@ declare module '@deepseek-ai/dsh-client-ui-primitives' {
     description?: string;
     className?: string;
     contentClassName?: string;
-    children: ReactNode;
+    footer?: ReactNode;
+    children?: ReactNode;
   }>;
 }
