@@ -10,6 +10,10 @@ import {
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { BuildResult, Project } from './projects.ts';
+import {
+  postDevtoolsAction,
+  registerAndBuildProject,
+} from './client-actions.ts';
 import { apiPath } from './operations.ts';
 import styles from './style.css';
 
@@ -167,7 +171,10 @@ export function apply(ctx: Context) {
       };
     }, [busy, building]);
 
-    async function run(action: string, target?: string) {
+    async function run(
+      action: 'register' | 'build' | 'forget',
+      target?: string,
+    ) {
       if (current.current) return;
       const controller = new AbortController();
       current.current = controller;
@@ -176,20 +183,26 @@ export function apply(ctx: Context) {
       setLogOpen(false);
       setReport(undefined);
       try {
-        const response = await fetch(apiPath, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(
-            action === 'register'
-              ? { action, directory }
-              : { action, name: target },
-          ),
-          signal: controller.signal,
-        });
-        const value = await response.json();
-        if (!response.ok) throw new Error(value.error || '操作失败');
-        if (action === 'build') setReport(value);
-        if (action === 'register') setDirectory('');
+        if (action === 'register') {
+          const { report } = await registerAndBuildProject({
+            directory,
+            signal: controller.signal,
+            post: postDevtoolsAction,
+            async onRegistered(project) {
+              setDirectory('');
+              setBusy(project.name);
+              await load(controller.signal, true);
+            },
+          });
+          setReport(report);
+          await load(controller.signal, true);
+          return;
+        }
+        const value = await postDevtoolsAction(
+          { action, name: target! },
+          controller.signal,
+        );
+        if (action === 'build') setReport(value as BuildResult);
         await load(controller.signal, true);
       } catch (cause) {
         setError(
@@ -216,7 +229,7 @@ export function apply(ctx: Context) {
         >
           <div>
             <label htmlFor="wingmate-plugin-source">关联源码项目</label>
-            <p>选择已有插件的源码目录，开发完成后在这里编译并更新</p>
+            <p>选择已有插件的源码目录，关联后立即编译并更新</p>
           </div>
           <div className="wingmate-devtools-actions">
             <Input
@@ -235,7 +248,7 @@ export function apply(ctx: Context) {
               variant="primary"
               disabled={!!busy || !directory.trim()}
             >
-              关联项目
+              关联并编译
             </Button>
           </div>
         </form>
