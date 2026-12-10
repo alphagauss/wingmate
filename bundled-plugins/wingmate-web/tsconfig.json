@@ -6,7 +6,10 @@
     "jsx": "react-jsx",
     "types": ["react"],
     "strict": true,
-    "noEmit": true
+    "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./.dev/typecheck.tsbuildinfo",
+    "skipLibCheck": true
   },
   "include": ["*.ts", "*.tsx"]
 }

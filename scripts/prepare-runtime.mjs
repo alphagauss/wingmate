@@ -235,49 +235,55 @@ const devPluginInputs = dev
   : null;
 const sharedSources = join(root, 'packages');
 const sharedDigest = dev ? await sourceDigest(sharedSources) : null;
-for (const name of plugins) {
-  const directory = `plugins/${name}`;
-  const source = join(root, 'bundled-plugins', name);
-  const packed = dev ? null : await buildPlugin(name, source);
-  const sourceKey = dev
-    ? digest(
-        await sourceDigest(source),
-        name === 'wingmate-devtools'
-          ? await sourceDigest(join(root, 'plugins/dsh-plugin-demo'))
-          : '',
-      )
-    : null;
-  const inputs = dev
-    ? digest(devPluginInputs, sharedDigest, sourceKey)
-    : digest(await readFile(packed));
-  components[name] = await archiveComponent(
-    name,
-    inputs,
-    [directory],
-    async () => {
-      const archive = packed ?? (await buildPlugin(name, source));
-      if (
-        dev &&
-        (sourceKey !==
-          digest(
-            await sourceDigest(source),
-            name === 'wingmate-devtools'
-              ? await sourceDigest(join(root, 'plugins/dsh-plugin-demo'))
-              : '',
-          ) ||
-          sharedDigest !== (await sourceDigest(sharedSources)))
-      ) {
-        throw new Error(
-          `准备期间插件源码已变化，请重新准备开发运行时: ${name}`,
-        );
-      }
-      const stage = join(scratch.path, name);
-      const plugin = join(stage, directory);
-      await mkdir(plugin, { recursive: true });
-      await tar.x({ file: archive, cwd: plugin, strip: 1, strict: true });
-      return { cwd: stage };
-    },
-  );
+const pluginComponents = await Promise.all(
+  plugins.map(async (name) => {
+    const directory = `plugins/${name}`;
+    const source = join(root, 'bundled-plugins', name);
+    const packed = dev ? null : await buildPlugin(name, source);
+    const sourceKey = dev
+      ? digest(
+          await sourceDigest(source),
+          name === 'wingmate-devtools'
+            ? await sourceDigest(join(root, 'plugins/dsh-plugin-demo'))
+            : '',
+        )
+      : null;
+    const inputs = dev
+      ? digest(devPluginInputs, sharedDigest, sourceKey)
+      : digest(await readFile(packed));
+    const component = await archiveComponent(
+      name,
+      inputs,
+      [directory],
+      async () => {
+        const archive = packed ?? (await buildPlugin(name, source));
+        if (
+          dev &&
+          (sourceKey !==
+            digest(
+              await sourceDigest(source),
+              name === 'wingmate-devtools'
+                ? await sourceDigest(join(root, 'plugins/dsh-plugin-demo'))
+                : '',
+            ) ||
+            sharedDigest !== (await sourceDigest(sharedSources)))
+        ) {
+          throw new Error(
+            `准备期间插件源码已变化，请重新准备开发运行时: ${name}`,
+          );
+        }
+        const stage = join(scratch.path, name);
+        const plugin = join(stage, directory);
+        await mkdir(plugin, { recursive: true });
+        await tar.x({ file: archive, cwd: plugin, strip: 1, strict: true });
+        return { cwd: stage };
+      },
+    );
+    return [name, component];
+  }),
+);
+for (const [name, component] of pluginComponents) {
+  components[name] = component;
 }
 components.config = await archiveComponent(
   'config',
