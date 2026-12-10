@@ -149,6 +149,36 @@ test('相同成品跳过重复安装并保留停用状态，同版本内容变�
   }
 });
 
+test('构建只在准备和安装阶段查询清单，打包后仍拒绝随包插件', async () => {
+  const f = await fixture();
+  try {
+    const queries: string[][] = [];
+    const listBundles = f.manager.listBundles;
+    f.manager.listBundles = async () => {
+      const commands = f.commands.map(([command]) => command);
+      queries.push(commands);
+      return (await listBundles()).map((bundle) => ({
+        ...bundle,
+        removable: !commands.includes('pack'),
+      }));
+    };
+    const service = createProjects(f);
+    await service.register(f.directory);
+    queries.length = 0;
+
+    const result = await service.build(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.deepEqual(queries, [[], ['install', 'run', 'pack']]);
+    assert.equal(result.stage, 'install');
+    assert.match(result.error!, /随包插件/);
+    assert.equal(f.installs.length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
 test('来源不同、安装缺失或成品损坏时不跳过安装，也不将 already-installed 改成成功', async (t) => {
   for (const scenario of [
     'other-source',
@@ -493,6 +523,89 @@ test('移除并卸载期间阻止并发操作，并拒绝卸载随包插件', as
     assert.equal(done.removed, true);
     assert.equal(done.uninstalled, true);
     assert.deepEqual(await service.list(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('依赖未变化时在当前会话跳过重复 pnpm install，依赖变化后重新安装，并传递 WINGMATE_BUILD_TARGET=dsh', async () => {
+  const f = await fixture();
+  try {
+    const manifestPath = join(f.directory, 'package.json');
+    const baseManifest = {
+      name: 'test-demo',
+      version: '1.0.0',
+      scripts: { build: 'node scripts/build.mjs' },
+      dependencies: { a: '1.0.0' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+    };
+    await writeFile(manifestPath, JSON.stringify(baseManifest));
+    await mkdir(join(f.directory, 'node_modules', '.pnpm'), {
+      recursive: true,
+    });
+    await writeFile(join(f.directory, 'pnpm-lock.yaml'), 'lock-v1\r\n');
+    await writeFile(
+      join(f.directory, 'node_modules', '.pnpm', 'lock.yaml'),
+      'lock-v1\n',
+    );
+    await writeFile(
+      join(f.directory, 'node_modules', '.modules.yaml'),
+      'modules-v1\n',
+    );
+
+    const calls: { args: string[]; target?: string }[] = [];
+    const runner: Runner = async (invocation, args, cwd, signal, log) => {
+      calls.push({
+        args,
+        target: invocation.env?.WINGMATE_BUILD_TARGET,
+      });
+      return f.runner(invocation, args, cwd, signal, log);
+    };
+
+    const service = createProjects({ ...f, runner });
+    await service.register(f.directory);
+
+    const first = await service.build(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(first.result?.application, 'applied');
+    assert.deepEqual(
+      calls.map((c) => c.args[0]),
+      ['install', 'run', 'pack'],
+    );
+    assert.equal(calls[0].target, 'dsh');
+    assert.equal(calls[1].target, 'dsh');
+
+    // Second build in the same session skips pnpm install
+    calls.length = 0;
+    const second = await service.build(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(second.unchanged, true);
+    assert.match(second.log, /跳过 pnpm install/);
+    assert.deepEqual(
+      calls.map((c) => c.args[0]),
+      ['run', 'pack'],
+    );
+
+    // Dependency change in package.json forces pnpm install again
+    calls.length = 0;
+    f.change();
+    await writeFile(
+      manifestPath,
+      JSON.stringify({ ...baseManifest, dependencies: { a: '2.0.0' } }),
+    );
+    const third = await service.build(
+      'test-demo',
+      new AbortController().signal,
+    );
+    assert.equal(third.result?.application, 'applied');
+    assert.deepEqual(
+      calls.map((c) => c.args[0]),
+      ['install', 'run', 'pack'],
+    );
   } finally {
     await f.close();
   }

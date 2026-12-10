@@ -12,6 +12,8 @@ UI 使用 TSX，算法与业务使用 TS。ui 提供共用界面；core 只做�
 
 修改后执行 pnpm typecheck、pnpm test、pnpm build。检查打包文件包含声明的入口、补丁及展示资源。开发工具放在 devDependencies，普通运行只使用编译产物。不在加载插件时编译或监听源码。
 
+`pnpm build` 并行执行增量类型检查与产物打包，并与 `pnpm typecheck` 共用 `.dev/typecheck.tsbuildinfo`（缓存位于忽略目录中，可随时重建）。当设置 `WINGMATE_BUILD_TARGET=dsh`（Wingmate「编译并更新」自动传入）或传入 `--dsh-only` 时，仅生成 DSH 插件产物，跳过独立网页 `dist/server.js` 与 `dist/web/`；`prepare`（`--prepare`）在 `WINGMATE_BUILD_TARGET=dsh` 下直接跳过，避免与随后的显式构建重复编译。独立运行 `pnpm start` 前执行不带该变量的 `pnpm build`。
+
 ## DSH 接入
 
 接口以目标 DSH 的运行时检查、包文档与实现为准。创造模式先加载官方 `dsh-doc` 技能并查阅其中的 `references/plugin-development.md`。安装和启停通过 plugin_manager，外部终端使用指向目标环境的 dsh plugin 命令。不要手写用户 Profile、修改已安装包或默认用户目录。

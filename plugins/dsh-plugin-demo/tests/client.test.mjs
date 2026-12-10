@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { readFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { pluginName, statisticsPath } from '../src/types.ts';
@@ -118,4 +122,36 @@ test('开发构建使用独立目录，不覆盖正式产物', async () => {
     (await readFile(new URL('../.dev/dsh/dist/client.js', import.meta.url)))
       .length,
   );
+});
+
+test('DSH 专用构建跳过独立网页与服务产物，仍输出可加载的插件成品', async () => {
+  try {
+    await buildPlugin(false, { dshOnly: true });
+    assert.ok(existsSync(new URL('../dist/host.js', import.meta.url)));
+    assert.ok(existsSync(new URL('../dist/client.js', import.meta.url)));
+    assert.equal(
+      existsSync(new URL('../dist/server.js', import.meta.url)),
+      false,
+    );
+    assert.equal(existsSync(new URL('../dist/web', import.meta.url)), false);
+  } finally {
+    await buildPlugin(false);
+  }
+});
+
+test('prepare 检测到 WINGMATE_BUILD_TARGET=dsh 时跳过重复构建', async () => {
+  const clientUrl = new URL('../dist/client.js', import.meta.url);
+  const before = (await stat(clientUrl)).mtimeMs;
+  await promisify(execFile)(
+    process.execPath,
+    [
+      fileURLToPath(new URL('../scripts/build.mjs', import.meta.url)),
+      '--prepare',
+    ],
+    {
+      env: { ...process.env, WINGMATE_BUILD_TARGET: 'dsh' },
+      windowsHide: true,
+    },
+  );
+  assert.equal((await stat(clientUrl)).mtimeMs, before);
 });

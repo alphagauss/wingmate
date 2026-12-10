@@ -6,7 +6,6 @@ import {
   rename,
   stat,
   writeFile,
-  copyFile,
   mkdtemp,
   rm,
 } from 'node:fs/promises';
@@ -41,6 +40,14 @@ type Manifest = {
   version: string;
   scripts?: { build?: string };
   dsh?: { bundle?: { patch?: unknown } };
+  dependencies?: unknown;
+  devDependencies?: unknown;
+  optionalDependencies?: unknown;
+  peerDependencies?: unknown;
+  peerDependenciesMeta?: unknown;
+  overrides?: unknown;
+  pnpm?: unknown;
+  packageManager?: unknown;
 };
 export type BuildResult = {
   name: string;
@@ -64,6 +71,51 @@ type Options = {
   runner?: Runner;
 };
 
+async function computeInstallFingerprint(
+  directory: string,
+  manifest: Manifest,
+): Promise<string | null> {
+  const [rootLock, installedLock, modulesYaml, workspaceYaml] =
+    await Promise.all([
+      readFile(join(directory, 'pnpm-lock.yaml'), 'utf8').catch(() => null),
+      readFile(
+        join(directory, 'node_modules', '.pnpm', 'lock.yaml'),
+        'utf8',
+      ).catch(() => null),
+      readFile(join(directory, 'node_modules', '.modules.yaml'), 'utf8').catch(
+        () => null,
+      ),
+      readFile(join(directory, 'pnpm-workspace.yaml'), 'utf8').catch(
+        () => null,
+      ),
+    ]);
+  if (rootLock === null || installedLock === null || modulesYaml === null) {
+    return null;
+  }
+  const normalizedRoot = rootLock.replaceAll('\r\n', '\n');
+  if (normalizedRoot !== installedLock.replaceAll('\r\n', '\n')) return null;
+  const depsSnapshot = JSON.stringify({
+    dependencies: manifest.dependencies ?? null,
+    devDependencies: manifest.devDependencies ?? null,
+    optionalDependencies: manifest.optionalDependencies ?? null,
+    peerDependencies: manifest.peerDependencies ?? null,
+    peerDependenciesMeta: manifest.peerDependenciesMeta ?? null,
+    overrides: manifest.overrides ?? null,
+    pnpm: manifest.pnpm ?? null,
+    packageManager: manifest.packageManager ?? null,
+  });
+  return createHash('sha256')
+    .update(
+      [
+        depsSnapshot,
+        normalizedRoot,
+        modulesYaml.replaceAll('\r\n', '\n'),
+        workspaceYaml ? workspaceYaml.replaceAll('\r\n', '\n') : '',
+      ].join('\0'),
+    )
+    .digest('hex');
+}
+
 export function createProjects({
   storage,
   manager,
@@ -74,6 +126,7 @@ export function createProjects({
   let loaded: Promise<Project[]> | undefined;
   let writing = Promise.resolve();
   const running = new Map<string, string>();
+  const verifiedInstalls = new Map<string, string>();
   const removing = new Set<string>();
   const pending = new Set<Promise<unknown>>();
   const lifetime = new AbortController();
@@ -105,7 +158,7 @@ export function createProjects({
     );
     return next;
   }
-  async function manifest(
+  async function readManifest(
     directory: string,
     buildRequired = true,
   ): Promise<Manifest> {
@@ -123,15 +176,16 @@ export function createProjects({
         '目录必须是声明名称、版本、dsh.bundle 和 build 命令的插件项目',
       );
     }
-    const installed = (await manager.listBundles()).find(
-      (bundle) => bundle.name === value.name,
-    );
-    if (
-      value.name === 'dsh-wingmate-devtools' ||
-      installed?.removable === false
-    )
-      throw new Error('随包插件通过 Wingmate 更新，请选择独立插件源码');
     return value;
+  }
+
+  async function findIndependentBundle(name: string) {
+    const installed = (await manager.listBundles()).find(
+      (bundle) => bundle.name === name,
+    );
+    if (name === 'dsh-wingmate-devtools' || installed?.removable === false)
+      throw new Error('随包插件通过 Wingmate 更新，请选择独立插件源码');
+    return installed;
   }
 
   async function install(spec: string, enabled: boolean, signal: AbortSignal) {
@@ -180,10 +234,15 @@ export function createProjects({
     try {
       const project = (await read()).find((item) => item.name === name);
       if (!project) throw new Error('请先关联插件源码目录');
-      const before = await manifest(project.directory);
+      const before = await readManifest(project.directory);
       if (before.name !== name)
         throw new Error('源码包名已变化，请重新关联目录');
+      await findIndependentBundle(before.name);
       const pnpm = packageManager ?? packageCommand('pnpm');
+      const pnpmForBuild: Invocation = {
+        ...pnpm,
+        env: { ...pnpm.env, WINGMATE_BUILD_TARGET: 'dsh' },
+      };
       report.stage = 'dependencies';
       const locked = await stat(join(project.directory, 'pnpm-lock.yaml')).then(
         () => true,
@@ -192,21 +251,47 @@ export function createProjects({
           throw error;
         },
       );
-      log(
-        '准备依赖：pnpm install' + (locked ? ' --frozen-lockfile' : '') + '\n',
-      );
+      const existingFingerprint = locked
+        ? await computeInstallFingerprint(project.directory, before)
+        : null;
+      if (
+        existingFingerprint &&
+        verifiedInstalls.get(project.directory) === existingFingerprint
+      ) {
+        log('依赖未变化，跳过 pnpm install\n');
+      } else {
+        log(
+          '准备依赖：pnpm install' +
+            (locked ? ' --frozen-lockfile' : '') +
+            '\n',
+        );
+        await runner(
+          pnpmForBuild,
+          ['install', ...(locked ? ['--frozen-lockfile'] : [])],
+          project.directory,
+          signal,
+          log,
+        );
+        if (locked) {
+          const verified = await computeInstallFingerprint(
+            project.directory,
+            before,
+          );
+          if (verified) verifiedInstalls.set(project.directory, verified);
+          else verifiedInstalls.delete(project.directory);
+        }
+      }
+      report.stage = 'build';
+      log('\n编译插件：pnpm run build\n');
       await runner(
-        pnpm,
-        ['install', ...(locked ? ['--frozen-lockfile'] : [])],
+        pnpmForBuild,
+        ['run', 'build'],
         project.directory,
         signal,
         log,
       );
-      report.stage = 'build';
-      log('\n编译插件：pnpm run build\n');
-      await runner(pnpm, ['run', 'build'], project.directory, signal, log);
       signal.throwIfAborted();
-      const after = await manifest(project.directory);
+      const after = await readManifest(project.directory);
       if (after.name !== name || after.version !== before.version)
         throw new Error('构建期间包名或版本发生变化，请重新执行');
       report.stage = 'pack';
@@ -247,10 +332,8 @@ export function createProjects({
       const archive = join(storage, 'packages', hash + '.tgz');
       signal.throwIfAborted();
       report.stage = 'install';
+      const installed = await findIndependentBundle(name);
       report.archive = archive;
-      const installed = (await manager.listBundles()).find(
-        (bundle) => bundle.name === name,
-      );
       let unchanged = false;
       if (
         installed?.installed === true &&
@@ -264,7 +347,7 @@ export function createProjects({
           realpath(archive).catch(() => undefined),
         ]);
         if (currentPath && currentPath === archivePath) {
-          // Check before copying: replacing the saved archive would hide corruption.
+          // Check before moving: replacing the saved archive would hide corruption.
           const content = await readFile(currentPath).catch(() => undefined);
           unchanged =
             content !== undefined &&
@@ -277,7 +360,7 @@ export function createProjects({
         log('\n内容未变化，无需更新；保留当前插件的启停状态。\n');
         return report;
       }
-      await copyFile(source, archive);
+      await rename(source, archive);
       log('\n正在通过 DSH 安装并应用插件…\n');
       report.result = await install(
         archive,
@@ -345,11 +428,9 @@ export function createProjects({
       if (!isAbsolute(directory))
         throw new Error('请输入开发产物目录的绝对路径');
       const resolved = await realpath(directory);
-      const value = await manifest(resolved, false);
+      const value = await readManifest(resolved, false);
+      const current = await findIndependentBundle(value.name);
       const operation = (async () => {
-        const current = (await manager.listBundles()).find(
-          (bundle) => bundle.name === value.name,
-        );
         if (
           current?.source?.startsWith('link:') &&
           (await realpath(current.source.slice(5)).catch(() => undefined)) ===
@@ -383,7 +464,8 @@ export function createProjects({
       return edit(async () => {
         if (!isAbsolute(directory)) throw new Error('请输入源码目录的绝对路径');
         const resolved = await realpath(directory);
-        const value = await manifest(resolved);
+        const value = await readManifest(resolved);
+        await findIndependentBundle(value.name);
         if (running.has(value.name))
           throw new Error('编译期间不能修改源码关联');
         if (removing.has(value.name))
