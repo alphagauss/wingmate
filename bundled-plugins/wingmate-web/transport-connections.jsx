@@ -54,8 +54,9 @@ function isCancelLocked(stage, operation) {
   return stage === 'verify' || (operation === 'update' && stage === 'prepare');
 }
 
-function stageLabel(stage, operation) {
+function stageLabel(stage, operation, paused = false) {
   if (stage === 'cancelling') {
+    if (paused) return '正在暂停下载';
     return operation === 'update' ? '正在取消更新' : '正在取消连接';
   }
   const map =
@@ -73,6 +74,18 @@ function formatMib(size) {
 
 function formatSizeMib(size) {
   return `${Math.max(1, Math.ceil(size / 1048576))} MiB`;
+}
+
+function formatRate(speed) {
+  if (!(speed > 0)) return '';
+  return speed >= 1048576
+    ? ` · ${(speed / 1048576).toFixed(1)} MiB/s`
+    : ` · ${Math.max(1, Math.round(speed / 1024))} KiB/s`;
+}
+
+function formatPackageMeta(stage, asset, version) {
+  const showAsset = stage === 'download' || stage === 'transfer';
+  return [showAsset ? asset : null, version].filter(Boolean).join(' · ');
 }
 
 export function createTransportConnections(react, primitives, ui, viewCache) {
@@ -154,6 +167,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
   function useConnection(bridge, onBusy) {
     const active = useRef(null);
     const [progress, setProgress] = useState(null);
+    const [paused, setPaused] = useState(null);
     const [message, setMessage] = useState(null);
 
     useEffect(
@@ -176,18 +190,42 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       [bridge, onBusy],
     );
 
-    async function run(operationFn, { operation = 'connect' } = {}) {
+    async function run(
+      operationFn,
+      { operation = 'connect', offer = null, onResume = null } = {},
+    ) {
       if (active.current) return;
-      const job = { id: ++sequence, operation };
+      const job = {
+        id: ++sequence,
+        operation,
+        offer,
+        version: offer?.tag ?? null,
+        asset: offer?.asset ?? null,
+        completed: 0,
+        total: offer?.size ?? null,
+        paused: false,
+      };
       active.current = job;
       onBusy?.(true);
       setMessage(null);
-      setProgress({ stage: 'check', ready: false, operation });
+      setPaused(null);
+      setProgress({
+        stage: 'check',
+        ready: false,
+        operation,
+        version: job.version,
+        asset: job.asset,
+      });
 
       function report(event) {
-        const [id, stage, completed, total] = event.detail;
+        const [id, stage, completed, total, bytesPerSecond, version, asset] =
+          event.detail;
         if (id !== job.id) return;
         job.stage = stage;
+        job.completed = completed ?? job.completed;
+        job.total = total ?? job.total;
+        if (version) job.version = version;
+        if (asset) job.asset = asset;
         if (job.abandoned) {
           const keepBackground =
             job.operation === 'install' || job.operation === 'update';
@@ -201,6 +239,9 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             stage,
             completed,
             total,
+            bytesPerSecond,
+            version: job.version,
+            asset: job.asset,
             ready: true,
             operation: job.operation,
           });
@@ -220,7 +261,22 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             keepBackground &&
             !cancelled &&
             Boolean(job.stage && bridge.transportStatus);
-          if (!handledBySnapshot) {
+          if (cancelled && job.paused) {
+            if (onResume) {
+              setPaused({
+                operation,
+                offer: job.offer,
+                completed: job.completed ?? 0,
+                total: job.total ?? job.offer?.size ?? 0,
+                onResume,
+              });
+            } else {
+              setMessage({
+                text: '下载已暂停，重新检查更新即可继续下载',
+                error: false,
+              });
+            }
+          } else if (!handledBySnapshot) {
             setMessage({
               text: cancelled
                 ? operation === 'update'
@@ -252,15 +308,31 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       ) {
         return;
       }
+      job.paused =
+        job.stage === 'download' &&
+        (job.operation === 'update' || job.operation === 'install');
       job.cancelling = true;
-      setProgress({ stage: 'cancelling', operation: job.operation });
+      setProgress({
+        stage: 'cancelling',
+        operation: job.operation,
+        paused: job.paused,
+        completed: job.completed,
+        total: job.total,
+        version: job.version,
+        asset: job.asset,
+      });
       try {
         await bridge.cancelTransport(job.id);
       } catch (error) {
         if (active.current !== job || job.abandoned) return;
+        job.paused = false;
         job.cancelling = false;
         setProgress({
           stage: job.stage,
+          completed: job.completed,
+          total: job.total,
+          version: job.version,
+          asset: job.asset,
           ready: true,
           operation: job.operation,
         });
@@ -270,8 +342,13 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
 
     return {
       progress,
+      paused,
       message,
-      reset: () => setMessage(null),
+      reset: () => {
+        setMessage(null);
+        setPaused(null);
+      },
+      clearPaused: () => setPaused(null),
       setMessage,
       run,
       cancel,
@@ -282,20 +359,30 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
     const { progress } = connection;
     if (!progress) return null;
     const locked = isCancelLocked(progress.stage, progress.operation);
+    const pausing =
+      progress.stage === 'download' &&
+      (progress.operation === 'update' || progress.operation === 'install');
+    const cancelling = progress.stage === 'cancelling';
     const label = locked
       ? progress.operation === 'update'
         ? '正在完成更新'
         : '正在完成安装'
-      : progress.operation === 'update'
-        ? '取消更新'
-        : progress.operation === 'check'
-          ? '取消检查'
-          : '取消连接';
+      : cancelling
+        ? progress.paused
+          ? '正在暂停…'
+          : '正在取消…'
+        : pausing
+          ? '暂停下载'
+          : progress.operation === 'update'
+            ? '取消更新'
+            : progress.operation === 'check'
+              ? '取消检查'
+              : '取消连接';
     return (
       <Button
         size="sm"
         variant="outline"
-        disabled={!progress.ready || locked}
+        disabled={!progress.ready || locked || cancelling}
         onClick={connection.cancel}
       >
         {label}
@@ -315,6 +402,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
   }) {
     if (!check) return null;
     if (check.result === 'missing') {
+      const cacheLabel = check.cached
+        ? '已命中本机缓存'
+        : check.downloaded > 0
+          ? `已下载 ${formatMib(check.downloaded)} MiB`
+          : '将从 GitHub 下载';
       return (
         <div className="wm-inset wm-reveal">
           <div className="wm-update-head">
@@ -323,8 +415,9 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           </div>
           <div className="wm-update-meta wm-tabular">
             <span>{targetName}</span>
+            {check.offer.asset && <span>{check.offer.asset}</span>}
             <span>{formatSizeMib(check.offer.size)}</span>
-            <span>{check.cached ? '已命中本机缓存' : '将从 GitHub 下载'}</span>
+            <span>{cacheLabel}</span>
           </div>
           {check.path && <code className="wm-code">{check.path}</code>}
           {(onInstall || onDismiss) && (
@@ -336,7 +429,9 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
                   disabled={busy}
                   onClick={() => onInstall(check.offer)}
                 >
-                  安装并连接
+                  {!check.cached && check.downloaded > 0
+                    ? '继续安装并连接'
+                    : '安装并连接'}
                 </Button>
               )}
               {onDismiss && (
@@ -361,6 +456,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
         : check.offer.tag;
       const stateLabel =
         runtimeStateLabels[check.runtimeState] ?? runtimeStateLabels.unknown;
+      const cacheLabel = check.cached
+        ? '已命中本机缓存'
+        : check.downloaded > 0
+          ? `已下载 ${formatMib(check.downloaded)} MiB`
+          : '将从 GitHub 下载';
       const notes = [];
       if (check.versionUnrecognized) {
         notes.push('无法识别远端当前版本，可直接覆盖安装最新版。');
@@ -374,12 +474,15 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       if (check.clearsCustomPath) {
         notes.push('将安装到默认位置并改用默认路径。');
       }
-      const actionLabel = check.versionUnrecognized
-        ? '重新安装'
-        : check.runtimeState === 'business_running' ||
-            check.runtimeState === 'service_running'
-          ? '更新并重启'
-          : '立即更新';
+      const actionLabel =
+        !check.cached && check.downloaded > 0
+          ? '继续下载并更新'
+          : check.versionUnrecognized
+            ? '重新安装'
+            : check.runtimeState === 'business_running' ||
+                check.runtimeState === 'service_running'
+              ? '更新并重启'
+              : '立即更新';
       return (
         <div className="wm-inset wm-reveal">
           <div className="wm-update-head">
@@ -391,8 +494,9 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           <div className="wm-update-meta wm-tabular">
             <span>{targetName}</span>
             <span>{stateLabel}</span>
+            {check.offer.asset && <span>{check.offer.asset}</span>}
             <span>{formatSizeMib(check.offer.size)}</span>
-            <span>{check.cached ? '已命中本机缓存' : '将从 GitHub 下载'}</span>
+            <span>{cacheLabel}</span>
           </div>
           {check.path && <code className="wm-code">{check.path}</code>}
           {notes.length > 0 && <p className="wm-muted">{notes.join(' ')}</p>}
@@ -519,11 +623,19 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
     }
 
     const measured = snapshot.total > 0;
+    const percent = measured
+      ? Math.min(100, Math.floor((snapshot.completed * 100) / snapshot.total))
+      : 0;
     const locked = isCancelLocked(snapshot.stage, snapshot.operation);
+    const downloading = snapshot.stage === 'download';
+    const showAsset =
+      snapshot.stage === 'download' || snapshot.stage === 'transfer';
     const label = snapshot.cancelling
-      ? isUpdate
-        ? '正在取消更新'
-        : '正在取消连接'
+      ? downloading
+        ? '正在暂停下载'
+        : isUpdate
+          ? '正在取消更新'
+          : '正在取消连接'
       : stageLabel(snapshot.stage, snapshot.operation);
     return (
       <div className="wm-inset wm-reveal" role="status">
@@ -537,8 +649,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           <StatusIndicator state="ongoing">
             <span className="wm-tabular">
               {label}
-              {measured &&
-                ` · ${formatMib(snapshot.completed)} / ${formatMib(snapshot.total)} MiB`}
+              {showAsset && snapshot.asset ? ` · ${snapshot.asset}` : ''}
             </span>
           </StatusIndicator>
           <ProgressBar
@@ -546,6 +657,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             max={measured ? snapshot.total : undefined}
             value={measured ? snapshot.completed : undefined}
           />
+          {measured && (
+            <span className="wm-muted wm-tabular">
+              {`${formatMib(snapshot.completed)} / ${formatMib(snapshot.total)} MiB · ${percent}%${formatRate(snapshot.bytesPerSecond)}`}
+            </span>
+          )}
         </div>
         <div className="wm-actions">
           <Button
@@ -558,9 +674,13 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
               ? isUpdate
                 ? '正在完成更新'
                 : '正在完成安装'
-              : isUpdate
-                ? '取消更新'
-                : '取消连接'}
+              : downloading
+                ? snapshot.cancelling
+                  ? '正在暂停…'
+                  : '暂停下载'
+                : isUpdate
+                  ? '取消更新'
+                  : '取消连接'}
           </Button>
         </div>
       </div>
@@ -581,21 +701,32 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
     onConfirmHost,
     onCancelConfirm,
   }) {
-    const { progress, message } = connection;
+    const { progress, paused, message } = connection;
     const measured = progress?.total > 0;
+    const percent = measured
+      ? Math.min(100, Math.floor((progress.completed * 100) / progress.total))
+      : 0;
+    const packageMeta = progress
+      ? formatPackageMeta(
+          progress.stage === 'cancelling' && progress.paused
+            ? 'download'
+            : progress.stage,
+          progress.asset,
+          progress.version,
+        )
+      : '';
     return (
       <>
         {progress && (
           <div className="wm-progress" role="status">
             <StatusIndicator state="ongoing">
               <span className="wm-tabular">
-                {stageLabel(progress.stage, progress.operation)}
-                {measured &&
-                  ' · ' +
-                    formatMib(progress.completed) +
-                    ' / ' +
-                    formatMib(progress.total) +
-                    ' MiB'}
+                {stageLabel(
+                  progress.stage,
+                  progress.operation,
+                  progress.paused,
+                )}
+                {packageMeta ? ` · ${packageMeta}` : ''}
               </span>
             </StatusIndicator>
             <ProgressBar
@@ -603,11 +734,59 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
               max={measured ? progress.total : undefined}
               value={measured ? progress.completed : undefined}
             />
+            {measured && (
+              <span className="wm-muted wm-tabular">
+                {`${formatMib(progress.completed)} / ${formatMib(progress.total)} MiB · ${percent}%${formatRate(progress.bytesPerSecond)}`}
+              </span>
+            )}
             {showCancel && (
               <div className="wm-actions">
                 <CancelConnection connection={connection} />
               </div>
             )}
+          </div>
+        )}
+        {!progress && paused && (
+          <div className="wm-inset wm-reveal" role="status">
+            <div className="wm-update-head">
+              <span className="wm-sub-title">下载已暂停</span>
+              {paused.offer?.tag && (
+                <Tag tone="neutral">{paused.offer.tag}</Tag>
+              )}
+            </div>
+            <span className="wm-muted wm-tabular">
+              {[
+                targetName,
+                paused.offer?.asset,
+                paused.total > 0
+                  ? `已下载 ${formatMib(paused.completed)} / ${formatMib(paused.total)} MiB`
+                  : '已保留断点，可随时继续下载',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+            <div className="wm-actions">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={busy}
+                onClick={() => {
+                  const resume = paused.onResume;
+                  connection.clearPaused();
+                  resume?.();
+                }}
+              >
+                继续下载
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={connection.clearPaused}
+              >
+                取消
+              </Button>
+            </div>
           </div>
         )}
         {confirmation?.status === 'confirm_host' && (
@@ -648,10 +827,17 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             </div>
             <div className="wm-update-meta wm-tabular">
               {targetName && <span>{targetName}</span>}
+              {confirmation.offer.asset && (
+                <span>{confirmation.offer.asset}</span>
+              )}
               <span>{formatSizeMib(confirmation.offer.size)}</span>
               {typeof confirmation.cached === 'boolean' && (
                 <span>
-                  {confirmation.cached ? '已命中本机缓存' : '将从 GitHub 下载'}
+                  {confirmation.cached
+                    ? '已命中本机缓存'
+                    : confirmation.downloaded > 0
+                      ? `已下载 ${formatMib(confirmation.downloaded)} MiB`
+                      : '将从 GitHub 下载'}
                 </span>
               )}
             </div>
@@ -665,7 +851,9 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
                     disabled={busy}
                     onClick={() => onInstall(confirmation.offer)}
                   >
-                    安装并连接
+                    {!confirmation.cached && confirmation.downloaded > 0
+                      ? '继续安装并连接'
+                      : '安装并连接'}
                   </Button>
                 )}
                 {onCancelConfirm && (
@@ -776,7 +964,13 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved: overrides.approved,
             progressId,
           }),
-        { operation: overrides.approved ? 'install' : 'connect' },
+        {
+          operation: overrides.approved ? 'install' : 'connect',
+          offer: overrides.approved ?? null,
+          onResume: overrides.approved
+            ? () => void runSshConnect(route, overrides)
+            : null,
+        },
       );
       if (result?.status === 'connected') {
         clear();
@@ -828,7 +1022,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved: offer,
             progressId,
           }),
-        { operation: 'update' },
+        {
+          operation: 'update',
+          offer,
+          onResume: () => void runSshUpdate(route, offer, overrides),
+        },
       );
       if (result?.status === 'ready') {
         clear();
@@ -851,7 +1049,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved,
             progressId,
           }),
-        { operation: approved ? 'install' : 'connect' },
+        {
+          operation: approved ? 'install' : 'connect',
+          offer: approved ?? null,
+          onResume: approved ? () => void runWslConnect(route, approved) : null,
+        },
       );
       if (result?.status === 'connected') {
         clear();
@@ -886,7 +1088,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved: offer,
             progressId,
           }),
-        { operation: 'update' },
+        {
+          operation: 'update',
+          offer,
+          onResume: () => void runWslUpdate(route, offer),
+        },
       );
       if (result?.status === 'ready') clear();
     }
@@ -1148,7 +1354,12 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved: offer,
             progressId,
           }),
-        { operation: 'update' },
+        {
+          operation: 'update',
+          offer,
+          onResume: () =>
+            void performUpdate(offer, secretValue, fingerprintOverride),
+        },
       );
       if (result?.status === 'ready') {
         if (secret.current) secret.current.value = '';
@@ -1200,32 +1411,39 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       setConfirmation(null);
       setUpdateCheck(null);
       const approved = confirmation?.offer ?? updateCheck?.offer;
-      const result = await connection.run(
-        (progressId) =>
-          bridge.connectSsh({
-            target: saved ? undefined : options,
-            profileId: saved ? profile.id : undefined,
-            secret: secretValue,
-            rememberSecret,
-            fingerprint,
-            approved,
-            progressId,
-          }),
-        { operation: approved ? 'install' : 'connect' },
-      );
-      if (result?.status === 'connected') {
-        if (secret.current) secret.current.value = '';
-        lastSecret.current = undefined;
-        setSecretVisible(false);
-        setEnteringSecret(false);
-        setFingerprint(undefined);
-        onConnected();
-      } else if (result) {
-        if (result.status === 'confirm_host')
-          setFingerprint(result.fingerprint);
-        if (result.status === 'credential_required') setEnteringSecret(true);
-        setConfirmation(result);
+      async function runConnect() {
+        const result = await connection.run(
+          (progressId) =>
+            bridge.connectSsh({
+              target: saved ? undefined : options,
+              profileId: saved ? profile.id : undefined,
+              secret: secretValue,
+              rememberSecret,
+              fingerprint,
+              approved,
+              progressId,
+            }),
+          {
+            operation: approved ? 'install' : 'connect',
+            offer: approved ?? null,
+            onResume: approved ? () => void runConnect() : null,
+          },
+        );
+        if (result?.status === 'connected') {
+          if (secret.current) secret.current.value = '';
+          lastSecret.current = undefined;
+          setSecretVisible(false);
+          setEnteringSecret(false);
+          setFingerprint(undefined);
+          onConnected();
+        } else if (result) {
+          if (result.status === 'confirm_host')
+            setFingerprint(result.fingerprint);
+          if (result.status === 'credential_required') setEnteringSecret(true);
+          setConfirmation(result);
+        }
       }
+      await runConnect();
     }
 
     const submitLabel = editing
@@ -1780,7 +1998,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved,
             progressId,
           }),
-        { operation: approved ? 'install' : 'connect' },
+        {
+          operation: approved ? 'install' : 'connect',
+          offer: approved ?? null,
+          onResume: approved ? () => void connectWsl(approved) : null,
+        },
       );
       if (result?.status === 'install') setConfirmation(result);
     }
@@ -1813,7 +2035,11 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
             approved: offer,
             progressId,
           }),
-        { operation: 'update' },
+        {
+          operation: 'update',
+          offer,
+          onResume: () => void performUpdate(offer),
+        },
       );
     }
 

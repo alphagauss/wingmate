@@ -118,6 +118,7 @@ pub(super) enum Reply {
         offer: remote_install::Offer,
         path: String,
         cached: bool,
+        downloaded: u64,
     },
     Ready,
     Connected,
@@ -636,6 +637,7 @@ pub(super) async fn check_ssh_update(
         request.profile_id,
         remote_install::Operation::Connect,
         None,
+        None,
         request.progress_id,
         instance.as_deref(),
     )?;
@@ -714,6 +716,7 @@ pub(super) async fn update_ssh(
         request.profile_id.clone(),
         remote_install::Operation::Update,
         Some(offer.tag.clone()),
+        Some(offer.asset.clone()),
         request.progress_id,
         instance.as_deref(),
     )?;
@@ -826,6 +829,7 @@ pub(super) async fn connect_ssh(
         request.profile_id.clone(),
         operation,
         request.approved.as_ref().map(|offer| offer.tag.clone()),
+        request.approved.as_ref().map(|offer| offer.asset.clone()),
         request.progress_id,
         instance.as_deref(),
     )?;
@@ -910,12 +914,18 @@ pub(super) async fn connect_ssh(
                     .await?
                     .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
                     let cached = remote_install::is_cached(&desktop.home, &offer).await;
+                    let downloaded = if cached {
+                        0
+                    } else {
+                        remote_install::partial_downloaded(&desktop.home, &offer)
+                    };
                     let path = offer.destination();
                     attempt.verify()?;
                     return Ok(Outcome::Reply(Reply::Install {
                         offer,
                         path,
                         cached,
+                        downloaded,
                     }));
                 }
                 Err(error) => return Err(format!("{error:#}")),

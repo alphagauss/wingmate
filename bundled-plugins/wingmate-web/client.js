@@ -330,9 +330,11 @@ window.__ModuleLoader__.load({
                   ...(action === 'check'
                     ? { phase: 'checking' }
                     : current.offer?.cached
-                      ? { phase: 'verifying' }
+                      ? { phase: 'verifying', tag: current.offer.tag }
                       : {
                           phase: 'downloading',
+                          tag: current.offer?.tag,
+                          asset: current.offer?.asset,
                           completed: current.offer?.downloaded ?? 0,
                           total: current.offer?.size ?? 0,
                           bytes_per_second: 0,
@@ -364,8 +366,12 @@ window.__ModuleLoader__.load({
         current: latestTag
           ? `GitHub 最新正式版 ${latestTag}`
           : '未发现可更新的正式版',
-        verifying: '正在校验更新包…',
-        installing: '正在替换主机发行文件…',
+        verifying: status?.tag
+          ? `正在校验 ${status.tag} 更新包…`
+          : '正在校验更新包…',
+        installing: status?.tag
+          ? `正在替换 ${status.tag} 发行文件…`
+          : '正在替换主机发行文件…',
         restarting: '正在重启后台，连接恢复后可继续使用',
         updated: '主机已更新',
         failed: status?.message,
@@ -436,10 +442,10 @@ window.__ModuleLoader__.load({
             'span',
             { className: 'wm-muted wm-tabular' },
             offer.cached
-              ? `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · 已下载 · `
+              ? `发现 ${[offer.tag, offer.asset].filter(Boolean).join(' · ')}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · 已下载 · `
               : offer.downloaded > 0 && offer.size
-                ? `发现 ${offer.tag} · 已下载 ${mib(offer.downloaded)} / ${mib(offer.size)} MiB · `
-                : `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
+                ? `发现 ${[offer.tag, offer.asset].filter(Boolean).join(' · ')} · 已下载 ${mib(offer.downloaded)} / ${mib(offer.size)} MiB · `
+                : `发现 ${[offer.tag, offer.asset].filter(Boolean).join(' · ')}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
             h(
               'a',
               {
@@ -458,6 +464,11 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'wm-progress' },
+            h(
+              'span',
+              { className: 'wm-muted wm-tabular' },
+              `正在下载 ${[status.asset, status.tag].filter(Boolean).join(' · ')}`,
+            ),
             h(ProgressBar, {
               label: '更新下载进度',
               max: 100,

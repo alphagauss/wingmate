@@ -68,6 +68,7 @@ pub fn run_host_update(home: &Path) -> Result<()> {
         },
         Some(offer) => State::Downloading {
             tag: offer.tag.clone(),
+            asset: offer.asset.clone(),
             completed: offer.downloaded,
             total: offer.size.unwrap_or_default(),
             bytes_per_second: 0,
@@ -98,6 +99,7 @@ fn inspect(latest: release::Release) -> (Offer, Option<release::Asset>) {
     let offer = Offer {
         notes_url: release::notes_url(&tag),
         tag,
+        asset: asset.map(|asset| asset.name.clone()),
         size: asset.map(|asset| asset.size),
         unavailable: package.as_ref().err().map(|error| error.to_string()),
         sha256: package.as_ref().ok().map(|asset| asset.sha256.clone()),
@@ -215,6 +217,7 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
                                 home,
                                 &State::Downloading {
                                     tag: offer.tag.clone(),
+                                    asset: Some(asset.name.clone()),
                                     completed,
                                     total: asset.size,
                                     bytes_per_second: 0,
@@ -228,6 +231,7 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
                                 home,
                                 &State::Downloading {
                                     tag: offer.tag.clone(),
+                                    asset: Some(asset.name.clone()),
                                     completed,
                                     total: asset.size,
                                     bytes_per_second: 0,
@@ -241,6 +245,7 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
                                 home,
                                 &State::Downloading {
                                     tag: offer.tag.clone(),
+                                    asset: Some(asset.name.clone()),
                                     completed,
                                     total: asset.size,
                                     bytes_per_second: ((completed - prev) as f64

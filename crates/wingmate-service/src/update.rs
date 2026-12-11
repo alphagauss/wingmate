@@ -18,6 +18,8 @@ fn is_zero(value: &u64) -> bool {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
     pub size: Option<u64>,
     pub notes_url: String,
     pub unavailable: Option<String>,
@@ -32,6 +34,7 @@ pub struct Offer {
 impl Offer {
     pub fn same_release(&self, other: &Self) -> bool {
         self.tag == other.tag
+            && self.asset == other.asset
             && self.size == other.size
             && self.notes_url == other.notes_url
             && self.unavailable == other.unavailable
@@ -54,6 +57,8 @@ pub enum State {
     },
     Downloading {
         tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        asset: Option<String>,
         completed: u64,
         total: u64,
         bytes_per_second: u64,
@@ -329,6 +334,7 @@ mod tests {
             home.path(),
             &State::Downloading {
                 tag: "v1.0.0".into(),
+                asset: Some("wingmate-windows-x64.exe".into()),
                 completed: 10,
                 total: 100,
                 bytes_per_second: 5,
@@ -361,6 +367,7 @@ mod tests {
     fn offer_same_release_ignores_local_cache_state() {
         let base = Offer {
             tag: "v1.0.0".into(),
+            asset: Some("wingmate-windows-x64.exe".into()),
             size: Some(1024),
             notes_url: "https://example.com".into(),
             unavailable: None,

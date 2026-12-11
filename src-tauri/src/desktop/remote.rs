@@ -423,6 +423,8 @@ pub(super) struct TransportSnapshot {
     pub installing: bool,
     pub operation: super::remote_install::Operation,
     pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
     pub stage: super::remote_install::Stage,
     pub completed: u64,
     pub total: Option<u64>,
@@ -592,7 +594,15 @@ pub(super) fn update_transport_progress(
     let (snapshot, workspace_document, client_id) = update;
     if let (Some(document), Some(id)) = (workspace_document, client_id) {
         if let Some(main) = app.get_webview(&desktop.window_label) {
-            let args = serde_json::json!([id, stage, completed, total]);
+            let args = serde_json::json!([
+                id,
+                stage,
+                completed,
+                total,
+                bytes_per_second,
+                snapshot.version,
+                snapshot.asset
+            ]);
             let _ = main.eval(format!(
                 "if (window === window.top && {document}) window.dispatchEvent(new CustomEvent('wingmate:transport-progress', {{ detail: {args} }}))"
             ));
@@ -835,6 +845,7 @@ impl Attempt {
         profile_id: Option<String>,
         operation: super::remote_install::Operation,
         version: Option<String>,
+        asset: Option<String>,
         id: Option<u32>,
         instance: Option<&str>,
     ) -> Result<(Self, TransportJob), String> {
@@ -870,6 +881,7 @@ impl Attempt {
             installing,
             operation,
             version,
+            asset,
             stage: super::remote_install::Stage::Check,
             completed: 0,
             total: None,
@@ -2162,6 +2174,7 @@ mod tests {
                 installing: false,
                 operation: crate::desktop::remote_install::Operation::Connect,
                 version: None,
+                asset: None,
                 stage: crate::desktop::remote_install::Stage::Check,
                 completed: 0,
                 total: None,

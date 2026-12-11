@@ -315,15 +315,17 @@
         : cancelling
           ? [
               'progress',
-              '正在取消…',
-              `正在取消 ${target} 的${updating ? '更新' : '安装'}`,
+              stage === 'download' ? '正在暂停…' : '正在取消…',
+              stage === 'download'
+                ? `正在暂停 ${target} 的发行包下载`
+                : `正在取消 ${target} 的${updating ? '更新' : '安装'}`,
               false,
             ]
           : stage === 'download'
             ? [
                 'progress',
                 `${updating ? '下载更新' : '下载中'}${pct}`,
-                `正在下载发行包（${target}），点击查看进度`,
+                `正在下载 ${[snapshot.asset, version].filter(Boolean).join(' ') || '发行包'}（${target}），点击查看进度`,
                 false,
               ]
             : stage === 'transfer'

@@ -67,6 +67,10 @@ pub(super) struct ProbeInfo {
     pub(super) runtime_state: RuntimeState,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub(super) enum UpdateCheck {
@@ -75,6 +79,8 @@ pub(super) enum UpdateCheck {
         offer: Offer,
         path: String,
         cached: bool,
+        #[serde(skip_serializing_if = "is_zero")]
+        downloaded: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         user: Option<String>,
     },
@@ -85,6 +91,8 @@ pub(super) enum UpdateCheck {
         offer: Offer,
         path: String,
         cached: bool,
+        #[serde(skip_serializing_if = "is_zero")]
+        downloaded: u64,
         runtime_state: RuntimeState,
         clears_custom_path: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -236,6 +244,10 @@ pub(super) async fn is_cached(home: &Path, offer: &Offer) -> bool {
     )
 }
 
+pub(super) fn partial_downloaded(home: &Path, offer: &Offer) -> u64 {
+    release_assets::partial_bytes(&home.join("downloads"), &offer.to_asset())
+}
+
 pub(super) fn parse_cli_version(raw: &str) -> Option<release_assets::Version> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -343,6 +355,7 @@ pub(super) fn evaluate_update(
     probe: ProbeInfo,
     offer: Offer,
     cached: bool,
+    downloaded: u64,
     has_custom_path: bool,
     include_user: bool,
 ) -> Result<UpdateCheck> {
@@ -350,11 +363,13 @@ pub(super) fn evaluate_update(
         .then(|| probe.user.clone())
         .filter(|u| !u.is_empty());
     let path = offer.destination();
+    let downloaded = if cached { 0 } else { downloaded };
     if !probe.executable_found {
         return Ok(UpdateCheck::Missing {
             offer,
             path,
             cached,
+            downloaded,
             user,
         });
     }
@@ -365,6 +380,7 @@ pub(super) fn evaluate_update(
             offer,
             path,
             cached,
+            downloaded,
             runtime_state: probe.runtime_state,
             clears_custom_path: has_custom_path,
             user,
@@ -383,6 +399,7 @@ pub(super) fn evaluate_update(
             offer,
             path,
             cached,
+            downloaded,
             runtime_state: probe.runtime_state,
             clears_custom_path: has_custom_path,
             user,
@@ -435,8 +452,20 @@ where
     let offer =
         latest_from_release(&probe.platform, release).map_err(|error| format!("{error:#}"))?;
     let cached = is_cached(home, &offer).await;
-    evaluate_update(probe, offer, cached, executable.is_some(), include_user)
-        .map_err(|error| format!("{error:#}"))
+    let downloaded = if cached {
+        0
+    } else {
+        partial_downloaded(home, &offer)
+    };
+    evaluate_update(
+        probe,
+        offer,
+        cached,
+        downloaded,
+        executable.is_some(),
+        include_user,
+    )
+    .map_err(|error| format!("{error:#}"))
 }
 
 pub(super) struct Download {
@@ -743,10 +772,11 @@ mod tests {
             sha256: "a".repeat(64),
         };
         assert!(matches!(
-            evaluate_update(probe, offer.clone(), true, false, true)?,
+            evaluate_update(probe, offer.clone(), true, 512, false, true)?,
             UpdateCheck::UpdateAvailable {
                 current_version: Some(ref v),
                 cached: true,
+                downloaded: 0,
                 runtime_state: RuntimeState::BusinessRunning,
                 ..
             } if v == "0.4.2"
@@ -764,6 +794,7 @@ mod tests {
                 make("0.5.0", RuntimeState::Stopped),
                 offer.clone(),
                 false,
+                0,
                 false,
                 false
             )?,
@@ -774,6 +805,7 @@ mod tests {
                 make("0.6.0", RuntimeState::ServiceRunning),
                 offer,
                 false,
+                0,
                 false,
                 false
             )?,

@@ -317,6 +317,7 @@ pub(super) enum Reply {
         user: String,
         path: String,
         cached: bool,
+        downloaded: u64,
     },
     Ready,
     Connected,
@@ -458,6 +459,7 @@ pub(super) async fn check_wsl_update(
         None,
         remote_install::Operation::Connect,
         None,
+        None,
         progress_id,
         instance.as_deref(),
     )?;
@@ -515,6 +517,7 @@ pub(super) async fn update_wsl(
         None,
         remote_install::Operation::Update,
         Some(approved.tag.clone()),
+        Some(approved.asset.clone()),
         progress_id,
         instance.as_deref(),
     )?;
@@ -585,6 +588,7 @@ pub(super) async fn connect_wsl(
         None,
         operation,
         approved.as_ref().map(|offer| offer.tag.clone()),
+        approved.as_ref().map(|offer| offer.asset.clone()),
         progress_id,
         instance.as_deref(),
     )?;
@@ -648,6 +652,11 @@ pub(super) async fn connect_wsl(
                     .await?
                     .map_err(|error| format!("找不到 Wingmate。{error:#}"))?;
                     let cached = remote_install::is_cached(&desktop.home, &offer).await;
+                    let downloaded = if cached {
+                        0
+                    } else {
+                        remote_install::partial_downloaded(&desktop.home, &offer)
+                    };
                     let path = offer.destination();
                     attempt.verify()?;
                     return Ok(Outcome::Reply(Reply::Install {
@@ -655,6 +664,7 @@ pub(super) async fn connect_wsl(
                         user,
                         path,
                         cached,
+                        downloaded,
                     }));
                 }
                 Err(error) => return Err(format!("{error:#}")),
