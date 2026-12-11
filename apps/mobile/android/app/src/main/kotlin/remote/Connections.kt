@@ -20,7 +20,6 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Callable
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -670,15 +669,12 @@ internal fun extractDeviceKeyHeader(headers: Map<out String?, List<String>>): St
 
 private fun storeCookieSync(origin: String, cookie: String): Boolean {
     val cookies = CookieManager.getInstance()
-    val latch = CountDownLatch(1)
-    var accepted = false
-    cookies.setCookie(origin, cookie) { stored ->
-        accepted = stored
-        latch.countDown()
-    }
-    latch.await(3, TimeUnit.SECONDS)
-    if (accepted) cookies.flush()
-    return accepted
+    // Session exchange runs on a worker without the Looper required by the callback overload.
+    cookies.setCookie(origin, cookie)
+    val pair = cookie.substringBefore(';')
+    if (cookies.getCookie(origin).orEmpty().split(';').none { it.trim() == pair }) return false
+    cookies.flush()
+    return true
 }
 
 internal fun ensureDeviceKey(
