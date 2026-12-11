@@ -676,23 +676,6 @@
   flex: none;
 }
 
-.wm-route-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.wm-route-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-  padding: 8px 12px;
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-module-platform);
-}
-
 .wm-route-meta {
   display: flex;
   flex-wrap: wrap;
@@ -700,6 +683,104 @@
   gap: 6px 8px;
   min-width: 0;
   flex: 1 1 180px;
+}
+
+.wm-host-banner {
+  padding: 12px 18px;
+}
+
+.wm-host-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wm-host-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 0.5px solid
+    var(--dsw-alias-border-l2, var(--dsw-alias-settings-card-stroke));
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.wm-host-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-width: 0;
+}
+
+.wm-host-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.wm-host-id {
+  font-family: var(--ds-font-family-code);
+  font-size: 12px;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
+
+.wm-host-routes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wm-host-routes-dimmed {
+  opacity: 0.72;
+}
+
+.wm-host-route-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-md);
+  border: 0.5px solid var(--dsw-alias-border-l1, transparent);
+  background: var(--dsw-alias-settings-card-fill);
+}
+
+.wm-route-endpoint {
+  min-width: 0;
+  word-break: break-all;
+}
+
+.wm-host-feedback {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.wm-update-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.wm-update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
 }
 
 /* 文件预览支持格式卡片 */

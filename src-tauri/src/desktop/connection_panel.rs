@@ -100,24 +100,29 @@ pub(super) fn workspace_source(
     Ok(())
 }
 
-pub(super) fn records_changed(source: &Webview, desktop: &Desktop) {
-    if source.label() == desktop.window_label {
-        return;
-    }
+fn emit_workspace_event(app: &AppHandle, desktop: &Desktop, script: &str) {
     let origin = desktop
         .connection
         .lock()
         .unwrap()
         .workspace()
         .map(|workspace| serde_json::json!(workspace.origin));
-    if let (Some(origin), Some(main)) = (
-        origin,
-        source.app_handle().get_webview(&desktop.window_label),
-    ) {
+    if let (Some(origin), Some(main)) = (origin, app.get_webview(&desktop.window_label)) {
         let _ = main.eval(format!(
-            "if (window === window.top && location.origin === {origin} && window.__WINGMATE_BACKEND__) window.dispatchEvent(new Event('wingmate:connection-records'))"
+            "if (window === window.top && location.origin === {origin} && window.__WINGMATE_BACKEND__) {script}"
         ));
     }
+}
+
+pub(super) fn records_changed(source: &Webview, desktop: &Desktop) {
+    if source.label() == desktop.window_label {
+        return;
+    }
+    emit_workspace_event(
+        source.app_handle(),
+        desktop,
+        "window.dispatchEvent(new Event('wingmate:connection-records'))",
+    );
 }
 
 fn panel(app: &AppHandle) -> Option<Webview> {
@@ -139,14 +144,23 @@ pub(super) fn refresh_records(app: &AppHandle, desktop: &Desktop) {
             let _ = main.eval("window.dispatchEvent(new Event('wingmate:connection-records'))");
         }
     }
+    emit_workspace_event(
+        app,
+        desktop,
+        "window.dispatchEvent(new Event('wingmate:connection-records'))",
+    );
 }
 
 pub(super) fn emit_transport(app: &AppHandle, snapshot: Option<&super::remote::TransportSnapshot>) {
+    let detail = serde_json::json!(snapshot);
+    let script = format!(
+        "window.dispatchEvent(new CustomEvent('wingmate:transport-state', {{ detail: {detail} }}))"
+    );
     if let Some(panel) = panel(app) {
-        let detail = serde_json::json!(snapshot);
-        let _ = panel.eval(format!(
-            "window.dispatchEvent(new CustomEvent('wingmate:transport-state', {{ detail: {detail} }}))"
-        ));
+        let _ = panel.eval(&script);
+    }
+    if let Some(desktop) = app.try_state::<Arc<Desktop>>() {
+        emit_workspace_event(app, &desktop, &script);
     }
 }
 

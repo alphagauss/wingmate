@@ -857,7 +857,7 @@ impl Attempt {
             operation,
             super::remote_install::Operation::Install | super::remote_install::Operation::Update
         );
-        let detached = installing && instance.is_none();
+        let detached = installing;
         attempt.detached = detached;
         let token = CancellationToken::new();
         static NEXT_JOB: AtomicU64 = AtomicU64::new(1);

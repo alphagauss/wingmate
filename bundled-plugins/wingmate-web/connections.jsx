@@ -132,12 +132,13 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     StatusIndicator,
   } = ui;
 
-  const { SshConnections, WslConnections } = createTransportConnections(
-    react,
-    primitives,
-    ui,
-    viewCache,
-  );
+  const {
+    SshConnections,
+    WslConnections,
+    useTransportSnapshot,
+    useInlineTransport,
+    TransportSnapshotCard,
+  } = createTransportConnections(react, primitives, ui, viewCache);
 
   function formatPairingPin(code) {
     return code && code.length === 6
@@ -1094,16 +1095,153 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  function ConnectHost({ bridge, selection }) {
+  function WebAuthPrompt({
+    auth,
+    showPassword,
+    onTogglePassword,
+    busy,
+    onSubmitPairing,
+    onInvalidPairing,
+    onSubmitPassword,
+    onCancel,
+  }) {
+    if (!auth) return null;
+    const lanPair = Boolean(auth.lan);
+    return (
+      <>
+        {(auth.needs_pairing || auth.mode === 'pair') && (
+          <div className="wm-inset wm-stack wm-reveal">
+            {auth.needs_pairing && lanPair && (
+              <span className="wm-muted">
+                此主机未启用局域网密码，请在主机生成配对码后输入 6
+                位数字或粘贴配对链接。
+              </span>
+            )}
+            <form
+              className="wm-inline-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const target = resolvePairingInput(
+                  event.currentTarget.elements.invitation.value,
+                  auth.origin,
+                  lanPair,
+                );
+                if (!target) {
+                  onInvalidPairing(
+                    lanPair
+                      ? '请输入 6 位配对码或完整配对链接'
+                      : '请粘贴此入口的完整配对链接',
+                  );
+                  return;
+                }
+                onSubmitPairing(target);
+              }}
+            >
+              <div className="wm-input-grow">
+                <Input
+                  name="invitation"
+                  type="text"
+                  required
+                  autoComplete="off"
+                  aria-label={
+                    lanPair ? '6 位配对码或配对链接' : '此入口的配对链接'
+                  }
+                  placeholder={
+                    lanPair
+                      ? '输入主机 6 位配对码或粘贴配对链接'
+                      : '粘贴此入口的配对链接'
+                  }
+                  className="wm-input-full"
+                />
+              </div>
+              <Button size="sm" type="submit" variant="primary" disabled={busy}>
+                配对
+              </Button>
+              {onCancel && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={onCancel}
+                >
+                  取消
+                </Button>
+              )}
+            </form>
+          </div>
+        )}
+        {auth.needs_password && (
+          <form
+            method="post"
+            className="wm-inset wm-inline-form wm-reveal"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const password =
+                event.currentTarget.elements.namedItem('password');
+              onSubmitPassword(password.value);
+              password.value = '';
+            }}
+          >
+            <div className="wm-input-grow">
+              <Input
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                aria-label="局域网密码"
+                placeholder="局域网密码"
+                autoComplete="off"
+                autoFocus
+                required
+                maxLength={256}
+                disabled={busy}
+                className="wm-input-full"
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              className="wm-icon-btn"
+              aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              title={showPassword ? '隐藏密码' : '显示密码'}
+              aria-pressed={showPassword}
+              onClick={onTogglePassword}
+              icon={
+                showPassword ? (
+                  <IconEyeOffOutlineRegular size={16} />
+                ) : (
+                  <IconEyeOutlineRegular size={16} />
+                )
+              }
+            />
+            <Button size="sm" type="submit" variant="primary" disabled={busy}>
+              连接
+            </Button>
+            {onCancel && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={onCancel}
+              >
+                取消
+              </Button>
+            )}
+          </form>
+        )}
+      </>
+    );
+  }
+
+  function ConnectHost({ bridge, busy: externalBusy = false, onBusy }) {
     const [address, setAddress] = useState('');
     const [hosts, setHosts] = useState([]);
     const [searching, setSearching] = useState(false);
     const [scanStatus, setScanStatus] = useState('');
-    const [busy, setBusy] = useState(false);
+    const [ownBusy, setOwnBusy] = useState(false);
     const [auth, setAuth] = useState(null);
     const [showPassword, setShowPassword] = useState(false);
     const [error, setError] = useState(null);
     const active = useRef(null);
+    const busy = ownBusy || externalBusy;
 
     useEffect(() => {
       const reportHost = (id, host) => {
@@ -1120,18 +1258,6 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         }
       };
     }, [bridge]);
-
-    useEffect(() => {
-      if (selection)
-        connect(
-          selection.route.origin,
-          'saved',
-          undefined,
-          selection.route.origin,
-          selection.hostId,
-          selection.mode,
-        );
-    }, [selection]);
 
     function stopSearch() {
       if (!active.current) return;
@@ -1181,7 +1307,8 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       mode,
     ) {
       if (busy) return;
-      setBusy(true);
+      setOwnBusy(true);
+      onBusy?.(true);
       setError(null);
       if (password === undefined) {
         setAuth(null);
@@ -1209,132 +1336,42 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       } catch (reason) {
         setError({ row, message: String(reason) });
       } finally {
-        setBusy(false);
+        setOwnBusy(false);
+        onBusy?.(false);
       }
     }
 
     function authFor(row) {
-      const lanPair = Boolean(auth?.lan);
       return (
         <>
-          {auth?.row === row &&
-            (auth.needs_pairing || auth.mode === 'pair') && (
-              <div className="wm-inset wm-stack wm-reveal">
-                {auth.needs_pairing && lanPair && (
-                  <span className="wm-muted">
-                    此主机未启用局域网密码，请在主机生成配对码后输入 6
-                    位数字或粘贴配对链接。
-                  </span>
-                )}
-                <form
-                  className="wm-inline-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const target = resolvePairingInput(
-                      event.currentTarget.elements.invitation.value,
-                      auth.origin,
-                      lanPair,
-                    );
-                    if (!target) {
-                      setError({
-                        row,
-                        message: lanPair
-                          ? '请输入 6 位配对码或完整配对链接'
-                          : '请粘贴此入口的完整配对链接',
-                      });
-                      return;
-                    }
-                    connect(
-                      target,
-                      row,
-                      undefined,
-                      auth.origin,
-                      auth.host_id,
-                      auth.mode === 'pair' ? 'pair' : 'exact',
-                    );
-                  }}
-                >
-                  <div className="wm-input-grow">
-                    <Input
-                      name="invitation"
-                      type="text"
-                      required
-                      autoComplete="off"
-                      aria-label={
-                        lanPair ? '6 位配对码或配对链接' : '此入口的配对链接'
-                      }
-                      placeholder={
-                        lanPair
-                          ? '输入主机 6 位配对码或粘贴配对链接'
-                          : '粘贴此入口的配对链接'
-                      }
-                      className="wm-input-full"
-                    />
-                  </div>
-                  <Button
-                    size="sm"
-                    type="submit"
-                    variant="primary"
-                    disabled={busy}
-                  >
-                    配对
-                  </Button>
-                </form>
-              </div>
-            )}
-          {auth?.row === row && auth.needs_password && (
-            <form
-              method="post"
-              className="wm-inset wm-inline-form wm-reveal"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const password =
-                  event.currentTarget.elements.namedItem('password');
+          {auth?.row === row && (
+            <WebAuthPrompt
+              auth={auth}
+              showPassword={showPassword}
+              onTogglePassword={() => setShowPassword(!showPassword)}
+              busy={busy}
+              onInvalidPairing={(message) => setError({ row, message })}
+              onSubmitPairing={(target) =>
                 connect(
-                  auth.origin,
+                  target,
                   row,
-                  password.value,
+                  undefined,
                   auth.origin,
                   auth.host_id,
                   auth.mode === 'pair' ? 'pair' : 'exact',
-                );
-                password.value = '';
-              }}
-            >
-              <div className="wm-input-grow">
-                <Input
-                  name="password"
-                  type={showPassword ? 'text' : 'password'}
-                  aria-label="局域网密码"
-                  placeholder="局域网密码"
-                  autoComplete="off"
-                  autoFocus
-                  required
-                  maxLength={256}
-                  disabled={busy}
-                  className="wm-input-full"
-                />
-              </div>
-              <Button
-                size="sm"
-                variant="outline"
-                className="wm-icon-btn"
-                aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                title={showPassword ? '隐藏密码' : '显示密码'}
-                aria-pressed={showPassword}
-                onClick={() => setShowPassword(!showPassword)}
-                icon={
-                  showPassword ? (
-                    <IconEyeOffOutlineRegular size={16} />
-                  ) : (
-                    <IconEyeOutlineRegular size={16} />
-                  )
-                }
-              />
-              <Button size="sm" type="submit" variant="primary" disabled={busy}>
-                连接
-              </Button>
-            </form>
+                )
+              }
+              onSubmitPassword={(value) =>
+                connect(
+                  auth.origin,
+                  row,
+                  value,
+                  auth.origin,
+                  auth.host_id,
+                  auth.mode === 'pair' ? 'pair' : 'exact',
+                )
+              }
+            />
           )}
           {error?.row === row && (
             <StatusIndicator state="error" error>
@@ -1425,10 +1462,11 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
               连接
             </Button>
           </div>
-          {busy && <StatusIndicator state="ongoing">正在连接…</StatusIndicator>}
+          {ownBusy && (
+            <StatusIndicator state="ongoing">正在连接…</StatusIndicator>
+          )}
         </form>
         {authFor('')}
-        {authFor('saved')}
         <section aria-label="局域网主机" className="wm-sub-block">
           <SettingRow
             label="局域网主机"
@@ -1461,26 +1499,53 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  function SavedHostRow({
+  function snapshotMatchesHost(snapshot, host) {
+    if (!snapshot) return false;
+    if (snapshot.kind === 'ssh' && snapshot.profileId) {
+      return host.routes.some(
+        (route) =>
+          route.kind === 'ssh' && route.profile_id === snapshot.profileId,
+      );
+    }
+    if (snapshot.kind === 'wsl') {
+      return host.routes.some(
+        (route) => route.kind === 'wsl' && route.distro === snapshot.target,
+      );
+    }
+    return false;
+  }
+
+  function SavedHostCard({
     bridge,
     host,
     busy,
+    onBusy,
     removing,
+    isCurrentHost,
     routeName,
-    select,
     remove,
+    hostSnapshot,
+    transport,
   }) {
-    const [open, setOpen] = useState(false);
     const [unreachableOpen, setUnreachableOpen] = useState(false);
     const [probed, setProbed] = useState(null);
     const [probing, setProbing] = useState(false);
+    const [webBusy, setWebBusy] = useState(false);
+    const [webAuth, setWebAuth] = useState(null);
+    const [webShowPassword, setWebShowPassword] = useState(false);
+    const [webError, setWebError] = useState('');
+    const [webNotice, setWebNotice] = useState('');
     const probeRequest = useRef(0);
+    const inlineTransport = useInlineTransport(bridge, onBusy);
     const [primary] = host.routes;
     const nonWebRoutes = host.routes.filter((route) => route.kind !== 'web');
+    const hasWebRoutes =
+      host.routes.some((route) => route.kind === 'web') ||
+      Boolean(host.advertised?.length);
     const advertisedKey = JSON.stringify(host.advertised || []);
 
     useEffect(() => {
-      if (!open || !bridge?.probeHostRoutes) return;
+      if (!hasWebRoutes || !bridge?.probeHostRoutes) return;
       const id = ++probeRequest.current;
       setProbing(true);
       bridge
@@ -1500,7 +1565,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       return () => {
         probeRequest.current++;
       };
-    }, [open, bridge, host.host_id, advertisedKey]);
+    }, [hasWebRoutes, bridge, host.host_id, advertisedKey]);
 
     const fallbackWebRoutes = host.routes
       .filter((route) => route.kind === 'web')
@@ -1527,26 +1592,71 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         }))
       : fallbackWebRoutes;
     const reachableRoutes = [
-      ...probedWeb.filter((route) => route.reachable),
       ...nonWebRoutes,
+      ...probedWeb.filter((route) => route.reachable),
     ];
     const unreachableRoutes = probed
       ? probedWeb.filter((route) => !route.reachable)
       : [];
     const name =
-      host.name || primary.origin || primary.address || primary.distro;
-    const summaryRoutes = [
-      ...host.routes.map((route) => ({
-        ...route,
-        mode: host.advertised?.find((item) => item.origin === route.origin)
-          ?.kind,
-      })),
-    ];
-    const routeSummary = [...new Set(summaryRoutes.map(routeName))].join(' · ');
+      host.name || primary?.origin || primary?.address || primary?.distro || '';
+    const controlsDisabled = busy || webBusy || removing;
+
+    async function connectWebRoute(
+      link,
+      password,
+      requested = link,
+      mode = 'exact',
+    ) {
+      if (controlsDisabled) return;
+      inlineTransport.clear();
+      setWebBusy(true);
+      onBusy(true);
+      setWebError('');
+      setWebNotice('');
+      if (password === undefined) {
+        setWebAuth(null);
+        setWebShowPassword(false);
+      }
+      try {
+        const result = await bridge.connectRemote(
+          link,
+          password,
+          requested,
+          host.host_id,
+          mode,
+        );
+        if (result.needs_password || result.needs_pairing) {
+          setWebAuth({ ...result, requested, mode });
+        } else {
+          setWebAuth(null);
+          if (mode === 'pair') {
+            setWebNotice('备用入口已配对');
+            window.dispatchEvent(new Event('wingmate:connection-records'));
+          }
+        }
+      } catch (reason) {
+        setWebError(String(reason));
+      } finally {
+        setWebBusy(false);
+        onBusy(false);
+      }
+    }
+
+    function clearWebFeedback() {
+      setWebAuth(null);
+      setWebError('');
+      setWebNotice('');
+      setWebShowPassword(false);
+    }
 
     function renderRouteItem(route) {
       const endpoint = route.origin || route.address || route.distro;
+      const isTransport = route.kind === 'ssh' || route.kind === 'wsl';
       const needsPair = route.kind === 'web' && route.can_exchange === false;
+      const canCheckUpdate =
+        (route.kind === 'ssh' && Boolean(bridge.checkSshUpdate)) ||
+        (route.kind === 'wsl' && Boolean(bridge.checkWslUpdate));
       const nicLabel =
         route.mode === 'lan' ||
         (route.kind === 'web' && !route.origin?.startsWith('https:'))
@@ -1555,7 +1665,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       return (
         <div
           key={route.origin || route.profile_id || route.distro}
-          className="wm-route-item"
+          className="wm-host-route-row"
         >
           <div className="wm-route-meta">
             <Tag tone="neutral">
@@ -1564,117 +1674,168 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                 : routeName(route)}
             </Tag>
             {needsPair && <Tag tone="warning">需配对</Tag>}
-            <code className="wm-code">{endpoint}</code>
+            <code className="wm-code wm-route-endpoint">{endpoint}</code>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || removing}
-            onClick={() =>
-              select(route, host.host_id, needsPair ? 'pair' : 'exact')
-            }
-          >
-            {needsPair ? '配对' : '连接'}
-          </Button>
+          <div className="wm-actions">
+            {canCheckUpdate && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={controlsDisabled}
+                onClick={() => {
+                  clearWebFeedback();
+                  inlineTransport.checkRouteUpdate(route);
+                }}
+              >
+                检查更新
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={controlsDisabled}
+              onClick={() => {
+                if (isTransport) {
+                  clearWebFeedback();
+                  inlineTransport.connectRoute(route);
+                } else {
+                  void connectWebRoute(
+                    route.origin,
+                    undefined,
+                    route.origin,
+                    needsPair ? 'pair' : 'exact',
+                  );
+                }
+              }}
+            >
+              {needsPair ? '配对' : '连接'}
+            </Button>
+          </div>
         </div>
       );
     }
 
+    const showSnapshotCard = Boolean(hostSnapshot && !inlineTransport.busy);
+
     return (
-      <div
-        data-row-key={host.host_id}
-        className="wm-animated-item wm-animated-item-padded wm-stack"
-      >
-        <SettingRow
-          label={name}
-          compact
-          wrap
-          control={
-            <div className="wm-actions">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={busy || removing}
-                onClick={() => select(primary, host.host_id, 'auto')}
-              >
-                连接
-              </Button>
-              <RemoveRecord
-                name={name}
-                disabled={busy || removing}
-                onClick={() => remove(host.host_id)}
-              />
-            </div>
-          }
-        >
+      <div data-row-key={host.host_id} className="wm-host-card">
+        <div className="wm-host-head">
+          <div className="wm-host-title-group">
+            <span className="wm-sub-title">{name}</span>
+            {isCurrentHost && <Tag tone="success">当前</Tag>}
+            <span className="wm-host-id" title={`主机 ID：${host.host_id}`}>
+              {host.host_id.slice(0, 8)}
+            </span>
+          </div>
+          <RemoveRecord
+            name={name}
+            disabled={controlsDisabled}
+            onClick={() => remove(host.host_id)}
+          />
+        </div>
+
+        {reachableRoutes.length > 0 ? (
+          <div className="wm-host-routes">
+            {reachableRoutes.map(renderRouteItem)}
+          </div>
+        ) : (
+          !probing && <span className="wm-muted">当前没有可达入口</span>
+        )}
+        {probing && <span className="wm-muted">正在检测可用入口…</span>}
+
+        {unreachableRoutes.length > 0 && (
           <DisclosureSection
             variant="inline"
-            title={routeSummary}
-            open={open}
-            onToggle={() => setOpen((prev) => !prev)}
+            title={`暂不可达（${unreachableRoutes.length}）`}
+            open={unreachableOpen}
+            onToggle={() => setUnreachableOpen((prev) => !prev)}
           >
-            <CopyButton value={host.host_id}>
-              复制主机 ID · {host.host_id.slice(0, 8)}
-            </CopyButton>
-            {probing && <span className="wm-muted">正在检测可用入口…</span>}
-            {reachableRoutes.length > 0 ? (
-              <div className="wm-route-list">
-                {reachableRoutes.map(renderRouteItem)}
-              </div>
-            ) : (
-              !probing && <span className="wm-muted">当前没有可达入口</span>
-            )}
-            {unreachableRoutes.length > 0 && (
-              <DisclosureSection
-                variant="inline"
-                title={`暂不可达（${unreachableRoutes.length}）`}
-                open={unreachableOpen}
-                onToggle={() => setUnreachableOpen((prev) => !prev)}
-              >
-                <div className="wm-route-list">
-                  {unreachableRoutes.map(renderRouteItem)}
-                </div>
-              </DisclosureSection>
-            )}
+            <div className="wm-host-routes wm-host-routes-dimmed">
+              {unreachableRoutes.map(renderRouteItem)}
+            </div>
           </DisclosureSection>
-        </SettingRow>
+        )}
+
+        {webBusy && (
+          <div className="wm-host-feedback">
+            <StatusIndicator state="ongoing">正在连接…</StatusIndicator>
+          </div>
+        )}
+
+        {webAuth && (
+          <div className="wm-host-feedback wm-stack">
+            <WebAuthPrompt
+              auth={webAuth}
+              showPassword={webShowPassword}
+              onTogglePassword={() => setWebShowPassword(!webShowPassword)}
+              busy={controlsDisabled}
+              onInvalidPairing={setWebError}
+              onSubmitPairing={(target) =>
+                void connectWebRoute(
+                  target,
+                  undefined,
+                  webAuth.origin,
+                  webAuth.mode === 'pair' ? 'pair' : 'exact',
+                )
+              }
+              onSubmitPassword={(value) =>
+                void connectWebRoute(
+                  webAuth.origin,
+                  value,
+                  webAuth.origin,
+                  webAuth.mode === 'pair' ? 'pair' : 'exact',
+                )
+              }
+              onCancel={clearWebFeedback}
+            />
+          </div>
+        )}
+
+        {webError && (
+          <div className="wm-host-feedback">
+            <StatusIndicator state="error" error>
+              {webError}
+            </StatusIndicator>
+          </div>
+        )}
+
+        {webNotice && (
+          <div className="wm-host-feedback">
+            <StatusIndicator>{webNotice}</StatusIndicator>
+          </div>
+        )}
+
+        {inlineTransport.renderInline({
+          busy: controlsDisabled,
+          isCurrentHost,
+        })}
+
+        {showSnapshotCard && (
+          <div className="wm-host-feedback">
+            <TransportSnapshotCard
+              snapshot={hostSnapshot}
+              entering={transport.entering}
+              actionError={transport.actionError}
+              onEnter={transport.enterReady}
+              onDismiss={transport.dismissSnapshot}
+            />
+          </div>
+        )}
       </div>
     );
   }
 
-  function SavedHosts({ bridge, busy, select }) {
-    const [hosts, setHosts] = useState(
-      () => viewCache.get(cacheKeys.savedHosts) ?? [],
-    );
-    const [error, setError] = useState('');
-    const [removing, setRemoving] = useState(false);
-    const request = useRef(0);
-
-    useEffect(() => {
-      function refresh() {
-        const id = ++request.current;
-        bridge
-          .connectionHistory()
-          .then((items) => {
-            if (id === request.current) {
-              viewCache.set(cacheKeys.savedHosts, items);
-              setHosts(items);
-            }
-          })
-          .catch((reason) => {
-            if (id === request.current) setError(String(reason));
-          });
-      }
-      refresh();
-      window.addEventListener('focus', refresh);
-      window.addEventListener('wingmate:connection-records', refresh);
-      return () => {
-        request.current++;
-        window.removeEventListener('focus', refresh);
-        window.removeEventListener('wingmate:connection-records', refresh);
-      };
-    }, [bridge]);
-
+  function SavedHosts({
+    bridge,
+    busy,
+    onBusy,
+    currentHostId,
+    transport,
+    hosts,
+    error,
+    removing,
+    remove,
+  }) {
     function routeName(route) {
       const label = { lan: '局域网', quick: '临时隧道', named: '具名隧道' }[
         route.mode
@@ -1687,23 +1848,6 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             : '局域网'
           : route.kind.toUpperCase())
       );
-    }
-
-    async function remove(key) {
-      setRemoving(true);
-      const id = ++request.current;
-      try {
-        const items = await bridge.forgetHost(key);
-        if (id === request.current) {
-          viewCache.set(cacheKeys.savedHosts, items);
-          setHosts(items);
-        }
-        setError('');
-      } catch (reason) {
-        setError(String(reason));
-      } finally {
-        setRemoving(false);
-      }
     }
 
     if (!hosts.length && !error) return null;
@@ -1723,18 +1867,27 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         )}
         <AnimatedRows
           rowKeys={hosts.map((host) => host.host_id)}
-          className="wm-animated-list"
+          className="wm-host-list"
         >
           {hosts.map((host) => (
-            <SavedHostRow
+            <SavedHostCard
               key={host.host_id}
               bridge={bridge}
               host={host}
               busy={busy}
+              onBusy={onBusy}
               removing={removing}
+              isCurrentHost={Boolean(
+                currentHostId && host.host_id === currentHostId,
+              )}
               routeName={routeName}
-              select={select}
               remove={remove}
+              hostSnapshot={
+                snapshotMatchesHost(transport.snapshot, host)
+                  ? transport.snapshot
+                  : null
+              }
+              transport={transport}
             />
           ))}
         </AnimatedRows>
@@ -1742,14 +1895,67 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  function ConnectMethods({ bridge }) {
+  function ConnectMethods({ bridge, currentHostId }) {
     const id = useId();
     const [method, setMethod] = useState(
       () => viewCache.get(cacheKeys.method) ?? 'web',
     );
-    const [selection, setSelection] = useState(null);
-    const selectionId = useRef(0);
-    const [busy, setBusy] = useState(false);
+    const [hosts, setHosts] = useState(
+      () => viewCache.get(cacheKeys.savedHosts) ?? [],
+    );
+    const [hostsError, setHostsError] = useState('');
+    const [removing, setRemoving] = useState(false);
+    const [localBusy, setLocalBusy] = useState(false);
+    const request = useRef(0);
+    const transport = useTransportSnapshot(bridge);
+    const snapshotRunning = Boolean(
+      transport.snapshot &&
+        transport.snapshot.stage !== 'ready' &&
+        !transport.snapshot.error,
+    );
+    const busy = localBusy || snapshotRunning;
+
+    useEffect(() => {
+      function refresh() {
+        const seq = ++request.current;
+        bridge
+          .connectionHistory()
+          .then((items) => {
+            if (seq === request.current) {
+              viewCache.set(cacheKeys.savedHosts, items);
+              setHosts(items);
+            }
+          })
+          .catch((reason) => {
+            if (seq === request.current) setHostsError(String(reason));
+          });
+      }
+      refresh();
+      window.addEventListener('focus', refresh);
+      window.addEventListener('wingmate:connection-records', refresh);
+      return () => {
+        request.current++;
+        window.removeEventListener('focus', refresh);
+        window.removeEventListener('wingmate:connection-records', refresh);
+      };
+    }, [bridge]);
+
+    async function removeHost(key) {
+      setRemoving(true);
+      const seq = ++request.current;
+      try {
+        const items = await bridge.forgetHost(key);
+        if (seq === request.current) {
+          viewCache.set(cacheKeys.savedHosts, items);
+          setHosts(items);
+        }
+        setHostsError('');
+      } catch (reason) {
+        setHostsError(String(reason));
+      } finally {
+        setRemoving(false);
+      }
+    }
 
     function changeMethod(next) {
       viewCache.set(cacheKeys.method, next);
@@ -1767,15 +1973,37 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       disabled: busy && item.value !== method,
     }));
 
+    const snapshotClaimedByHost = Boolean(
+      transport.snapshot &&
+        hosts.some((host) => snapshotMatchesHost(transport.snapshot, host)),
+    );
+    const showGlobalSnapshot = Boolean(
+      transport.snapshot && !snapshotClaimedByHost && !localBusy,
+    );
+
     return (
       <div className="wm-stack-lg">
+        {showGlobalSnapshot && (
+          <section aria-label="远端任务状态" className="wm-card">
+            <TransportSnapshotCard
+              snapshot={transport.snapshot}
+              entering={transport.entering}
+              actionError={transport.actionError}
+              onEnter={transport.enterReady}
+              onDismiss={transport.dismissSnapshot}
+            />
+          </section>
+        )}
         <SavedHosts
           bridge={bridge}
           busy={busy}
-          select={(route, hostId, mode) => {
-            changeMethod(route.kind);
-            setSelection({ route, hostId, mode, id: ++selectionId.current });
-          }}
+          onBusy={setLocalBusy}
+          currentHostId={currentHostId}
+          transport={transport}
+          hosts={hosts}
+          error={hostsError}
+          removing={removing}
+          remove={removeHost}
         />
         <section aria-label="连接方式" className="wm-card">
           <div className="wm-subtabs-bar">
@@ -1783,10 +2011,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
               items={tabs}
               value={method}
               onChange={(value) => {
-                if (!busy) {
-                  setSelection(null);
-                  changeMethod(value);
-                }
+                if (!busy) changeMethod(value);
               }}
               label="连接方式"
               size="sm"
@@ -1802,22 +2027,22 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             >
               {method === value &&
                 (value === 'web' ? (
-                  <ConnectHost bridge={bridge} selection={selection} />
+                  <ConnectHost
+                    bridge={bridge}
+                    busy={busy}
+                    onBusy={setLocalBusy}
+                  />
                 ) : value === 'ssh' ? (
                   <SshConnections
-                    key={selection?.id}
                     bridge={bridge}
-                    onBusy={setBusy}
+                    onBusy={setLocalBusy}
                     busy={busy}
-                    initialProfile={selection?.route.profile_id}
                   />
                 ) : (
                   <WslConnections
-                    key={selection?.id}
                     bridge={bridge}
-                    onBusy={setBusy}
-                    initialDistro={selection?.route.distro}
-                    initialExecutable={selection?.route.executable}
+                    onBusy={setLocalBusy}
+                    busy={busy}
                   />
                 ))}
             </div>
@@ -2122,21 +2347,15 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     return (
       <div className="wm-stack-lg">
         {status?.host_id && (
-          <section aria-label="当前主机标识" className="wm-card">
-            <SettingRow
-              label={status.host_name || '当前主机'}
-              compact
-              wrap
-              control={
-                <CopyButton value={status.host_id}>
-                  复制主机 ID · {status.host_id.slice(0, 8)}
-                </CopyButton>
-              }
-            >
-              <span className="wm-muted wm-tabular">
-                主机 ID {status.host_id.slice(0, 8)}
+          <section aria-label="当前主机标识" className="wm-card wm-host-banner">
+            <div className="wm-host-title-group">
+              <span className="wm-section-title">
+                {status.host_name || '当前主机'}
               </span>
-            </SettingRow>
+              <span className="wm-host-id" title={`主机 ID：${status.host_id}`}>
+                {status.host_id.slice(0, 8)}
+              </span>
+            </div>
           </section>
         )}
 
@@ -2181,7 +2400,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             {activeTab === value &&
               value === 'connect' &&
               (bridge.connectRemote ? (
-                <ConnectMethods bridge={bridge} />
+                <ConnectMethods
+                  bridge={bridge}
+                  currentHostId={status?.host_id}
+                />
               ) : (
                 <section aria-label="我的主机" className="wm-card">
                   <SettingRow

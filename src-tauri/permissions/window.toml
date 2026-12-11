@@ -21,7 +21,7 @@ commands.allow = ["connect_remote", "connect_ssh", "check_ssh_update", "update_s
 [[permission]]
 identifier = "allow-workspace-connections"
 description = "Allows the verified local workbench to operate its connection settings."
-commands.allow = ["connect_remote", "connect_ssh", "list_wsl", "connect_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "probe_host_routes", "forget_host", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
+commands.allow = ["connect_remote", "connect_ssh", "check_ssh_update", "update_ssh", "list_wsl", "connect_wsl", "check_wsl_update", "update_wsl", "scan_lan", "cancel_lan_scan", "connection_history", "probe_host_routes", "forget_host", "transport_status", "enter_ready_transport", "cancel_transport_connection", "transport_profiles", "save_ssh_profile", "delete_ssh_profile"]
 
 [[permission]]
 identifier = "allow-local-share"
