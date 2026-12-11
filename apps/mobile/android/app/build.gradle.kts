@@ -59,8 +59,8 @@ android {
         applicationId = "dev.wingmate.mobile"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1011
-        versionName = "0.7.1"
+        versionCode = 1012
+        versionName = "0.7.2"
     }
 
     compileOptions {
