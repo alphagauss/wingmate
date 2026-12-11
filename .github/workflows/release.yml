@@ -149,6 +149,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            apps/mobile/android/**/*.gradle.kts
+            apps/mobile/android/gradle/wrapper/gradle-wrapper.properties
       - name: Prepare Android native gateway toolchain
         run: |
           rustup target add aarch64-linux-android
