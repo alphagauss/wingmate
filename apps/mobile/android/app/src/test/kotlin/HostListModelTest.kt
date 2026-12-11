@@ -67,21 +67,37 @@ class HostListModelTest {
     }
 
     @Test
-    fun hostBackupRoutesPrioritizeSavedRoutesAndTransportOrder() {
+    fun hostBackupRoutesFilterReachableAndPrioritizeTransportAndNicOrder() {
         val active = "https://quick.example"
-        val lanSaved = WebRoute("lan", "http://192.168.1.20:8746")
+        val lanSaved = WebRoute("lan", "http://192.168.1.20:8746", interfaceKind = "wifi")
         val namedUnsaved = WebRoute("named", "https://named.example")
-        val lanUnsaved = WebRoute("lan", "http://192.168.2.20:8746")
+        val lanVpn = WebRoute("lan", "http://100.64.1.2:8746", interfaceKind = "vpn")
+        val lanWsl = WebRoute("lan", "http://172.21.224.1:8746", interfaceKind = "wsl")
         val entry =
             SavedConnection(
                 origin = active,
                 hostId = "host-1",
                 origins = listOf(active, lanSaved.origin),
-                advertised = listOf(WebRoute("quick", active), namedUnsaved, lanUnsaved, lanSaved),
+                advertised =
+                    listOf(WebRoute("quick", active), namedUnsaved, lanWsl, lanVpn, lanSaved),
             )
         assertEquals(
-            listOf(lanSaved, lanUnsaved, namedUnsaved),
+            listOf(lanSaved, lanVpn, lanWsl, namedUnsaved),
             hostBackupRoutes(entry, active),
+        )
+        assertEquals(
+            listOf(lanSaved, namedUnsaved),
+            hostBackupRoutes(
+                entry,
+                active,
+                reachable =
+                    mapOf(
+                        lanSaved.origin to true,
+                        lanVpn.origin to false,
+                        lanWsl.origin to false,
+                        namedUnsaved.origin to true,
+                    ),
+            ),
         )
     }
 
@@ -99,18 +115,33 @@ class HostListModelTest {
                 advertised =
                     listOf(
                         WebRoute("quick", quick),
-                        WebRoute("lan", active),
+                        WebRoute("lan", active, interfaceKind = "wifi"),
                         WebRoute("named", named),
                     ),
             )
         assertEquals(
             listOf(
-                HostRouteOption("lan", active, saved = true, active = true),
-                HostRouteOption("public", legacy, saved = true, active = false),
+                HostRouteOption("lan", active, saved = true, active = true, interfaceKind = "wifi"),
                 HostRouteOption("named", named, saved = false, active = false),
+                HostRouteOption("public", legacy, saved = true, active = false),
                 HostRouteOption("quick", quick, saved = false, active = false),
             ),
             hostWebRoutes(entry, active),
+        )
+        assertEquals(
+            listOf(active, quick, named, legacy),
+            hostWebRoutes(
+                    entry,
+                    active,
+                    reachable =
+                        mapOf(
+                            active to true,
+                            quick to true,
+                            named to false,
+                            legacy to false,
+                        ),
+                )
+                .map { it.origin },
         )
     }
 
@@ -173,6 +204,16 @@ class HostListModelTest {
                 listOf(profile),
                 activeOrigin = null,
                 activeSshAddress = null,
+            ),
+        )
+        assertEquals(
+            HostEndpointSummary("route.quick", "quick.example", 2),
+            primaryHostEndpoint(
+                entry.copy(lastSsh = null),
+                listOf(profile),
+                activeOrigin = null,
+                activeSshAddress = null,
+                reachable = mapOf(lan to false, quick to true),
             ),
         )
         assertNull(

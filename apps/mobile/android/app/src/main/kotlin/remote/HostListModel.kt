@@ -5,6 +5,7 @@ internal data class HostRouteOption(
     val origin: String,
     val saved: Boolean,
     val active: Boolean,
+    val interfaceKind: String? = null,
 )
 
 internal data class HostEndpointSummary(
@@ -37,15 +38,27 @@ internal fun hostRouteKind(entry: SavedConnection, origin: String): String =
     entry.advertised?.find { it.origin == origin }?.kind
         ?: if (origin.startsWith("https://")) "public" else "lan"
 
-internal fun hostBackupRoutes(entry: SavedConnection, activeOrigin: String?): List<WebRoute> =
+internal fun hostBackupRoutes(
+    entry: SavedConnection,
+    activeOrigin: String?,
+    reachable: Map<String, Boolean>? = null,
+): List<WebRoute> =
     entry.advertised
         .orEmpty()
-        .filter { it.origin != activeOrigin }
+        .filter { route ->
+            route.origin != activeOrigin && (reachable == null || reachable[route.origin] == true)
+        }
         .sortedWith(
-            compareBy<WebRoute> { it.origin !in entry.origins }.thenBy { it.priority },
+            compareBy<WebRoute> { it.priority }
+                .thenBy { if (it.kind == "lan") it.interfacePriority else 0 }
+                .thenBy { it.origin !in entry.origins },
         )
 
-internal fun hostWebRoutes(entry: SavedConnection, activeOrigin: String?): List<HostRouteOption> {
+internal fun hostWebRoutes(
+    entry: SavedConnection,
+    activeOrigin: String?,
+    reachable: Map<String, Boolean>? = null,
+): List<HostRouteOption> {
     val byOrigin = linkedMapOf<String, HostRouteOption>()
     for (route in entry.advertised.orEmpty()) {
         byOrigin[route.origin] =
@@ -54,6 +67,7 @@ internal fun hostWebRoutes(entry: SavedConnection, activeOrigin: String?): List<
                 origin = route.origin,
                 saved = route.origin in entry.origins,
                 active = route.origin == activeOrigin,
+                interfaceKind = route.interfaceKind,
             )
     }
     for (origin in entry.origins) {
@@ -78,8 +92,16 @@ internal fun hostWebRoutes(entry: SavedConnection, activeOrigin: String?): List<
     }
     return byOrigin.values.sortedWith(
         compareByDescending<HostRouteOption> { it.active }
-            .thenByDescending { it.saved }
-            .thenBy { WebRoute(it.kind, it.origin).priority },
+            .thenByDescending { option ->
+                if (reachable == null) true else reachable[option.origin] == true
+            }
+            .thenBy { WebRoute(it.kind, it.origin, it.interfaceKind).priority }
+            .thenBy {
+                if (it.kind == "lan") {
+                    WebRoute(it.kind, it.origin, it.interfaceKind).interfacePriority
+                } else 0
+            }
+            .thenByDescending { it.saved },
     )
 }
 
@@ -88,9 +110,13 @@ internal fun primaryHostEndpoint(
     sshRoutes: List<SshProfile>,
     activeOrigin: String?,
     activeSshAddress: String?,
+    reachable: Map<String, Boolean>? = null,
 ): HostEndpointSummary? {
-    val webRoutes = hostWebRoutes(entry, activeOrigin)
-    val totalRoutes = webRoutes.size + sshRoutes.size
+    val webRoutes = hostWebRoutes(entry, activeOrigin, reachable)
+    val visibleWebCount =
+        if (reachable != null) webRoutes.count { it.active || reachable[it.origin] == true }
+        else webRoutes.size
+    val totalRoutes = visibleWebCount + sshRoutes.size
     if (activeSshAddress != null) {
         return HostEndpointSummary("ssh.badge", activeSshAddress, maxOf(1, totalRoutes))
     }
@@ -105,24 +131,18 @@ internal fun primaryHostEndpoint(
         sshRoutes.firstOrNull { it.id == entry.lastSsh }
             ?: sshRoutes.firstOrNull().takeIf { entry.origins.isEmpty() }
     if (preferredSsh != null) {
-        return HostEndpointSummary("ssh.badge", preferredSsh.target.address, totalRoutes)
+        return HostEndpointSummary("ssh.badge", preferredSsh.target.address, maxOf(1, totalRoutes))
     }
-    val primaryWeb = entry.confirmedRoutes().firstOrNull()
+    val primaryWeb =
+        webRoutes.firstOrNull { reachable == null || reachable[it.origin] == true }
+            ?: webRoutes.firstOrNull()
     if (primaryWeb != null) {
         return HostEndpointSummary(
             "route.${primaryWeb.kind}",
             originAuthority(primaryWeb.origin).ifBlank { primaryWeb.origin },
-            totalRoutes,
-        )
-    }
-    val fallbackOrigin = entry.origins.firstOrNull()
-    if (fallbackOrigin != null) {
-        return HostEndpointSummary(
-            "route.${hostRouteKind(entry, fallbackOrigin)}",
-            originAuthority(fallbackOrigin).ifBlank { fallbackOrigin },
-            totalRoutes,
+            maxOf(1, totalRoutes),
         )
     }
     val fallbackSsh = sshRoutes.firstOrNull() ?: return null
-    return HostEndpointSummary("ssh.badge", fallbackSsh.target.address, totalRoutes)
+    return HostEndpointSummary("ssh.badge", fallbackSsh.target.address, maxOf(1, totalRoutes))
 }

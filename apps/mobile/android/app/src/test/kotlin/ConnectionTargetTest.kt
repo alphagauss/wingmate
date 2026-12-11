@@ -30,7 +30,7 @@ class ConnectionTargetTest {
             parseRoutes(
                 JSONArray(
                     """[
-            {"kind":"lan","origin":"http://192.168.3.7:8746"},
+            {"kind":"lan","origin":"http://192.168.3.7:8746","interface_kind":"wifi","interface_name":"WLAN"},
             {"kind":"lan","origin":"http://127.0.0.1:8746"},
             {"kind":"future","origin":"https://other.example"},
             {"kind":"named","origin":"https://example.com/?auth=secret"},
@@ -41,7 +41,7 @@ class ConnectionTargetTest {
             )
         assertEquals(
             listOf(
-                WebRoute("lan", "http://192.168.3.7:8746"),
+                WebRoute("lan", "http://192.168.3.7:8746", "wifi", "WLAN"),
                 WebRoute("quick", "https://example.org"),
             ),
             routes,
@@ -85,6 +85,10 @@ class ConnectionTargetTest {
                 advertised = listOf(quick, other, unpaired, recent),
             )
         assertEquals(listOf(recent, other, quick), host.confirmedRoutes())
+        assertEquals(
+            listOf(recent, other, unpaired, quick),
+            host.confirmedRoutes(hasDeviceKey = true),
+        )
         assertEquals(emptyList<WebRoute>(), host.copy(advertised = emptyList()).confirmedRoutes())
         assertEquals(
             listOf(recent.origin, other.origin, quick.origin, old),
@@ -365,5 +369,32 @@ class ConnectionTargetTest {
         assertNull(normalizeShortPairingCode("48291a"))
         assertEquals("482 915", formatShortPairingCode("482915"))
         assertEquals("4829", formatShortPairingCode("4829"))
+    }
+
+    @Test
+    fun hmacSha256MatchesRfc4231VectorAndParsesDeviceKeyHeader() {
+        assertEquals(
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+            hmacSha256Hex("Jefe", "what do ya want for nothing?"),
+        )
+        val validKey = "a".repeat(64)
+        assertEquals(
+            validKey,
+            extractDeviceKeyHeader(mapOf("X-Wingmate-Device-Key" to listOf(validKey))),
+        )
+        assertNull(extractDeviceKeyHeader(mapOf("X-Wingmate-Device-Key" to listOf("too-short"))))
+        val token = UUID.randomUUID().toString()
+        val cookie =
+            extractSessionCookie(
+                mapOf(
+                    "Set-Cookie" to
+                        listOf("wingmate_public=$token; Path=/; Max-Age=12345; HttpOnly; Secure"),
+                ),
+                "https://named.example",
+            )
+        assertEquals(
+            "wingmate_public=$token; Path=/; Max-Age=12345; HttpOnly; SameSite=Strict; Secure",
+            cookie,
+        )
     }
 }

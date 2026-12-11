@@ -7,6 +7,8 @@ import android.net.Network
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
@@ -32,6 +34,7 @@ internal class RouteMonitor(
     private var checkFailure = false
     private var lastCheck = 0L
     private var queued = false
+    private var keySynced = false
     private val check = Runnable {
         queued = false
         probe()
@@ -86,8 +89,24 @@ internal class RouteMonitor(
                 val routes = message.optJSONArray("routes")?.let(::parseRoutes) ?: return
                 denied = false
                 val entry = store.entries().find { it.hostId == hostId } ?: return
+                val hasKey = store.hasDeviceKey(hostId)
+                if (!hasKey && !keySynced && !ssh) {
+                    keySynced = true
+                    Thread {
+                        if (ensureDeviceKey(origin, hostId, store)) {
+                            main.post {
+                                if (active && !denied) {
+                                    generation++
+                                    changed()
+                                    schedule()
+                                }
+                            }
+                        }
+                    }
+                        .start()
+                }
                 if (entry.advertised != routes) {
-                    if (entry.hasNewPairedLan(routes)) wakeLanCheck()
+                    if (entry.hasNewPairedLan(routes, hasKey)) wakeLanCheck()
                     store.updateRoutes(hostId, routes)
                     generation++
                     changed()
@@ -126,9 +145,11 @@ internal class RouteMonitor(
     private fun probe() {
         if (!active || denied || busy) return
         val entry = store.entries().find { it.hostId == hostId } ?: return
+        val hasKey = store.hasDeviceKey(hostId)
+        val lanAvailable = hasLanNetwork(context)
         val routes =
-            entry.confirmedRoutes().filter {
-                it.origin != origin && (it.kind != "lan" || hasLanRoute(context, it.origin))
+            entry.confirmedRoutes(hasKey).filter {
+                it.origin != origin && (it.kind != "lan" || lanAvailable)
             }
         if (routes.isEmpty()) return
         val upgrade = origin.startsWith("https:") && routes.any { it.kind == "lan" }
@@ -148,17 +169,38 @@ internal class RouteMonitor(
                 gatewayState(context, origin, hostId)
             }
                 .getOrDefault(GatewayState.DENIED)
-            val candidate = runCatching {
-                routes.firstOrNull { route ->
-                    ticket == generation &&
-                        state != GatewayState.DENIED &&
-                        (state == GatewayState.OFFLINE || (upgradeNow && route.kind == "lan")) &&
-                        inspectRoute(route.origin, hostId, 1500)?.let {
-                            ticket == generation && hasSession(it)
-                        } == true
-                }
-            }
-                .getOrNull()
+            val eligible =
+                if (state == GatewayState.DENIED) emptyList()
+                else
+                    routes.filter {
+                        state == GatewayState.OFFLINE || (upgradeNow && it.kind == "lan")
+                    }
+            val candidate =
+                if (eligible.isEmpty() || ticket != generation) null
+                else
+                    runCatching {
+                        val workers = Executors.newFixedThreadPool(minOf(eligible.size, 4))
+                        try {
+                            val probed = eligible.map { route ->
+                                route to
+                                    workers.submit(
+                                        Callable {
+                                            if (ticket != generation) return@Callable null
+                                            val timeout = if (route.kind == "lan") 600 else 2500
+                                            inspectRoute(route.origin, hostId, timeout)
+                                        },
+                                    )
+                            }
+                            probed.firstNotNullOfOrNull { (route, future) ->
+                                val host = future.get() ?: return@firstNotNullOfOrNull null
+                                if (ticket == generation && ensureSession(host, store)) route
+                                else null
+                            }
+                        } finally {
+                            workers.shutdownNow()
+                        }
+                    }
+                        .getOrNull()
             main.post {
                 busy = false
                 if (!active || denied) return@post

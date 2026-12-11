@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.webkit.CookieManager
 import dev.wingmate.mobile.network.lanAddresses
@@ -14,12 +16,21 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
 import java.nio.ByteBuffer
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -116,6 +127,7 @@ internal data class SavedConnection(
 internal class ConnectionStore(context: Context) {
     private val preferences = context.getSharedPreferences("connection", Context.MODE_PRIVATE)
     private val installation = AtomicFile(File(context.noBackupFilesDir, "connection-identity"))
+    private val deviceKeyFile = AtomicFile(File(context.noBackupFilesDir, "device-keys.json"))
 
     fun entries(): List<SavedConnection> =
         synchronized(preferences) {
@@ -174,7 +186,105 @@ internal class ConnectionStore(context: Context) {
         entries.map { if (it.key == key) it.copy(name = name.trim()) else it }
     }
 
-    fun forget(key: String) = update { entries -> entries.filterNot { it.key == key } }
+    fun forget(key: String) {
+        deleteDeviceKey(key)
+        update { entries -> entries.filterNot { it.key == key } }
+    }
+
+    fun storeDeviceKey(hostId: String, secret: String) {
+        if (hostId.isBlank() || !isValidDeviceKey(secret)) return
+        synchronized(deviceKeyLock) {
+            val encrypted =
+                runCatching { encryptDeviceKey(hostId, secret.toByteArray(Charsets.UTF_8)) }
+                    .getOrNull() ?: return
+            val data = readDeviceKeys()
+            data.put(hostId, encrypted)
+            writeDeviceKeys(data)
+        }
+    }
+
+    fun deviceKey(hostId: String): String? {
+        if (hostId.isBlank()) return null
+        return synchronized(deviceKeyLock) {
+            val encrypted =
+                readDeviceKeys().optString(hostId).ifBlank {
+                    return null
+                }
+            runCatching { decryptDeviceKey(hostId, encrypted).toString(Charsets.UTF_8) }
+                .getOrNull()
+                ?.takeIf(::isValidDeviceKey)
+        }
+    }
+
+    fun hasDeviceKey(hostId: String): Boolean = deviceKey(hostId) != null
+
+    fun deleteDeviceKey(hostId: String) {
+        if (hostId.isBlank()) return
+        synchronized(deviceKeyLock) {
+            val data = readDeviceKeys()
+            if (data.remove(hostId) != null) {
+                writeDeviceKeys(data)
+            }
+        }
+    }
+
+    private fun readDeviceKeys(): JSONObject =
+        try {
+            JSONObject(deviceKeyFile.readFully().toString(Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+
+    private fun writeDeviceKeys(data: JSONObject) {
+        val output = deviceKeyFile.startWrite()
+        try {
+            output.write(data.toString().toByteArray(Charsets.UTF_8))
+            deviceKeyFile.finishWrite(output)
+        } catch (error: IOException) {
+            deviceKeyFile.failWrite(output)
+            throw error
+        }
+    }
+
+    private fun encryptDeviceKey(hostId: String, bytes: ByteArray): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, deviceKeystoreKey(create = true))
+        cipher.updateAAD("device-key:$hostId".toByteArray(Charsets.UTF_8))
+        return Base64.encode(cipher.iv + cipher.doFinal(bytes))
+    }
+
+    private fun decryptDeviceKey(hostId: String, value: String): ByteArray {
+        val bytes = Base64.decode(value)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            deviceKeystoreKey(create = false),
+            GCMParameterSpec(128, bytes, 0, 12),
+        )
+        cipher.updateAAD("device-key:$hostId".toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(bytes, 12, bytes.size - 12)
+    }
+
+    private fun deviceKeystoreKey(create: Boolean): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(DEVICE_KEY_ALIAS, null) as? SecretKey)?.let {
+            return it
+        }
+        check(create) { "Device key is unavailable" }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            .apply {
+                init(
+                    KeyGenParameterSpec.Builder(
+                            DEVICE_KEY_ALIAS,
+                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                        )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build(),
+                )
+            }
+            .generateKey()
+    }
 
     fun deviceProof(hostId: String): UUID =
         synchronized(preferences) {
@@ -220,6 +330,14 @@ internal class ConnectionStore(context: Context) {
                                         JSONObject()
                                             .put("kind", route.kind)
                                             .put("origin", route.origin)
+                                            .apply {
+                                                if (!route.interfaceKind.isNullOrBlank()) {
+                                                    put("interface_kind", route.interfaceKind)
+                                                }
+                                                if (!route.interfaceName.isNullOrBlank()) {
+                                                    put("interface_name", route.interfaceName)
+                                                }
+                                            }
                                     },
                                 )
                             },
@@ -228,6 +346,20 @@ internal class ConnectionStore(context: Context) {
             }
             preferences.edit().putString("history", updated.toString()).apply()
         }
+
+    companion object {
+        private val deviceKeyLock = Any()
+        private const val DEVICE_KEY_ALIAS = "wingmate-host-device-keys"
+    }
+}
+
+internal fun isValidDeviceKey(value: String): Boolean =
+    value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+internal fun hmacSha256Hex(key: String, message: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    return mac.doFinal(message.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 }
 
 internal data class HostIdentity(val name: String, val password: Boolean, val id: String)
@@ -379,19 +511,25 @@ internal fun resolveConnection(
     return null
 }
 
-internal fun resolveSavedConnection(context: Context, entry: SavedConnection): DiscoveredHost? {
+internal fun resolveSavedConnection(
+    context: Context,
+    entry: SavedConnection,
+    store: ConnectionStore = ConnectionStore(context),
+): DiscoveredHost? {
     var reachable: DiscoveredHost? = null
-    val routes = entry.confirmedRoutes()
+    val hasKey = store.hasDeviceKey(entry.hostId)
+    val routes = entry.confirmedRoutes(hasKey)
+    val lanAvailable = hasLanNetwork(context)
     for (route in routes) {
         val origin = route.origin
-        if (route.kind == "lan" && entry.advertised != null && !hasLanRoute(context, origin))
-            continue
+        if (route.kind == "lan" && entry.advertised != null && !lanAvailable) continue
         val target = ConnectionTarget.parse(origin) ?: continue
         val host =
             (if (entry.advertised == null)
                 resolveConnection(context, target, expected = entry.hostId)
-            else inspectRoute(origin, entry.hostId)) ?: continue
-        if (hasSession(host)) return host
+            else inspectRoute(origin, entry.hostId, if (route.kind == "lan") 600 else 2500))
+                ?: continue
+        if (ensureSession(host, store)) return host
         if (reachable == null) reachable = host
     }
     return reachable
@@ -474,7 +612,7 @@ internal fun classifySession(status: Int, matchesHost: Boolean): GatewayState =
 
 internal fun gatewayState(context: Context, origin: String, hostId: String): GatewayState {
     if (origin.startsWith("http:")) {
-        if (!hasLanRoute(context, origin)) return GatewayState.OFFLINE
+        if (!hasLanNetwork(context)) return GatewayState.OFFLINE
         val identity = inspectConnection(origin, 1500) ?: return GatewayState.OFFLINE
         if (identity.id != hostId) return GatewayState.DENIED
     }
@@ -490,25 +628,173 @@ internal fun gatewayState(context: Context, origin: String, hostId: String): Gat
     }
 }
 
-internal data class PasswordReply(val status: Int, val cookie: String?)
+internal data class PasswordReply(
+    val status: Int,
+    val cookie: String?,
+    val deviceKey: String? = null,
+)
 
 internal fun extractSessionCookie(
     headers: Map<out String?, List<String>>,
     origin: String,
 ): String? {
     val expected = "${sessionCookieName(origin)}="
-    return headers.entries
-        .filter { it.key.equals("Set-Cookie", true) }
-        .flatMap { it.value }
-        .firstOrNull { it.startsWith(expected) }
-        ?.substringBefore(';')
-        ?.takeIf {
+    val raw =
+        headers.entries
+            .filter { it.key.equals("Set-Cookie", true) }
+            .flatMap { it.value }
+            .firstOrNull { it.startsWith(expected) } ?: return null
+    val pair =
+        raw.substringBefore(';').takeIf {
             it.removePrefix(expected).matches(Regex("[a-fA-F0-9-]{36}"))
+        } ?: return null
+    val maxAge =
+        raw.split(';')
+            .drop(1)
+            .map(String::trim)
+            .firstOrNull { it.startsWith("Max-Age=", ignoreCase = true) }
+            ?.substringAfter('=')
+            ?.toLongOrNull()
+            ?.takeIf { it > 0 } ?: 2592000L
+    return "$pair; Path=/; Max-Age=$maxAge; HttpOnly; SameSite=Strict" +
+        (if (origin.startsWith("https://")) "; Secure" else "")
+}
+
+internal fun extractDeviceKeyHeader(headers: Map<out String?, List<String>>): String? =
+    headers.entries
+        .filter { it.key.equals("X-Wingmate-Device-Key", true) }
+        .flatMap { it.value }
+        .firstOrNull()
+        ?.trim()
+        ?.takeIf(::isValidDeviceKey)
+
+private fun storeCookieSync(origin: String, cookie: String): Boolean {
+    val cookies = CookieManager.getInstance()
+    val latch = CountDownLatch(1)
+    var accepted = false
+    cookies.setCookie(origin, cookie) { stored ->
+        accepted = stored
+        latch.countDown()
+    }
+    latch.await(3, TimeUnit.SECONDS)
+    if (accepted) cookies.flush()
+    return accepted
+}
+
+internal fun ensureDeviceKey(
+    origin: String,
+    hostId: String,
+    store: ConnectionStore,
+): Boolean {
+    if (store.hasDeviceKey(hostId)) return true
+    val expected = "${sessionCookieName(origin)}="
+    val fields =
+        CookieManager.getInstance().getCookie(origin).orEmpty().split(';').map(String::trim)
+    val session = fields.filter { it.startsWith(expected) }
+    if (session.isEmpty()) return false
+    val access =
+        if (origin.startsWith("https://")) fields.filter { it.startsWith("CF_Authorization=") }
+        else emptyList()
+    return runCatching {
+            val connection = gatewayRequest(origin, "/_wingmate/device-key")
+            try {
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 2500
+                connection.readTimeout = 3000
+                connection.setRequestProperty("Origin", origin)
+                connection.setRequestProperty("Cookie", (session + access).joinToString("; "))
+                connection.setRequestProperty("X-Wingmate-Host-Id", hostId)
+                connection.setRequestProperty(
+                    "X-Wingmate-Device",
+                    "android:${store.deviceProof(hostId)}",
+                )
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(0)
+                connection.outputStream.close()
+                if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
+                val body =
+                    connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val key = JSONObject(body).optString("key").trim()
+                if (!isValidDeviceKey(key)) return false
+                store.storeDeviceKey(hostId, key)
+                true
+            } finally {
+                connection.disconnect()
+            }
         }
-        ?.let {
-            "$it; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict" +
-                (if (origin.startsWith("https://")) "; Secure" else "")
+        .getOrDefault(false)
+}
+
+internal fun exchangeSession(host: DiscoveredHost, store: ConnectionStore): Boolean {
+    val hostId = host.identity.id
+    val secret = store.deviceKey(hostId) ?: return false
+    val origin = host.origin
+    val deviceHeader = "android:${store.deviceProof(hostId)}"
+    return runCatching {
+            val challengeConn = gatewayRequest(origin, "/_wingmate/session/challenge")
+            val nonce =
+                try {
+                    challengeConn.requestMethod = "POST"
+                    challengeConn.connectTimeout = if (host.isLan) 1200 else 3500
+                    challengeConn.readTimeout = if (host.isLan) 1500 else 4000
+                    challengeConn.setRequestProperty("Origin", origin)
+                    challengeConn.setRequestProperty("X-Wingmate-Host-Id", hostId)
+                    challengeConn.setRequestProperty("X-Wingmate-Device", deviceHeader)
+                    challengeConn.doOutput = true
+                    challengeConn.setFixedLengthStreamingMode(0)
+                    challengeConn.outputStream.close()
+                    if (challengeConn.responseCode != HttpURLConnection.HTTP_OK) return false
+                    val body =
+                        challengeConn.inputStream.bufferedReader(Charsets.UTF_8).use {
+                            it.readText()
+                        }
+                    JSONObject(body).optString("nonce").takeIf { it.length == 36 } ?: return false
+                } finally {
+                    challengeConn.disconnect()
+                }
+            val proof = hmacSha256Hex(secret, "$hostId\n$origin\n$nonce")
+            val payload =
+                JSONObject()
+                    .put("nonce", nonce)
+                    .put("proof", proof)
+                    .toString()
+                    .toByteArray(Charsets.UTF_8)
+            val exchangeConn = gatewayRequest(origin, "/_wingmate/session/exchange")
+            try {
+                exchangeConn.requestMethod = "POST"
+                exchangeConn.connectTimeout = if (host.isLan) 1200 else 3500
+                exchangeConn.readTimeout = if (host.isLan) 1500 else 4000
+                exchangeConn.setRequestProperty("Origin", origin)
+                exchangeConn.setRequestProperty("X-Wingmate-Host-Id", hostId)
+                exchangeConn.setRequestProperty("X-Wingmate-Device", deviceHeader)
+                exchangeConn.setRequestProperty("Content-Type", "application/json")
+                exchangeConn.doOutput = true
+                exchangeConn.setFixedLengthStreamingMode(payload.size)
+                exchangeConn.outputStream.use { it.write(payload) }
+                val status = exchangeConn.responseCode
+                if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    store.deleteDeviceKey(hostId)
+                    return false
+                }
+                if (status != HttpURLConnection.HTTP_NO_CONTENT) return false
+                val cookie = extractSessionCookie(exchangeConn.headerFields, origin) ?: return false
+                if (!hasSession(host, cookie)) return false
+                storeCookieSync(origin, cookie)
+            } finally {
+                exchangeConn.disconnect()
+            }
         }
+        .getOrDefault(false)
+}
+
+internal fun ensureSession(host: DiscoveredHost, store: ConnectionStore): Boolean {
+    if (hasSession(host)) {
+        if (!store.hasDeviceKey(host.identity.id)) {
+            ensureDeviceKey(host.origin, host.identity.id, store)
+        }
+        return true
+    }
+    return exchangeSession(host, store)
 }
 
 internal fun submitPairing(
@@ -537,7 +823,11 @@ internal fun submitPairing(
             if (status == HttpURLConnection.HTTP_NO_CONTENT) {
                 extractSessionCookie(connection.headerFields, origin)
             } else null
-        PasswordReply(status, cookie)
+        val deviceKey =
+            if (status == HttpURLConnection.HTTP_NO_CONTENT) {
+                extractDeviceKeyHeader(connection.headerFields)
+            } else null
+        PasswordReply(status, cookie, deviceKey)
     } finally {
         connection.disconnect()
     }

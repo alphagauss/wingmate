@@ -68,7 +68,7 @@ internal class ConnectionFlow(
                     if (targets.size == 1) 5000 else 650,
                 )
             }
-            val session = resolved != null && hasSession(resolved)
+            val session = resolved != null && ensureSession(resolved, store)
             val code = targets.singleOrNull()?.inviteCode
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
@@ -161,7 +161,7 @@ internal class ConnectionFlow(
 
     fun select(entry: SavedConnection, onResult: (String?, DiscoveredHost?) -> Unit) {
         select(
-            { resolveSavedConnection(activity, entry) },
+            { resolveSavedConnection(activity, entry, store) },
             onResult,
         )
     }
@@ -220,7 +220,7 @@ internal class ConnectionFlow(
         val generation = ++attempt
         Thread {
             val host = runCatching { resolve() }.getOrNull()
-            val session = host != null && hasSession(host)
+            val session = host != null && ensureSession(host, store)
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
                 when {
@@ -248,9 +248,11 @@ internal class ConnectionFlow(
             }
                 .getOrNull()
             val cookie = reply?.cookie?.takeIf { hasSession(host, it) }
+            val deviceKey = reply?.deviceKey
             activity.runOnUiThread {
                 if (!current(generation)) return@runOnUiThread
                 if (cookie != null) {
+                    if (deviceKey != null) store.storeDeviceKey(host.identity.id, deviceKey)
                     val cookies = CookieManager.getInstance()
                     cookies.setCookie(host.origin, cookie) { stored ->
                         if (!current(generation)) return@setCookie
