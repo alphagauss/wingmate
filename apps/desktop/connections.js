@@ -816,18 +816,6 @@ lanPasswordDisable.addEventListener('click', () =>
   }),
 );
 
-const lanKindLabels = {
-  wifi: 'Wi-Fi',
-  ethernet: '有线',
-  bridge: '网桥',
-  bond: '链路聚合',
-  vlan: 'VLAN',
-  vpn: 'VPN',
-  virtual: '虚拟网卡',
-  wsl: 'WSL',
-  hyper_v: 'Hyper-V',
-};
-
 const redundantLanNames = {
   wifi: /^(wi-?fi|wlan)$/i,
   ethernet: /^(以太网|ethernet)$/i,
