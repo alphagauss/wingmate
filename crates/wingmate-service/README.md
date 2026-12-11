@@ -38,7 +38,7 @@
 
 ### 主机更新
 
-已配对设备在「设置 → 后台服务 → Wingmate 版本」查看当前连接主机的版本、检查正式发布并发起「更新并重启后台」。本机、局域网、公网及 SSH／WSL 转发入口沿用相同的配对授权和同源请求检查。主机通过 HTTPS 从官方 GitHub 仓库获取正式发布及对应平台资产，使用 GitHub API 提供的大小和 SHA-256 校验下载和待安装文件。网关通过管理目录读取进度，更新进程可以在客户端断开、管理服务重启后继续工作。
+已配对设备在「设置 → 后台服务 → Wingmate 版本」查看当前连接主机的版本、检查正式发布并发起「更新并重启后台」。本机、局域网、公网及 SSH／WSL 转发入口沿用相同的配对授权和同源请求检查。主机通过 HTTPS 从官方 GitHub 仓库获取正式发布及对应平台资产，使用 GitHub API 提供的大小和 SHA-256 校验下载和待安装文件；已下载且校验通过的同版本更新包直接复用，下载期间支持暂停并在后续继续时按 HTTP `Range` 断点续传。网关通过管理目录读取进度，更新进程可以在客户端断开、管理服务重启后继续工作。
 
 Windows x64、Linux x64 和 Linux ARM64 的官方单文件可由发行入口替换并切换组件。Linux 自行构建的无 GUI 版需重新构建并手动更新。macOS ARM64 通过发行页下载 DMG 安装。仍要求独立签名的旧发行入口需手动切换一次，自定义安装路径需允许当前服务账户在该目录替换文件。已有的配对和管理目录用于重连。具名隧道从原域名恢复，临时隧道重建后可能需要从新地址配对。WSL 转发绑定管理进程，更新后需要从连接面板重新连接。
 
@@ -70,7 +70,7 @@ Windows x64、Linux x64 和 Linux ARM64 的官方单文件可由发行入口替�
 
 首次开启会查找 `CLOUDFLARED_PATH`、系统 PATH 和管理目录下的 `tunnel/bin/`。缺少可用程序时，使用运行配置中的 Node 按平台下载官方连接器，校验 SHA-256 和版本输出后保存到该目录，供两种模式复用。自动下载覆盖 Windows x64、macOS x64/ARM64、Linux x64/ARM64，其他平台可手动提供可执行文件。
 
-下载器从 Cloudflare 的 GitHub Release 读取资产地址、大小和 SHA-256 摘要。官方地址不可用时可从第三方镜像下载，仍按同一大小限制写入并校验摘要。连接器在首次连通后写出 PID 文件，管理服务据此发布公网地址。[Cloudflare 下载文档](https://developers.cloudflare.com/tunnel/downloads/) · [GitHub Release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) · [连接器启动参数](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#pidfile)
+下载器从 Cloudflare 的 GitHub Release 读取资产地址、大小和 SHA-256 摘要。官方地址不可用时可从第三方镜像下载，仍按同一大小限制写入并校验摘要；下载停止或中断时保留分片，再次开启时按 HTTP `Range` 断点续传。连接器在首次连通后写出 PID 文件，管理服务据此发布公网地址。[Cloudflare 下载文档](https://developers.cloudflare.com/tunnel/downloads/) · [GitHub Release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release) · [连接器启动参数](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/run-parameters/#pidfile)
 
 ## 数据与管理边界
 

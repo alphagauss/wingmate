@@ -51,6 +51,7 @@ pub fn run_host_update(home: &Path) -> Result<()> {
     ensure!(cfg!(feature = "bundled-runtime"), "开发版不能更新发行入口");
     let request: Request = input()?;
     let _worker = update::lock(home, "download.lock")?;
+    let _ = fs::remove_file(update::cancel_flag(home));
     let selected = match request.action {
         Action::Check => None,
         Action::Install { ref tag } => match update::read(home)? {
@@ -59,11 +60,15 @@ pub fn run_host_update(home: &Path) -> Result<()> {
             }
             _ => anyhow::bail!("可安装的版本已变化，请重新检查更新"),
         },
+        Action::Cancel => anyhow::bail!("无效的更新操作"),
     };
     let initial = match &selected {
+        Some(offer) if offer.cached => State::Verifying {
+            tag: offer.tag.clone(),
+        },
         Some(offer) => State::Downloading {
             tag: offer.tag.clone(),
-            completed: 0,
+            completed: offer.downloaded,
             total: offer.size.unwrap_or_default(),
             bytes_per_second: 0,
         },
@@ -96,11 +101,23 @@ fn inspect(latest: release::Release) -> (Offer, Option<release::Asset>) {
         size: asset.map(|asset| asset.size),
         unavailable: package.as_ref().err().map(|error| error.to_string()),
         sha256: package.as_ref().ok().map(|asset| asset.sha256.clone()),
+        cached: false,
+        downloaded: 0,
     };
     (offer, package.ok())
 }
 
+async fn wait_cancelled(path: &Path) {
+    loop {
+        if path.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<()> {
+    let cancel = update::cancel_flag(home);
     if let Some(version) = &request.version {
         ensure!(
             version == release::VERSION,
@@ -108,7 +125,16 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
             release::VERSION
         );
     }
-    let latest = release::latest().await.context("无法从 GitHub 检查更新")?;
+    let latest = tokio::select! {
+        result = release::latest() => result.context("无法从 GitHub 检查更新")?,
+        () = wait_cancelled(&cancel) => {
+            let _ = fs::remove_file(&cancel);
+            return update::publish(
+                home,
+                &selected.map_or(State::Idle, |offer| State::Available { offer }),
+            );
+        }
+    };
     if !release::tag_version(&latest.tag_name)?
         .cmp_precedence(&release::VERSION.parse()?)
         .is_gt()
@@ -121,56 +147,138 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
             },
         );
     }
-    let (offer, package) = inspect(latest);
+    let root = update::directory(home);
+    let (mut offer, package) = inspect(latest);
     let Some(selected) = selected else {
+        if let Some(asset) = &package {
+            if matches!(
+                release::open_verified(&root.join(&asset.name), asset).await,
+                Ok(Some(_))
+            ) {
+                offer.cached = true;
+            } else {
+                offer.downloaded = release::partial_bytes(&root, asset);
+            }
+        }
+        if cancel.exists() {
+            let _ = fs::remove_file(&cancel);
+            return update::publish(home, &State::Idle);
+        }
         return update::publish(home, &State::Available { offer });
     };
-    ensure!(offer == selected, "发行版本或安装包已变化，请重新检查更新");
+    ensure!(
+        offer.same_release(&selected),
+        "发行版本或安装包已变化，请重新检查更新"
+    );
     let asset = package.context("无法验证更新安装包")?;
     let launcher = std::env::current_exe()?;
     let directory = launcher.parent().context("找不到发行入口目录")?;
     drop(NamedTempFile::new_in(directory).context("发行目录不可写，请通过主机手动更新")?);
-    let root = update::directory(home);
     let candidate = root.join(&asset.name);
-    let temp = NamedTempFile::new_in(&root)?;
-    let mut file = tokio::fs::File::from_std(temp.reopen()?);
-    let mut last = Instant::now();
-    let mut previous = 0;
-    release::download(&offer.tag, &asset, &mut file, |completed| {
-        let elapsed = last.elapsed();
-        if completed == asset.size {
+    let cached = {
+        if candidate.is_file() {
             let _ = update::publish(
                 home,
                 &State::Verifying {
                     tag: offer.tag.clone(),
                 },
             );
-        } else if elapsed >= Duration::from_millis(250) {
-            let _ = update::publish(
-                home,
-                &State::Downloading {
-                    tag: offer.tag.clone(),
-                    completed,
-                    total: asset.size,
-                    bytes_per_second: ((completed - previous) as f64 / elapsed.as_secs_f64())
-                        as u64,
-                },
-            );
-            previous = completed;
-            last = Instant::now();
         }
-    })
-    .await
-    .context("更新包下载失败")?;
-    file.sync_all().await?;
-    drop(file);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o700))?;
+        release::open_verified(&candidate, &asset).await?.is_some()
+    };
+    if cached {
+        release::cleanup_parts(&root, &asset.name, None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o700))?;
+        }
+    } else {
+        let part = release::part_path(&root, &asset);
+        release::cleanup_parts(&root, &asset.name, Some(&part));
+        let mut last = Instant::now();
+        let mut previous: Option<u64> = None;
+        let cancelled = tokio::select! {
+            result = release::download_resumable(&offer.tag, &asset, &part, |completed| {
+                if completed == asset.size {
+                    let _ = update::publish(
+                        home,
+                        &State::Verifying {
+                            tag: offer.tag.clone(),
+                        },
+                    );
+                } else {
+                    let elapsed = last.elapsed();
+                    match previous {
+                        None => {
+                            let _ = update::publish(
+                                home,
+                                &State::Downloading {
+                                    tag: offer.tag.clone(),
+                                    completed,
+                                    total: asset.size,
+                                    bytes_per_second: 0,
+                                },
+                            );
+                            previous = Some(completed);
+                            last = Instant::now();
+                        }
+                        Some(prev) if completed < prev => {
+                            let _ = update::publish(
+                                home,
+                                &State::Downloading {
+                                    tag: offer.tag.clone(),
+                                    completed,
+                                    total: asset.size,
+                                    bytes_per_second: 0,
+                                },
+                            );
+                            previous = Some(completed);
+                            last = Instant::now();
+                        }
+                        Some(prev) if elapsed >= Duration::from_millis(250) => {
+                            let _ = update::publish(
+                                home,
+                                &State::Downloading {
+                                    tag: offer.tag.clone(),
+                                    completed,
+                                    total: asset.size,
+                                    bytes_per_second: ((completed - prev) as f64
+                                        / elapsed.as_secs_f64())
+                                        as u64,
+                                },
+                            );
+                            previous = Some(completed);
+                            last = Instant::now();
+                        }
+                        _ => {}
+                    }
+                }
+            }) => {
+                result.context("更新包下载失败")?;
+                false
+            }
+            () = wait_cancelled(&cancel) => true,
+        };
+        if cancelled {
+            let _ = fs::remove_file(&cancel);
+            offer.cached = false;
+            offer.downloaded = release::partial_bytes(&root, &asset);
+            return update::publish(home, &State::Available { offer });
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&part, fs::Permissions::from_mode(0o700))?;
+        }
+        fs::rename(&part, &candidate)?;
     }
-    temp.persist(&candidate).map_err(|error| error.error)?;
+    if cancel.exists() {
+        let _ = fs::remove_file(&cancel);
+        offer.cached = true;
+        offer.downloaded = 0;
+        return update::publish(home, &State::Available { offer });
+    }
     let mut command = Command::new(&candidate);
     command
         .arg("internal-apply-host-update")

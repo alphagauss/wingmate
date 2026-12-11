@@ -361,6 +361,7 @@ fn resolve(home: &Path, state: &State, closed: &CancellationToken) -> Result<OsS
         Command::new(node)
             .args(["--input-type=module", "-"])
             .arg(staging.path())
+            .arg(&directory)
             .env_remove("NODE_OPTIONS")
             .env("NODE_USE_ENV_PROXY", "1")
             .stdin(Stdio::piped()),

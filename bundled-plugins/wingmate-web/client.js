@@ -255,16 +255,23 @@ window.__ModuleLoader__.load({
     function HostUpdateRow() {
       const [status, setStatus] = useState(null);
       const [sending, setSending] = useState(false);
+      const [cancelling, setCancelling] = useState(false);
       const [disconnected, setDisconnected] = useState(false);
       const [error, setError] = useState('');
+      const phase = status?.phase;
+      const cancellable = phase === 'downloading' || phase === 'checking';
       const active = [
         'checking',
         'downloading',
         'verifying',
         'installing',
         'restarting',
-      ].includes(status?.phase);
+      ].includes(phase);
       const mib = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+
+      useEffect(() => {
+        if (!cancellable) setCancelling(false);
+      }, [cancellable]);
 
       useEffect(() => {
         if (sending) return;
@@ -285,7 +292,8 @@ window.__ModuleLoader__.load({
               if (disposed) return;
               setStatus(next);
               setDisconnected(false);
-              if (next.phase === 'downloading') delay = 400;
+              if (next.phase === 'downloading' || next.phase === 'verifying')
+                delay = 400;
               else if (next.phase === 'checking') delay = 750;
             } else {
               setDisconnected(true);
@@ -305,36 +313,46 @@ window.__ModuleLoader__.load({
       async function run(action, tag) {
         setSending(true);
         setError('');
+        if (action === 'cancel') setCancelling(true);
         try {
           const response = await fetch('/_wingmate/update', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action, tag }),
+            body: JSON.stringify(tag ? { action, tag } : { action }),
             signal: AbortSignal.timeout(8000),
           });
           if (!response.ok) throw new Error(await response.text());
-          setStatus(
-            (current) =>
-              current && {
-                ...current,
-                ...(action === 'check'
-                  ? { phase: 'checking' }
-                  : {
-                      phase: 'downloading',
-                      completed: 0,
-                      total: current.offer?.size ?? 0,
-                      bytes_per_second: 0,
-                    }),
-              },
-          );
+          if (action !== 'cancel') {
+            setStatus(
+              (current) =>
+                current && {
+                  ...current,
+                  ...(action === 'check'
+                    ? { phase: 'checking' }
+                    : current.offer?.cached
+                      ? { phase: 'verifying' }
+                      : {
+                          phase: 'downloading',
+                          completed: current.offer?.downloaded ?? 0,
+                          total: current.offer?.size ?? 0,
+                          bytes_per_second: 0,
+                        }),
+                },
+            );
+          }
         } catch (failure) {
-          setError(failure.message || '主机更新未启动，请重试');
+          if (action === 'cancel') setCancelling(false);
+          setError(
+            failure.message ||
+              (action === 'cancel'
+                ? '无法暂停更新，请重试'
+                : '主机更新未启动，请重试'),
+          );
         } finally {
           setSending(false);
         }
       }
 
-      const phase = status?.phase;
       const latestTag = status?.latest_tag;
       const offer = phase === 'available' ? status.offer : null;
       const download = phase === 'downloading' && status.total > 0;
@@ -365,16 +383,33 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'wm-actions' },
             status?.enabled &&
-              h(
-                Button,
-                {
-                  size: 'sm',
-                  variant: 'outline',
-                  disabled,
-                  onClick: () => run('check'),
-                },
-                '检查更新',
-              ),
+              (cancellable
+                ? h(
+                    Button,
+                    {
+                      size: 'sm',
+                      variant: 'outline',
+                      disabled: sending || cancelling || disconnected,
+                      onClick: () => run('cancel'),
+                    },
+                    phase === 'downloading'
+                      ? cancelling
+                        ? '正在暂停…'
+                        : '暂停下载'
+                      : cancelling
+                        ? '正在取消…'
+                        : '取消',
+                  )
+                : h(
+                    Button,
+                    {
+                      size: 'sm',
+                      variant: 'outline',
+                      disabled,
+                      onClick: () => run('check'),
+                    },
+                    '检查更新',
+                  )),
             offer &&
               !offer.unavailable &&
               h(
@@ -385,7 +420,9 @@ window.__ModuleLoader__.load({
                   disabled,
                   onClick: () => run('install', offer.tag),
                 },
-                '更新并重启后台',
+                offer.downloaded > 0 && !offer.cached
+                  ? '继续下载并更新'
+                  : '更新并重启后台',
               ),
           ),
         },
@@ -398,7 +435,11 @@ window.__ModuleLoader__.load({
           h(
             'span',
             { className: 'wm-muted wm-tabular' },
-            `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
+            offer.cached
+              ? `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · 已下载 · `
+              : offer.downloaded > 0 && offer.size
+                ? `发现 ${offer.tag} · 已下载 ${mib(offer.downloaded)} / ${mib(offer.size)} MiB · `
+                : `发现 ${offer.tag}${offer.size ? ` · ${mib(offer.size)} MiB` : ''} · `,
             h(
               'a',
               {

@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
-import { chmod, rename } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { chmod, readdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
@@ -79,51 +79,145 @@ export async function releaseAsset(name, version) {
   };
 }
 
-async function fetchPackage(url, asset, file, report) {
+function validContentRange(header, offset, total) {
+  if (!header?.startsWith('bytes ')) return false;
+  const [range, size] = header.slice('bytes '.length).split('/');
+  if (!range || !size) return false;
+  const [start, end] = range.split('-').map(Number);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return false;
+  const sizeMatches = size === '*' || Number(size) === total;
+  return start === offset && end >= start && end < total && sizeMatches;
+}
+
+async function hashPrefix(file, length, hash) {
+  if (length <= 0) return;
+  for await (const chunk of createReadStream(file, {
+    start: 0,
+    end: length - 1,
+  })) {
+    hash.update(chunk);
+  }
+}
+
+async function cleanupParts(directory, name, keepFile) {
+  const prefix = `${name}.`;
+  const keepName = keepFile ? basename(keepFile) : '';
+  let entries;
+  try {
+    entries = await readdir(directory);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry === keepName) continue;
+    if (entry.startsWith(prefix) && entry.endsWith('.part')) {
+      await rm(join(directory, entry), { force: true });
+    }
+  }
+}
+
+async function fetchPackage(url, asset, partFile, report) {
   const total = asset.size;
-  report({ stage: 'download', received: 0, total });
-  const response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
-  if (!response.ok || !response.body)
-    throw new Error(`HTTP ${response.status}`);
+  let offset = 0;
+  try {
+    const info = await stat(partFile);
+    if (info.isFile()) offset = info.size;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (offset > total) {
+    await rm(partFile, { force: true });
+    offset = 0;
+  }
 
   const hash = createHash('sha256');
-  let received = 0;
-  let lastReport = 0;
-  await pipeline(
-    response.body,
-    async function* (chunks) {
-      for await (const chunk of chunks) {
-        received += chunk.byteLength;
-        if (received > total) throw new Error('下载大小超过官方发布信息');
-        hash.update(chunk);
-        if (received - lastReport >= 256 * 1024) {
-          report({ stage: 'download', received, total });
-          lastReport = received;
-        }
-        yield chunk;
+  let received = offset;
+  if (offset < total) {
+    report({ stage: 'download', received: offset, total });
+    let response = await fetch(url, {
+      headers: offset > 0 ? { range: `bytes=${offset}-` } : undefined,
+      signal: AbortSignal.timeout(600_000),
+    });
+    if (offset > 0 && response.status === 416) {
+      await rm(partFile, { force: true });
+      offset = 0;
+      received = 0;
+      response = await fetch(url, { signal: AbortSignal.timeout(600_000) });
+    }
+    if (!response.ok || !response.body)
+      throw new Error(`HTTP ${response.status}`);
+
+    const resumed = offset > 0 && response.status === 206;
+    if (resumed) {
+      if (
+        !validContentRange(response.headers.get('content-range'), offset, total)
+      ) {
+        throw new Error('服务器返回的续传范围无效');
       }
-    },
-    createWriteStream(file),
-  );
+      await hashPrefix(partFile, offset, hash);
+    } else {
+      offset = 0;
+      received = 0;
+    }
+
+    let lastReport = received;
+    let overflow = false;
+    try {
+      await pipeline(
+        response.body,
+        async function* (chunks) {
+          for await (const chunk of chunks) {
+            received += chunk.byteLength;
+            if (received > total) {
+              overflow = true;
+              throw new Error('下载大小超过官方发布信息');
+            }
+            hash.update(chunk);
+            if (received - lastReport >= 256 * 1024) {
+              report({ stage: 'download', received, total });
+              lastReport = received;
+            }
+            yield chunk;
+          }
+        },
+        createWriteStream(partFile, { flags: resumed ? 'a' : 'w' }),
+      );
+    } catch (error) {
+      if (overflow) await rm(partFile, { force: true });
+      throw error;
+    }
+  } else {
+    await hashPrefix(partFile, offset, hash);
+    report({ stage: 'download', received: offset, total });
+  }
+
   if (received !== total) throw new Error('下载大小与官方发布信息不符');
   if (hash.digest('hex') !== asset.sha256) {
+    await rm(partFile, { force: true });
     throw new Error('SHA-256 校验失败');
   }
   report({ stage: 'download', received, total });
 }
 
 // The service owns the staging directory and publishes the executable after checking its version.
-export async function stageCloudflared(directory, name, version, report) {
+export async function stageCloudflared(
+  directory,
+  name,
+  version,
+  report,
+  cacheDir = directory,
+) {
   const asset = await releaseAsset(name, version);
-  const file = join(directory, name);
+  const partFile = join(cacheDir, `${name}.${asset.sha256.slice(0, 16)}.part`);
+  await cleanupParts(cacheDir, name, partFile);
   try {
-    await fetchPackage(asset.url, asset, file, report);
+    await fetchPackage(asset.url, asset, partFile, report);
   } catch (directError) {
     try {
       await fetchPackage(
         `https://ghfast.top/${asset.url}`,
         asset,
-        file,
+        partFile,
         report,
       );
     } catch (mirrorError) {
@@ -139,11 +233,12 @@ export async function stageCloudflared(directory, name, version, report) {
     report({ stage: 'extract' });
     await promisify(execFile)(
       'tar',
-      ['-xzf', file, '-C', directory, executable],
+      ['-xzf', partFile, '-C', directory, executable],
       { timeout: 60_000 },
     );
+    await rm(partFile, { force: true });
   } else {
-    await rename(file, target);
+    await rename(partFile, target);
   }
   await chmod(target, 0o755);
 }
@@ -163,6 +258,7 @@ if (process.argv[1] === '-') {
       (progress) => {
         console.log(JSON.stringify(progress));
       },
+      process.argv[3] || process.argv[2],
     );
   } catch (error) {
     console.error(error.message);

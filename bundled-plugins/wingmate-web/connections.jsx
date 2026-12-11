@@ -930,16 +930,24 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                     <Button
                       size="sm"
                       variant="outline"
-                      className="wm-danger-outline"
+                      className={running ? 'wm-danger-outline' : undefined}
                       disabled={pending}
                       onClick={() => {
                         setMode(selectedMode);
-                        confirm('关闭隧道', stopNotice, {
-                          action: 'tunnel_stop',
-                        });
+                        if (!running && progress) {
+                          run({ action: 'tunnel_stop' });
+                        } else {
+                          confirm('关闭隧道', stopNotice, {
+                            action: 'tunnel_stop',
+                          });
+                        }
                       }}
                     >
-                      关闭隧道
+                      {!running && progress?.stage === 'download'
+                        ? '暂停下载'
+                        : !running && progress
+                          ? '取消'
+                          : '关闭隧道'}
                     </Button>
                   )}
                 </div>

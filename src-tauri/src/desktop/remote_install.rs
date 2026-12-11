@@ -147,16 +147,23 @@ impl Progress {
 
     fn meter(&self, stage: Stage, total: u64) -> impl FnMut(u64) + '_ {
         let mut last = Instant::now();
-        let mut last_bytes = 0u64;
+        let mut last_bytes: Option<u64> = None;
         let mut smoothed_speed: Option<f64> = None;
         self.publish(stage, 0, Some(total), None);
         move |completed| {
             let now = Instant::now();
             let elapsed = now.duration_since(last);
-            if completed == total || elapsed >= Duration::from_millis(200) {
+            let reset = last_bytes.is_none_or(|prev| completed < prev);
+            if reset {
+                smoothed_speed = None;
+                self.publish(stage, completed, Some(total), None);
+                last = now;
+                last_bytes = Some(completed);
+            } else if completed == total || elapsed >= Duration::from_millis(200) {
+                let prev = last_bytes.unwrap_or(0);
                 let secs = elapsed.as_secs_f64();
-                let speed = if secs >= 0.05 && completed >= last_bytes {
-                    let instant = (completed - last_bytes) as f64 / secs;
+                let speed = if secs >= 0.05 && completed >= prev {
+                    let instant = (completed - prev) as f64 / secs;
                     let next = match smoothed_speed {
                         Some(prev) => prev * 0.65 + instant * 0.35,
                         None => instant,
@@ -168,7 +175,7 @@ impl Progress {
                 };
                 self.publish(stage, completed, Some(total), speed);
                 last = now;
-                last_bytes = completed;
+                last_bytes = Some(completed);
             }
         }
     }
@@ -464,15 +471,15 @@ pub(super) async fn download(
     let path = cache.join(&offer.asset);
     let asset = offer.to_asset();
     if let Some(file) = release_assets::open_verified(&path, &asset).await? {
+        release_assets::cleanup_parts(&cache, &asset.name, None);
         return Ok(Download { file, _lock: lock });
     }
-    let temp = tempfile::NamedTempFile::new_in(&cache)?;
-    let mut file = File::from_std(temp.reopen()?);
+    let part = release_assets::part_path(&cache, &asset);
+    release_assets::cleanup_parts(&cache, &asset.name, Some(&part));
     let mut report = progress.meter(Stage::Download, offer.size);
-    release_assets::download(&offer.tag, &asset, &mut file, &mut report).await?;
-    file.sync_all().await?;
-    drop(file);
-    let mut file = File::from_std(temp.persist(&path)?);
+    release_assets::download_resumable(&offer.tag, &asset, &part, &mut report).await?;
+    tokio::fs::rename(&part, &path).await?;
+    let mut file = File::open(&path).await?;
     file.seek(SeekFrom::Start(0)).await?;
     Ok(Download { file, _lock: lock })
 }

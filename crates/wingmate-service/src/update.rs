@@ -11,6 +11,10 @@ use std::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LAUNCHER_ENV: &str = "WINGMATE_SERVICE_LAUNCHER";
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Offer {
     pub tag: String,
@@ -19,6 +23,20 @@ pub struct Offer {
     pub unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub downloaded: u64,
+}
+
+impl Offer {
+    pub fn same_release(&self, other: &Self) -> bool {
+        self.tag == other.tag
+            && self.size == other.size
+            && self.notes_url == other.notes_url
+            && self.unavailable == other.unavailable
+            && self.sha256 == other.sha256
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -75,6 +93,7 @@ impl State {
 pub enum Action {
     Check,
     Install { tag: String },
+    Cancel,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,6 +115,10 @@ pub struct View {
 
 pub fn directory(home: &Path) -> PathBuf {
     home.join("updates")
+}
+
+pub fn cancel_flag(home: &Path) -> PathBuf {
+    directory(home).join("cancel")
 }
 
 fn launcher() -> Option<PathBuf> {
@@ -156,29 +179,52 @@ pub fn lock(home: &Path, name: &str) -> Result<File> {
     Ok(file)
 }
 
+fn lock_active(home: &Path, name: &str) -> Result<bool> {
+    let file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(directory(home).join(name))
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Ok(false),
+        Err(error)
+            if error.kind() == io::ErrorKind::WouldBlock
+                || error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+        {
+            Ok(true)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn active(home: &Path) -> Result<bool> {
     for name in ["download.lock", "apply.lock"] {
-        let file = match OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(directory(home).join(name))
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        match fs2::FileExt::try_lock_exclusive(&file) {
-            Ok(()) => {}
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock
-                    || error.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
-            {
-                return Ok(true)
-            }
-            Err(error) => return Err(error.into()),
+        if lock_active(home, name)? {
+            return Ok(true);
         }
     }
     Ok(false)
+}
+
+pub(super) fn cancel(home: &Path) -> Result<()> {
+    let root = directory(home);
+    ensure!(
+        root.exists() && root.symlink_metadata()?.is_dir(),
+        "当前没有可暂停的更新任务"
+    );
+    let _submit = lock(home, "submit.lock")?;
+    ensure!(
+        matches!(read(home)?, State::Checking | State::Downloading { .. })
+            && lock_active(home, "download.lock")?
+            && !lock_active(home, "apply.lock")?,
+        "当前阶段无法暂停更新"
+    );
+    fs::write(cancel_flag(home), b"")?;
+    Ok(())
 }
 
 pub(super) fn submit(home: &Path, request: Request) -> Result<()> {
@@ -270,5 +316,64 @@ mod tests {
         drop(apply);
         assert!(matches!(read(home.path())?, State::Failed { .. }));
         Ok(())
+    }
+
+    #[test]
+    fn cancel_writes_flag_only_during_cancellable_phases() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        fs::create_dir(directory(home.path()))?;
+        assert!(cancel(home.path()).is_err());
+
+        let download = lock(home.path(), "download.lock")?;
+        publish(
+            home.path(),
+            &State::Downloading {
+                tag: "v1.0.0".into(),
+                completed: 10,
+                total: 100,
+                bytes_per_second: 5,
+            },
+        )?;
+        cancel(home.path())?;
+        assert!(cancel_flag(home.path()).exists());
+        fs::remove_file(cancel_flag(home.path()))?;
+
+        publish(
+            home.path(),
+            &State::Installing {
+                tag: "v1.0.0".into(),
+            },
+        )?;
+        assert!(cancel(home.path()).is_err());
+        assert!(!cancel_flag(home.path()).exists());
+
+        publish(home.path(), &State::Checking)?;
+        let apply = lock(home.path(), "apply.lock")?;
+        assert!(cancel(home.path()).is_err());
+        drop(apply);
+        cancel(home.path())?;
+        assert!(cancel_flag(home.path()).exists());
+        drop(download);
+        Ok(())
+    }
+
+    #[test]
+    fn offer_same_release_ignores_local_cache_state() {
+        let base = Offer {
+            tag: "v1.0.0".into(),
+            size: Some(1024),
+            notes_url: "https://example.com".into(),
+            unavailable: None,
+            sha256: Some("a".repeat(64)),
+            cached: false,
+            downloaded: 0,
+        };
+        let mut cached = base.clone();
+        cached.cached = true;
+        cached.downloaded = 512;
+        assert!(base.same_release(&cached));
+        let mut changed = base.clone();
+        changed.tag = "v1.0.1".into();
+        assert!(!base.same_release(&changed));
     }
 }

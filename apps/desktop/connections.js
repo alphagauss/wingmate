@@ -1384,6 +1384,7 @@ function renderTunnel() {
       ? '重启隧道'
       : '开启隧道';
   tunnelStop.hidden = !tunnel?.mode;
+  tunnelStop.textContent = downloading ? '暂停下载' : '关闭';
   const canPair = running && !switching;
   tunnelPair.hidden = !canPair;
   tunnelPair.textContent = tunnelPairing ? '重新生成' : '生成配对码';

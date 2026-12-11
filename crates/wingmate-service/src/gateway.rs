@@ -2119,19 +2119,23 @@ impl Gateway {
                 !closed.is_cancelled() && session.active(),
                 "连接已撤销或过期"
             );
-            let status = manager.execute(host::Request {
-                action: "status".into(),
-                expected_instance: None,
-            })?;
-            crate::update::submit(
-                &manager.home,
-                crate::update::Request {
-                    action,
-                    service: status.instance,
-                    business: status.business.map(|state| state.instance),
-                    version: Some(crate::update::VERSION.into()),
-                },
-            )
+            if matches!(action, crate::update::Action::Cancel) {
+                crate::update::cancel(&manager.home)
+            } else {
+                let status = manager.execute(host::Request {
+                    action: "status".into(),
+                    expected_instance: None,
+                })?;
+                crate::update::submit(
+                    &manager.home,
+                    crate::update::Request {
+                        action,
+                        service: status.instance,
+                        business: status.business.map(|state| state.instance),
+                        version: Some(crate::update::VERSION.into()),
+                    },
+                )
+            }
         })
         .await;
         match result {

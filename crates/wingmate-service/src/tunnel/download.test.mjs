@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -58,7 +58,10 @@ test('镜像内容也必须通过官方 SHA-256 校验后才可交给服务', as
       stageCloudflared(directory, name, undefined, () => {}),
       /大小超过/,
     );
-    assert.equal((await readFile(join(directory, name))).length, 0);
+    await assert.rejects(
+      readFile(join(directory, `${name}.${digest.slice(0, 16)}.part`)),
+      { code: 'ENOENT' },
+    );
     await assert.rejects(readFile(target), { code: 'ENOENT' });
 
     mirror = content;
@@ -91,4 +94,65 @@ test('缺少发布摘要时拒绝下载', async (t) => {
     /SHA-256/,
   );
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('中断后保留分片并在续传时通过 Range 断点续传', async (t) => {
+  const staging = await mkdtemp(join(tmpdir(), 'wingmate-cf-stage-'));
+  const cache = await mkdtemp(join(tmpdir(), 'wingmate-cf-cache-'));
+  const content = '0123456789abcdef-cloudflared-resumable';
+  const digest = createHash('sha256').update(content).digest('hex');
+  const partFile = join(cache, `${name}.${digest.slice(0, 16)}.part`);
+  const stalePart = join(cache, `${name}.0000000000000000.part`);
+  await writeFile(partFile, content.slice(0, 10));
+  await writeFile(stalePart, 'stale');
+
+  let seenRange = null;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url.startsWith('https://api.github.com/')) {
+      return Response.json({
+        assets: [
+          {
+            name,
+            browser_download_url: officialUrl,
+            digest: `sha256:${digest}`,
+            size: content.length,
+          },
+        ],
+      });
+    }
+    assert.equal(url, officialUrl);
+    seenRange = init?.headers?.range ?? null;
+    return new Response(content.slice(10), {
+      status: 206,
+      headers: {
+        'content-range': `bytes 10-${content.length - 1}/${content.length}`,
+      },
+    });
+  });
+
+  try {
+    const progress = [];
+    await stageCloudflared(
+      staging,
+      name,
+      undefined,
+      (event) => progress.push(event),
+      cache,
+    );
+    assert.equal(seenRange, 'bytes=10-');
+    assert.equal(
+      await readFile(join(staging, 'cloudflared.exe'), 'utf8'),
+      content,
+    );
+    assert.deepEqual(progress[0], {
+      stage: 'download',
+      received: 10,
+      total: content.length,
+    });
+    await assert.rejects(readFile(stalePart), { code: 'ENOENT' });
+    await assert.rejects(readFile(partFile), { code: 'ENOENT' });
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+    await rm(cache, { recursive: true, force: true });
+  }
 });
