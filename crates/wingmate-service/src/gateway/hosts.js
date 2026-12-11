@@ -220,25 +220,8 @@ async function renderSelector() {
       ),
     );
     const body = element('div', undefined, 'wm-disclosure-body wm-inset');
-    const idRow = element('div', undefined, 'hosts-id-row');
-    const id = element('code', host.id, 'wm-code-inline');
-    const copy = element('button', '复制主机 ID', 'wm-btn wm-btn-sm');
-    copy.type = 'button';
-    let copyTimer;
-    copy.onclick = async () => {
-      try {
-        await navigator.clipboard.writeText(host.id);
-        copy.textContent = '已复制';
-      } catch {
-        getSelection()?.selectAllChildren(id);
-        copy.textContent = '已选中';
-      }
-      clearTimeout(copyTimer);
-      copyTimer = setTimeout(() => {
-        copy.textContent = '复制主机 ID';
-      }, 1800);
-    };
-    idRow.append(id, copy);
+    const id = element('span', host.id.slice(0, 8), 'hosts-short-id');
+    id.title = `主机 ID：${host.id}`;
     const routes = element('div', undefined, 'hosts-routes');
     for (const origin of host.origins) {
       const route = element(
@@ -250,7 +233,7 @@ async function renderSelector() {
       route.onclick = () => start(address(origin), host.id);
       routes.append(route);
     }
-    body.append(idRow, routes);
+    body.append(id, routes);
     details.append(summary, body);
     item.append(head, details);
     list.append(item);

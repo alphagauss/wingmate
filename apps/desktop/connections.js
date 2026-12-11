@@ -197,26 +197,16 @@ function showHostRoutes() {
   hostRouteOptions.replaceChildren();
   const generation = ++routeProbeGeneration;
   if (!host) return;
-  const id = document.createElement('code');
-  id.textContent = host.host_id;
-  id.style.userSelect = 'all';
-  const copy = document.createElement('button');
-  copy.type = 'button';
-  copy.textContent = '复制主机 ID';
-  copy.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(host.host_id);
-      report('已复制主机 ID');
-    } catch {
-      getSelection()?.selectAllChildren(id);
-    }
-  });
+  const id = document.createElement('span');
+  id.className = 'route-hint host-short-id';
+  id.textContent = host.host_id.slice(0, 8);
+  id.title = `主机 ID：${host.host_id}`;
   const listSlot = document.createElement('div');
   const probing = document.createElement('p');
   probing.className = 'route-hint';
   probing.textContent = '正在检测可用入口…';
   listSlot.append(probing);
-  hostRouteOptions.append(id, copy, listSlot);
+  hostRouteOptions.append(id, listSlot);
 
   const isCurrentHost = Boolean(hostId && host.host_id === hostId);
   const currentOrigin = window.wingmateConnections.origin;

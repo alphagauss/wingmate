@@ -1,9 +1,6 @@
 package dev.wingmate.mobile.remote
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.transition.ChangeBounds
@@ -19,7 +16,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
@@ -1307,56 +1303,19 @@ internal class RemoteHostSettings(
             val initialWebRoutes = hostWebRoutes(entry, current.takeIf { active })
             val sshList = sshRoutes(entry)
             val hasDeviceKey = flow.store.hasDeviceKey(entry.hostId)
+            val sheetSubtitle =
+                listOfNotNull(
+                        entry.hostName.takeIf { it.isNotBlank() && it != entry.label },
+                        entry.hostId.take(8).takeIf { it.isNotEmpty() },
+                    )
+                    .joinToString(" · ")
+                    .takeIf { it.isNotEmpty() }
             val sheet =
                 bottomSheet(
                     title = entry.label,
-                    subtitle = entry.hostName.takeIf { it.isNotBlank() && it != entry.label },
+                    subtitle = sheetSubtitle,
                     badgeView = headerBadge,
                 ) { dialog, body ->
-                    if (entry.hostId.isNotEmpty()) {
-                        body.section(labels["connection.hostId"]) {
-                            addView(
-                                LinearLayout(activity).apply {
-                                    orientation = LinearLayout.HORIZONTAL
-                                    gravity = Gravity.CENTER_VERTICAL
-                                    setPadding(
-                                        activity.dp(14),
-                                        activity.dp(10),
-                                        activity.dp(12),
-                                        activity.dp(10),
-                                    )
-                                    addView(
-                                        text(entry.hostId, 12.5f, secondary).apply {
-                                            typeface = Typeface.MONOSPACE
-                                            setTextIsSelectable(true)
-                                        },
-                                        LinearLayout.LayoutParams(0, -2, 1f).apply {
-                                            marginEnd = activity.dp(8)
-                                        },
-                                    )
-                                    addView(
-                                        compactButton(labels["connection.copy"], primary = true) {
-                                            activity
-                                                .getSystemService(ClipboardManager::class.java)
-                                                .setPrimaryClip(
-                                                    ClipData.newPlainText(
-                                                        "Wingmate",
-                                                        entry.hostId,
-                                                    ),
-                                                )
-                                            Toast.makeText(
-                                                    activity,
-                                                    labels["connection.copied"],
-                                                    Toast.LENGTH_SHORT,
-                                                )
-                                                .show()
-                                        },
-                                    )
-                                },
-                            )
-                        }
-                    }
-
                     if (initialWebRoutes.isNotEmpty() || sshList.isNotEmpty()) {
                         var routesSlot: LinearLayout? = null
                         body.section(labels["connection.routesTitle"]) {
