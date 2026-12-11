@@ -1,5 +1,5 @@
 use super::{json, response, Body, Session};
-use crate::tunnel;
+use crate::{network, tunnel};
 use hyper::{Response, StatusCode};
 use serde_json::json;
 use std::time::Duration;
@@ -7,9 +7,16 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct LanRoute {
+    pub origin: String,
+    pub interface_kind: network::Kind,
+    pub interface_name: String,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(super) struct Routes {
-    pub lan: Vec<String>,
+    pub lan: Vec<LanRoute>,
     pub tunnel: Option<(tunnel::Mode, String)>,
 }
 
@@ -65,7 +72,17 @@ impl Catalog {
         let mut entries: Vec<_> = routes
             .lan
             .iter()
-            .map(|origin| json!({"kind":"lan", "origin":origin}))
+            .map(|route| {
+                let mut entry = json!({
+                    "kind": "lan",
+                    "origin": route.origin,
+                    "interface_kind": route.interface_kind,
+                });
+                if !route.interface_name.is_empty() {
+                    entry["interface_name"] = json!(route.interface_name);
+                }
+                entry
+            })
             .collect();
         if let Some((mode, origin)) = &routes.tunnel {
             entries.push(json!({"kind":mode, "origin":origin}));

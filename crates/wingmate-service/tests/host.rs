@@ -235,7 +235,10 @@ fn host_and_device_ids_group_authorizations_without_moving_sessions() -> Result<
     );
     let initial: Value = routes().send()?.error_for_status()?.json()?;
     assert_eq!(initial["host_id"], host_id);
-    assert_eq!(initial["routes"], json!([{"kind": "lan", "origin": lan}]));
+    assert_eq!(initial["routes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(initial["routes"][0]["kind"], "lan");
+    assert_eq!(initial["routes"][0]["origin"], lan);
+    assert!(initial["routes"][0]["interface_kind"].is_string());
     let version = initial["version"].as_str().unwrap();
     let pending = routes().query(&[("since", version)]);
     std::thread::scope(|scope| -> Result<()> {
@@ -357,9 +360,13 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     assert_eq!(started["tunnel"]["mode"], "quick");
     let public = tunnel_ready(&endpoint)?;
     let quick = routes(initial_routes["version"].as_str())?;
+    assert_eq!(quick["routes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(quick["routes"][0]["kind"], "lan");
+    assert_eq!(quick["routes"][0]["origin"], lan);
+    assert!(quick["routes"][0]["interface_kind"].is_string());
     assert_eq!(
-        quick["routes"],
-        json!([{"kind": "lan", "origin": lan}, {"kind": "quick", "origin": public}])
+        quick["routes"][1],
+        json!({"kind": "quick", "origin": public})
     );
     let authority = public.trim_start_matches("https://");
     assert_eq!(fs::read_to_string(&origin_path)?, loopback);
@@ -577,10 +584,10 @@ fn tunnel_modes_use_the_paired_public_gateway() -> Result<()> {
     assert!(stopped["tunnel"]["url"].is_null());
     assert!(stopped["tunnel"]["mode"].is_null());
     let stopped_routes = routes(None)?;
-    assert_eq!(
-        stopped_routes["routes"],
-        json!([{"kind": "lan", "origin": lan}])
-    );
+    assert_eq!(stopped_routes["routes"].as_array().map(Vec::len), Some(1));
+    assert_eq!(stopped_routes["routes"][0]["kind"], "lan");
+    assert_eq!(stopped_routes["routes"][0]["origin"], lan);
+    assert!(stopped_routes["routes"][0]["interface_kind"].is_string());
     share_web(
         &lan,
         &lan_cookie,
@@ -1785,5 +1792,254 @@ fn lan_short_pairing_code_redeems_once_and_invalidates_on_failures() -> Result<(
 
     host::call(&endpoint, "shutdown", None)?;
     assert!(guard.child.wait()?.success());
+    Ok(())
+}
+
+fn test_hmac_sha256_hex(key: &str, message: &str) -> String {
+    let mut block = [0u8; 64];
+    let key_bytes = key.as_bytes();
+    if key_bytes.len() > 64 {
+        let hashed = Sha256::digest(key_bytes);
+        block[..32].copy_from_slice(&hashed);
+    } else {
+        block[..key_bytes.len()].copy_from_slice(key_bytes);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for index in 0..64 {
+        ipad[index] ^= block[index];
+        opad[index] ^= block[index];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
+#[test]
+fn native_device_key_exchanges_session_across_lan_and_public_routes() -> Result<()> {
+    use host::ShareCommand as Share;
+    use serde_json::{json, Value};
+
+    let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());
+    let temp = tempfile::tempdir()?;
+    let binary = temp.path().join(if cfg!(windows) {
+        "cloudflared.exe"
+    } else {
+        "cloudflared"
+    });
+    let compiled = Command::new("rustc")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cloudflared.rs"))
+        .arg("-o")
+        .arg(&binary)
+        .output()?;
+    anyhow::ensure!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let origin_path = temp.path().join("origin");
+    let mut service = tunnel_host(temp.path(), &binary, &origin_path)?;
+    let endpoint = wait(service.home.path())?;
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let initial = host::share(&endpoint, &Share::Status)?;
+    let host_id = initial.host_id.to_string();
+    let enabled = host::share(
+        &endpoint,
+        &Share::Enable {
+            address: initial.suggested_address,
+        },
+    )?;
+    let loopback = format!("http://{}", enabled.local_address.context("缺少本机入口")?);
+    let lan = format!("http://{}", enabled.address.context("缺少局域网入口")?);
+    host::share(
+        &endpoint,
+        &Share::TunnelStart {
+            mode: host::TunnelMode::Quick,
+        },
+    )?;
+    let public = tunnel_ready(&endpoint)?;
+    let public_authority = public.trim_start_matches("https://");
+
+    // 1. 原生客户端在局域网配对，应同时下发会话 Cookie 与 X-Wingmate-Device-Key。
+    let device_header = format!("android:{}", uuid::Uuid::new_v4());
+    let pair_link = host::share(&endpoint, &Share::Pair)?
+        .pairing_url
+        .context("缺少局域网配对链接")?;
+    let code = pair_link.split_once("?auth=").context("配对链接无效")?.1;
+    let paired = client
+        .post(format!("{lan}/?auth"))
+        .header("Origin", &lan)
+        .header("X-Wingmate-Host-Id", &host_id)
+        .header("X-Wingmate-Device", &device_header)
+        .body(code.to_owned())
+        .send()?
+        .error_for_status()?;
+    let lan_cookie = paired.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let device_key = paired
+        .headers()
+        .get("x-wingmate-device-key")
+        .context("原生配对未返回设备凭据")?
+        .to_str()?
+        .to_owned();
+    assert_eq!(device_key.len(), 64);
+
+    // 2. 通过已认证的局域网会话调用 /_wingmate/device-key 应返回相同凭据；身份不匹配应拒绝。
+    let key_reply: Value = client
+        .post(format!("{lan}/_wingmate/device-key"))
+        .header("Origin", &lan)
+        .header("Cookie", &lan_cookie)
+        .header("X-Wingmate-Host-Id", &host_id)
+        .header("X-Wingmate-Device", &device_header)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    assert_eq!(key_reply["key"], device_key);
+    assert_eq!(
+        client
+            .post(format!("{lan}/_wingmate/device-key"))
+            .header("Origin", &lan)
+            .header("Cookie", &lan_cookie)
+            .header("X-Wingmate-Host-Id", &host_id)
+            .header(
+                "X-Wingmate-Device",
+                format!("android:{}", uuid::Uuid::new_v4())
+            )
+            .send()?
+            .status(),
+        403
+    );
+
+    // 3. 远程凭据不能用于本机入口（防止越权）。
+    assert_eq!(
+        client
+            .post(format!("{loopback}/_wingmate/session/challenge"))
+            .header("Origin", &loopback)
+            .header("X-Wingmate-Host-Id", &host_id)
+            .header("X-Wingmate-Device", &device_header)
+            .send()?
+            .status(),
+        404
+    );
+
+    // 4. 在未单独配对公网隧道的情况下，通过挑战-响应直接换取公网会话。
+    let challenge: Value = client
+        .post(format!("{loopback}/_wingmate/session/challenge"))
+        .header("Host", public_authority)
+        .header("Origin", &public)
+        .header("X-Wingmate-Host-Id", &host_id)
+        .header("X-Wingmate-Device", &device_header)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let nonce = challenge["nonce"].as_str().context("缺少挑战码")?;
+    let proof = test_hmac_sha256_hex(&device_key, &format!("{host_id}\n{public}\n{nonce}"));
+    let exchanged = client
+        .post(format!("{loopback}/_wingmate/session/exchange"))
+        .header("Host", public_authority)
+        .header("Origin", &public)
+        .header("X-Wingmate-Host-Id", &host_id)
+        .header("X-Wingmate-Device", &device_header)
+        .json(&json!({"nonce": nonce, "proof": proof}))
+        .send()?;
+    assert_eq!(exchanged.status(), 204);
+    let public_cookie = exchanged.headers()["set-cookie"]
+        .to_str()?
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(public_cookie.starts_with("wingmate_public="));
+    assert_eq!(
+        client
+            .get(format!("{loopback}/_wingmate/session"))
+            .header("Host", public_authority)
+            .header("Cookie", &public_cookie)
+            .send()?
+            .status(),
+        204
+    );
+
+    // 5. 重放同一 nonce 必须失败。
+    assert_eq!(
+        client
+            .post(format!("{loopback}/_wingmate/session/exchange"))
+            .header("Host", public_authority)
+            .header("Origin", &public)
+            .header("X-Wingmate-Host-Id", &host_id)
+            .header("X-Wingmate-Device", &device_header)
+            .json(&json!({"nonce": nonce, "proof": proof}))
+            .send()?
+            .status(),
+        401
+    );
+
+    // 6. 撤销设备后，所有会话与设备凭据同步作废，无法继续换票。
+    let status = host::share(&endpoint, &Share::Status)?;
+    assert_eq!(status.devices.len(), 1);
+    host::share(
+        &endpoint,
+        &Share::Revoke {
+            device_id: status.devices[0].device_id,
+        },
+    )?;
+    assert_eq!(
+        client
+            .get(format!("{lan}/_wingmate/session"))
+            .header("Cookie", &lan_cookie)
+            .send()?
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(format!("{loopback}/_wingmate/session"))
+            .header("Host", public_authority)
+            .header("Cookie", &public_cookie)
+            .send()?
+            .status(),
+        401
+    );
+    let after_revoke: Value = client
+        .post(format!("{loopback}/_wingmate/session/challenge"))
+        .header("Host", public_authority)
+        .header("Origin", &public)
+        .header("X-Wingmate-Host-Id", &host_id)
+        .header("X-Wingmate-Device", &device_header)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let next_nonce = after_revoke["nonce"].as_str().unwrap();
+    let next_proof =
+        test_hmac_sha256_hex(&device_key, &format!("{host_id}\n{public}\n{next_nonce}"));
+    assert_eq!(
+        client
+            .post(format!("{loopback}/_wingmate/session/exchange"))
+            .header("Host", public_authority)
+            .header("Origin", &public)
+            .header("X-Wingmate-Host-Id", &host_id)
+            .header("X-Wingmate-Device", &device_header)
+            .json(&json!({"nonce": next_nonce, "proof": next_proof}))
+            .send()?
+            .status(),
+        401
+    );
+
+    host::call(&endpoint, "shutdown", None)?;
+    assert!(service.child.wait()?.success());
     Ok(())
 }

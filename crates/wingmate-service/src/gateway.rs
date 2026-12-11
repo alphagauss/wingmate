@@ -31,6 +31,7 @@ use uuid::Uuid;
 type Body = UnsyncBoxBody<Bytes, anyhow::Error>;
 const SESSION_AGE: u64 = 30 * 24 * 60 * 60;
 const PAIR_AGE: Duration = Duration::from_secs(300);
+const EXCHANGE_CHALLENGE_AGE: Duration = Duration::from_secs(30);
 const LONG_INVITE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const SHORT_CODE_MAX_FAILURES: u8 = 5;
 const PAIR_PAGE: &str = include_str!("gateway/pair.html");
@@ -267,6 +268,36 @@ fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
+fn generate_device_secret() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn hmac_sha256_hex(key: &str, message: &str) -> String {
+    let mut block = [0u8; 64];
+    let key_bytes = key.as_bytes();
+    if key_bytes.len() > 64 {
+        let hashed = Sha256::digest(key_bytes);
+        block[..32].copy_from_slice(&hashed);
+    } else {
+        block[..key_bytes.len()].copy_from_slice(key_bytes);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for index in 0..64 {
+        ipad[index] ^= block[index];
+        opad[index] ^= block[index];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
 fn session_key(token: Uuid, public_origin: Option<&str>) -> String {
     match public_origin {
         Some(origin) => digest(&format!("{origin}\n{token}")),
@@ -298,11 +329,37 @@ struct Auth {
     pairing: HashMap<Access, PendingPairing>,
     desktop_tickets: HashMap<Uuid, DesktopTicket>,
     sessions: HashMap<String, Session>,
+    device_keys: HashMap<Uuid, DeviceKey>,
+    exchange_challenges: HashMap<Uuid, ExchangeChallenge>,
     named_invite: Option<NamedInvite>,
     password: Option<password::Password>,
     attempts: HashMap<IpAddr, (Instant, u8)>,
     pair_attempts: HashMap<(Access, IpAddr), (Instant, u8)>,
+    challenge_attempts: HashMap<(Access, IpAddr), (Instant, u8)>,
+    exchange_attempts: HashMap<(Access, IpAddr), (Instant, u8)>,
     device_links: HashMap<Uuid, DeviceLink>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct DeviceKey {
+    secret: String,
+    kind: DeviceKind,
+    paired_at: u64,
+    expires_at: u64,
+}
+
+impl DeviceKey {
+    fn active(&self) -> bool {
+        self.expires_at > now()
+    }
+}
+
+struct ExchangeChallenge {
+    device_id: Uuid,
+    kind: DeviceKind,
+    access: Access,
+    origin: String,
+    deadline: Instant,
 }
 
 struct PendingPairing {
@@ -318,7 +375,7 @@ enum PairingSecret {
 }
 
 enum ExchangeResult {
-    Issued(Uuid),
+    Issued(Uuid, Option<String>),
     Invalid,
     RateLimited,
 }
@@ -342,21 +399,40 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
             == 0
 }
 
-fn record_attempt<K: Eq + std::hash::Hash>(
+fn is_rate_limited<K: Eq + std::hash::Hash>(
+    attempts: &mut HashMap<K, (Instant, u8)>,
+    key: &K,
+    now: Instant,
+    limit: u8,
+) -> bool {
+    attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
+    attempts.get(key).is_some_and(|(_, count)| *count >= limit)
+}
+
+fn record_attempt_with_limit<K: Eq + std::hash::Hash>(
     attempts: &mut HashMap<K, (Instant, u8)>,
     key: K,
     now: Instant,
+    limit: u8,
 ) -> bool {
     attempts.retain(|_, (started, _)| now.duration_since(*started) < Duration::from_secs(60));
     if attempts.len() >= 512 && !attempts.contains_key(&key) {
         return false;
     }
     let (_, count) = attempts.entry(key).or_insert((now, 0));
-    if *count >= 5 {
+    if *count >= limit {
         return false;
     }
     *count += 1;
     true
+}
+
+fn record_attempt<K: Eq + std::hash::Hash>(
+    attempts: &mut HashMap<K, (Instant, u8)>,
+    key: K,
+    now: Instant,
+) -> bool {
+    record_attempt_with_limit(attempts, key, now, 5)
 }
 
 fn parse_pairing_secret(text: &str, allow_short_code: bool) -> Option<PairingSecret> {
@@ -394,6 +470,8 @@ enum SavedAuth {
     Current {
         devices: HashMap<String, Grant>,
         named_invite: Option<NamedInvite>,
+        #[serde(default)]
+        device_keys: HashMap<Uuid, DeviceKey>,
     },
     Legacy(HashMap<String, Grant>),
 }
@@ -405,16 +483,22 @@ struct DesktopTicket {
 
 impl Auth {
     fn load(home: &Path) -> Result<Self> {
-        let (devices, named_invite) = match read::<SavedAuth>(&home.join("share-devices.json"))? {
-            Some(SavedAuth::Current {
-                devices,
-                named_invite,
-            }) => (devices, named_invite),
-            Some(SavedAuth::Legacy(devices)) => (devices, None),
-            None => (HashMap::new(), None),
-        };
+        let (devices, named_invite, device_keys) =
+            match read::<SavedAuth>(&home.join("share-devices.json"))? {
+                Some(SavedAuth::Current {
+                    devices,
+                    named_invite,
+                    device_keys,
+                }) => (devices, named_invite, device_keys),
+                Some(SavedAuth::Legacy(devices)) => (devices, None, HashMap::new()),
+                None => (HashMap::new(), None, HashMap::new()),
+            };
         Ok(Self {
             named_invite: named_invite.filter(|invite| invite.expires_at > now()),
+            device_keys: device_keys
+                .into_iter()
+                .filter(|(_, key)| key.active())
+                .collect(),
             sessions: devices
                 .into_iter()
                 .filter(|(_, grant)| grant.expires_at > now())
@@ -454,6 +538,17 @@ impl Auth {
                 device.access.sort_unstable();
             }
         }
+        for (&device_id, key) in self.device_keys.iter().filter(|(_, key)| key.active()) {
+            let device = devices.entry(device_id).or_insert_with(|| Device {
+                device_id,
+                paired_at: key.paired_at,
+                expires_at: key.expires_at,
+                access: vec![Access::Lan, Access::Public],
+                kind: key.kind,
+            });
+            device.paired_at = device.paired_at.min(key.paired_at);
+            device.expires_at = device.expires_at.max(key.expires_at);
+        }
         let mut devices: Vec<_> = devices.into_values().collect();
         devices.sort_by_key(|device| (device.paired_at, device.device_id));
         devices
@@ -462,6 +557,7 @@ impl Auth {
     fn persist(
         home: &Path,
         sessions: &HashMap<String, Session>,
+        device_keys: &HashMap<Uuid, DeviceKey>,
         invite: Option<&NamedInvite>,
     ) -> Result<()> {
         let devices: HashMap<_, _> = sessions
@@ -469,26 +565,36 @@ impl Auth {
             .filter(|(_, session)| session.active())
             .map(|(key, session)| (key.as_str(), &session.grant))
             .collect();
+        let active_keys: HashMap<_, _> = device_keys
+            .iter()
+            .filter(|(_, key)| key.active())
+            .map(|(id, key)| (*id, key))
+            .collect();
         host::publish(
             &home.join("share-devices.json"),
             &serde_json::json!({
-                "devices": devices, "named_invite": invite,
+                "devices": devices,
+                "device_keys": active_keys,
+                "named_invite": invite,
             }),
         )
     }
 
-    fn update_sessions(
+    fn update_auth(
         &mut self,
         home: &Path,
         consume_invite: bool,
-        update: impl FnOnce(&mut HashMap<String, Session>),
+        update: impl FnOnce(&mut HashMap<String, Session>, &mut HashMap<Uuid, DeviceKey>),
     ) -> Result<()> {
         let mut sessions = self.sessions.clone();
         sessions.retain(|_, session| session.active());
-        update(&mut sessions);
+        let mut device_keys = self.device_keys.clone();
+        device_keys.retain(|_, key| key.active());
+        update(&mut sessions, &mut device_keys);
         Self::persist(
             home,
             &sessions,
+            &device_keys,
             self.named_invite.as_ref().filter(|_| !consume_invite),
         )?;
         for (key, session) in &self.sessions {
@@ -497,6 +603,7 @@ impl Auth {
             }
         }
         self.sessions = sessions;
+        self.device_keys = device_keys;
         if consume_invite {
             self.named_invite = None;
         }
@@ -504,9 +611,22 @@ impl Auth {
     }
 
     fn revoke(&mut self, home: &Path, remove: impl Fn(&Session) -> bool) -> Result<()> {
-        self.update_sessions(home, false, |sessions| {
+        self.update_auth(home, false, |sessions, _| {
             sessions.retain(|_, session| !remove(session));
         })
+    }
+
+    fn revoke_device(&mut self, home: &Path, device_id: Uuid, include_local: bool) -> Result<()> {
+        self.update_auth(home, false, |sessions, device_keys| {
+            sessions.retain(|_, session| {
+                !(session.grant.device_id == device_id
+                    && (include_local || session.grant.access != Access::Local))
+            });
+            device_keys.remove(&device_id);
+        })?;
+        self.exchange_challenges
+            .retain(|_, challenge| challenge.device_id != device_id);
+        Ok(())
     }
 
     fn bind(&mut self, home: &Path, session: &Session, id: Uuid, kind: DeviceKind) -> Result<bool> {
@@ -518,7 +638,7 @@ impl Auth {
             return Ok(false);
         };
         if current.grant.device_id != id {
-            self.update_sessions(home, false, |sessions| {
+            self.update_auth(home, false, |sessions, _| {
                 if let Some(current) = sessions.get_mut(&session.key) {
                     current.grant.device_id = id;
                     current.grant.kind = kind;
@@ -529,9 +649,46 @@ impl Auth {
     }
 
     fn publish_invite(&mut self, home: &Path, invite: Option<NamedInvite>) -> Result<()> {
-        Self::persist(home, &self.sessions, invite.as_ref())?;
+        Self::persist(home, &self.sessions, &self.device_keys, invite.as_ref())?;
         self.named_invite = invite;
         Ok(())
+    }
+
+    fn ensure_device_key(
+        &mut self,
+        home: &Path,
+        device_id: Uuid,
+        kind: DeviceKind,
+        paired_at: u64,
+        expires_at: u64,
+    ) -> Result<(String, u64)> {
+        if let Some(existing) = self
+            .device_keys
+            .get(&device_id)
+            .filter(|key| key.active() && key.kind == kind)
+        {
+            let secret = existing.secret.clone();
+            let target_expiry = existing.expires_at.max(expires_at);
+            if target_expiry > existing.expires_at {
+                self.update_auth(home, false, |_, device_keys| {
+                    if let Some(key) = device_keys.get_mut(&device_id) {
+                        key.expires_at = target_expiry;
+                    }
+                })?;
+            }
+            return Ok((secret, target_expiry));
+        }
+        let secret = generate_device_secret();
+        let entry = DeviceKey {
+            secret: secret.clone(),
+            kind,
+            paired_at,
+            expires_at,
+        };
+        self.update_auth(home, false, |_, device_keys| {
+            device_keys.insert(device_id, entry);
+        })?;
+        Ok((secret, expires_at))
     }
 
     fn exchange(
@@ -553,9 +710,9 @@ impl Auth {
                             && invite.hash == digest(&provided.to_string())
                     })
                 {
-                    return self
-                        .issue_session(home, access, public_origin, device, true)
-                        .map(ExchangeResult::Issued);
+                    let (token, device_key) =
+                        self.issue_session(home, access, public_origin, device, true)?;
+                    return Ok(ExchangeResult::Issued(token, device_key));
                 }
                 if !self.pairing.get(&access).is_some_and(|pending| {
                     pending.code == *provided && now_instant < pending.deadline
@@ -598,12 +755,12 @@ impl Auth {
                 }
             }
         }
-        let token = self.issue_session(home, access, public_origin, device, false)?;
+        let (token, device_key) = self.issue_session(home, access, public_origin, device, false)?;
         self.pairing.remove(&access);
         if matches!(access, Access::Local | Access::Lan) {
             self.pair_attempts.remove(&(access, peer));
         }
-        Ok(ExchangeResult::Issued(token))
+        Ok(ExchangeResult::Issued(token, device_key))
     }
 
     fn issue_session(
@@ -613,18 +770,46 @@ impl Auth {
         public_origin: Option<&str>,
         (device_id, kind): (Uuid, DeviceKind),
         consume_invite: bool,
-    ) -> Result<Uuid> {
+    ) -> Result<(Uuid, Option<String>)> {
+        let paired_at = now();
+        let expires_at = paired_at + SESSION_AGE;
+        let issue_key =
+            matches!(access, Access::Lan | Access::Public) && kind != DeviceKind::Browser;
+        self.issue_session_until(
+            home,
+            access,
+            public_origin,
+            (device_id, kind),
+            paired_at,
+            expires_at,
+            consume_invite,
+            issue_key,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn issue_session_until(
+        &mut self,
+        home: &Path,
+        access: Access,
+        public_origin: Option<&str>,
+        (device_id, kind): (Uuid, DeviceKind),
+        paired_at: u64,
+        expires_at: u64,
+        consume_invite: bool,
+        issue_key: bool,
+    ) -> Result<(Uuid, Option<String>)> {
         let token = Uuid::new_v4();
         let key = session_key(token, public_origin);
-        let paired_at = now();
         let grant = Grant {
             device_id,
             paired_at,
-            expires_at: paired_at + SESSION_AGE,
+            expires_at,
             access,
             kind,
         };
-        self.update_sessions(home, consume_invite, |sessions| {
+        let secret = issue_key.then(generate_device_secret);
+        self.update_auth(home, consume_invite, |sessions, device_keys| {
             sessions.insert(
                 key.clone(),
                 Session {
@@ -633,8 +818,19 @@ impl Auth {
                     revoked: CancellationToken::new(),
                 },
             );
+            if let Some(secret) = &secret {
+                device_keys.insert(
+                    device_id,
+                    DeviceKey {
+                        secret: secret.clone(),
+                        kind,
+                        paired_at,
+                        expires_at,
+                    },
+                );
+            }
         })?;
-        Ok(token)
+        Ok((token, secret))
     }
 }
 
@@ -1024,8 +1220,12 @@ impl Control {
             routes.lan = web
                 .lan
                 .iter()
-                .flat_map(|lan| &lan.gateways)
-                .map(|gateway| gateway.origin.clone())
+                .flat_map(|lan| lan.gateways.iter().zip(&lan.interfaces))
+                .map(|(gateway, interface)| routes::LanRoute {
+                    origin: gateway.origin.clone(),
+                    interface_kind: interface.kind,
+                    interface_name: interface.name.clone(),
+                })
                 .collect();
         });
     }
@@ -1294,19 +1494,17 @@ impl Control {
                             && session.grant.access == Access::Local
                     })
                 {
-                    anyhow::ensure!(
-                        auth.sessions
-                            .values()
-                            .any(|session| session.grant.device_id == device_id
-                                && session.grant.access != Access::Local
-                                && session.active()),
-                        "本机设备请在主机上管理"
-                    );
+                    let has_remote = auth.sessions.values().any(|session| {
+                        session.grant.device_id == device_id
+                            && session.grant.access != Access::Local
+                            && session.active()
+                    }) || auth
+                        .device_keys
+                        .get(&device_id)
+                        .is_some_and(DeviceKey::active);
+                    anyhow::ensure!(has_remote, "本机设备请在主机上管理");
                 }
-                auth.revoke(home, |session| {
-                    session.grant.device_id == device_id
-                        && (include_local || session.grant.access != Access::Local)
-                })?;
+                auth.revoke_device(home, device_id, include_local)?;
             }
             Command::TunnelConfigure { hostname, token } => {
                 let mut config = tunnel::Config::load(home)?;
@@ -1604,6 +1802,14 @@ impl Gateway {
             }
             return self.logout(session).await;
         }
+        if request.method() == Method::POST && path == "/_wingmate/session/challenge" {
+            return self.exchange_challenge(headers, peer, origin);
+        }
+        if request.method() == Method::POST && path == "/_wingmate/session/exchange" {
+            return self
+                .exchange_session(request, peer, origin, public.as_deref())
+                .await;
+        }
         if request.method() == Method::POST && path == "/_wingmate/login" {
             if self.access != Access::Lan {
                 return response(StatusCode::NOT_FOUND, "此入口不接受局域网密码");
@@ -1673,6 +1879,7 @@ impl Gateway {
                     }
                 }
                 (&Method::POST, "/_wingmate/update") => self.update_host(request, session).await,
+                (&Method::POST, "/_wingmate/device-key") => self.device_key(headers, &session),
                 (&Method::POST, "/_wingmate/share") => self.share(request, session).await,
                 _ => response(StatusCode::NOT_FOUND, ""),
             };
@@ -1985,9 +2192,9 @@ impl Gateway {
             (binding.id(self.manager.host_id), binding.kind),
             false,
         ) {
-            Ok(token) => {
+            Ok((token, device_key)) => {
                 auth.attempts.remove(&peer);
-                self.auth_reply(token, binding)
+                self.auth_reply(token, binding, device_key.as_deref())
             }
             Err(error) => {
                 eprintln!("无法保存局域网设备：{error:#}");
@@ -2032,7 +2239,9 @@ impl Gateway {
             )
         };
         match token {
-            Ok(ExchangeResult::Issued(token)) => self.auth_reply(token, binding),
+            Ok(ExchangeResult::Issued(token, device_key)) => {
+                self.auth_reply(token, binding, device_key.as_deref())
+            }
             Ok(ExchangeResult::RateLimited) => {
                 response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试")
             }
@@ -2046,6 +2255,199 @@ impl Gateway {
             ),
             Err(error) => {
                 eprintln!("无法保存配对设备：{error:#}");
+                response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存配对设备")
+            }
+        }
+    }
+
+    fn device_key(&self, headers: &header::HeaderMap, session: &Session) -> Response<Body> {
+        if headers.get(header::ORIGIN).is_none() {
+            return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
+        }
+        let Some(binding) = self.native_binding(headers).filter(|binding| {
+            binding.id(self.manager.host_id) == session.grant.device_id
+                && binding.kind == session.grant.kind
+        }) else {
+            return response(StatusCode::FORBIDDEN, "客户端身份无效");
+        };
+        let mut auth = self.auth.lock().unwrap();
+        if self.closed.is_cancelled()
+            || !auth.sessions.get(&session.key).is_some_and(Session::active)
+        {
+            return response(StatusCode::UNAUTHORIZED, "配对会话已失效");
+        }
+        match auth.ensure_device_key(
+            &self.manager.home,
+            session.grant.device_id,
+            binding.kind,
+            session.grant.paired_at,
+            session.grant.expires_at,
+        ) {
+            Ok((key, expires_at)) => json(serde_json::json!({
+                "key": key,
+                "expires_at": expires_at,
+            })),
+            Err(error) => {
+                eprintln!("无法保存设备授权：{error:#}");
+                response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存设备授权")
+            }
+        }
+    }
+
+    fn exchange_challenge(
+        &self,
+        headers: &header::HeaderMap,
+        peer: IpAddr,
+        origin: &str,
+    ) -> Response<Body> {
+        if !matches!(self.access, Access::Lan | Access::Public) {
+            return response(StatusCode::NOT_FOUND, "此入口不支持切换认证");
+        }
+        if headers.get(header::ORIGIN).is_none() {
+            return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
+        }
+        let Some(binding) = self.native_binding(headers) else {
+            return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+        };
+        let now_instant = Instant::now();
+        let mut auth = self.auth.lock().unwrap();
+        if self.closed.is_cancelled() {
+            return response(StatusCode::SERVICE_UNAVAILABLE, "分享入口已关闭");
+        }
+        if !record_attempt_with_limit(
+            &mut auth.challenge_attempts,
+            (self.access, peer),
+            now_instant,
+            30,
+        ) {
+            return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
+        }
+        auth.exchange_challenges
+            .retain(|_, challenge| challenge.deadline > now_instant);
+        if auth.exchange_challenges.len() >= 256 {
+            return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
+        }
+        let nonce = Uuid::new_v4();
+        auth.exchange_challenges.insert(
+            nonce,
+            ExchangeChallenge {
+                device_id: binding.id(self.manager.host_id),
+                kind: binding.kind,
+                access: self.access,
+                origin: origin.to_owned(),
+                deadline: now_instant + EXCHANGE_CHALLENGE_AGE,
+            },
+        );
+        json(serde_json::json!({ "nonce": nonce }))
+    }
+
+    async fn exchange_session(
+        &self,
+        request: Request<Incoming>,
+        peer: IpAddr,
+        origin: &str,
+        public_origin: Option<&str>,
+    ) -> Response<Body> {
+        #[derive(Deserialize)]
+        struct ExchangePayload {
+            nonce: Uuid,
+            proof: String,
+        }
+
+        if !matches!(self.access, Access::Lan | Access::Public) {
+            return response(StatusCode::NOT_FOUND, "此入口不支持切换认证");
+        }
+        if request.headers().get(header::ORIGIN).is_none() {
+            return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
+        }
+        let Some(binding) = self.native_binding(request.headers()) else {
+            return response(StatusCode::BAD_REQUEST, "客户端身份无效");
+        };
+        let Some(bytes) = bounded(request.into_body(), 512).await else {
+            return response(StatusCode::BAD_REQUEST, "切换请求无效");
+        };
+        let Ok(payload) = serde_json::from_slice::<ExchangePayload>(&bytes) else {
+            return response(StatusCode::BAD_REQUEST, "切换请求无效");
+        };
+        if payload.proof.len() != 64 || !payload.proof.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return response(StatusCode::BAD_REQUEST, "切换请求无效");
+        }
+        let proof = payload.proof.to_ascii_lowercase();
+        let device_id = binding.id(self.manager.host_id);
+        let now_instant = Instant::now();
+        let mut auth = self.auth.lock().unwrap();
+        if self.closed.is_cancelled() {
+            return response(StatusCode::SERVICE_UNAVAILABLE, "分享入口已关闭");
+        }
+        if is_rate_limited(
+            &mut auth.exchange_attempts,
+            &(self.access, peer),
+            now_instant,
+            5,
+        ) {
+            return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
+        }
+        auth.exchange_challenges
+            .retain(|_, challenge| challenge.deadline > now_instant);
+        let Some(challenge) = auth.exchange_challenges.remove(&payload.nonce) else {
+            if !record_attempt(
+                &mut auth.exchange_attempts,
+                (self.access, peer),
+                now_instant,
+            ) {
+                return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
+            }
+            return response(StatusCode::UNAUTHORIZED, "切换凭据已失效，请重试");
+        };
+        let valid_challenge = challenge.device_id == device_id
+            && challenge.kind == binding.kind
+            && challenge.access == self.access
+            && challenge.origin == origin;
+        let device_key = valid_challenge
+            .then(|| {
+                auth.device_keys
+                    .get(&device_id)
+                    .filter(|key| key.active() && key.kind == binding.kind)
+                    .cloned()
+            })
+            .flatten();
+        let matched = device_key.as_ref().is_some_and(|key| {
+            let message = format!("{}\n{origin}\n{}", self.manager.host_id, payload.nonce);
+            let expected = hmac_sha256_hex(&key.secret, &message);
+            constant_time_eq(&expected, &proof)
+        });
+        let Some(device_key) = device_key.filter(|_| matched) else {
+            if !record_attempt(
+                &mut auth.exchange_attempts,
+                (self.access, peer),
+                now_instant,
+            ) {
+                return response(StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后重试");
+            }
+            return response(StatusCode::UNAUTHORIZED, "设备授权已失效，请重新配对");
+        };
+        let remaining = device_key.expires_at.saturating_sub(now());
+        if remaining == 0 {
+            return response(StatusCode::UNAUTHORIZED, "设备授权已过期，请重新配对");
+        }
+        match auth.issue_session_until(
+            &self.manager.home,
+            self.access,
+            public_origin,
+            (device_id, binding.kind),
+            device_key.paired_at,
+            device_key.expires_at,
+            false,
+            false,
+        ) {
+            Ok((token, _)) => {
+                auth.exchange_attempts.remove(&(self.access, peer));
+                let mut reply = self.session_status();
+                self.session_cookie(&mut reply, &token.to_string(), remaining);
+                reply
+            }
+            Err(error) => {
+                eprintln!("无法保存切换会话：{error:#}");
                 response(StatusCode::INTERNAL_SERVER_ERROR, "无法保存配对设备")
             }
         }
@@ -2100,7 +2502,7 @@ impl Gateway {
             (device_id, DeviceKind::Desktop),
             false,
         ) {
-            Ok(token) => {
+            Ok((token, _)) => {
                 self.set_cookie(&mut reply, token);
                 reply
             }
@@ -2115,11 +2517,22 @@ impl Gateway {
         self.session_cookie(reply, &token.to_string(), SESSION_AGE);
     }
 
-    fn auth_reply(&self, token: Uuid, binding: Binding) -> Response<Body> {
+    fn auth_reply(
+        &self,
+        token: Uuid,
+        binding: Binding,
+        device_key: Option<&str>,
+    ) -> Response<Body> {
         let mut reply = response(StatusCode::NO_CONTENT, "");
         self.set_cookie(&mut reply, token);
         if binding.kind == DeviceKind::Browser {
             self.set_binding_cookie(&mut reply, binding);
+        }
+        if let Some(key) = device_key {
+            reply.headers_mut().insert(
+                "x-wingmate-device-key",
+                header::HeaderValue::from_str(key).unwrap(),
+            );
         }
         reply
     }
@@ -2162,10 +2575,8 @@ impl Gateway {
         reply
     }
 
-    fn auth_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
-        let Some(device) = headers.get("x-wingmate-device") else {
-            return Some(self.browser_binding(headers));
-        };
+    fn native_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
+        let device = headers.get("x-wingmate-device")?;
         // handle has already checked the host ID when present.
         headers.get("x-wingmate-host-id")?;
         let (kind, proof) = device.to_str().ok()?.split_once(':')?;
@@ -2177,6 +2588,14 @@ impl Gateway {
                 _ => return None,
             },
         })
+    }
+
+    fn auth_binding(&self, headers: &header::HeaderMap) -> Option<Binding> {
+        if headers.contains_key("x-wingmate-device") {
+            self.native_binding(headers)
+        } else {
+            Some(self.browser_binding(headers))
+        }
     }
 
     fn session_cookie(&self, reply: &mut Response<Body>, token: &str, age: u64) {
@@ -2317,7 +2736,12 @@ mod tests {
         assert_eq!(auth.sessions["legacy"].grant.device_id, legacy_id);
         assert_eq!(auth.sessions["current"].grant.device_id, current_id);
         assert_eq!(auth.named_invite.as_ref().unwrap().hash, "fixture");
-        Auth::persist(home.path(), &auth.sessions, auth.named_invite.as_ref())?;
+        Auth::persist(
+            home.path(),
+            &auth.sessions,
+            &auth.device_keys,
+            auth.named_invite.as_ref(),
+        )?;
         let saved: serde_json::Value = read(&path)?.unwrap();
         assert_eq!(
             saved["devices"]["legacy"]["device_id"],
@@ -2367,6 +2791,42 @@ mod tests {
             ExchangeResult::Invalid
         ));
         assert!(auth.sessions.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn hmac_sha256_matches_rfc_4231_vector() {
+        assert_eq!(
+            hmac_sha256_hex("Jefe", "what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+    }
+
+    #[test]
+    fn device_keys_persist_and_revoke_with_device() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut auth = Auth::default();
+        let device_id = Uuid::new_v4();
+        let (_, secret) = auth.issue_session(
+            home.path(),
+            Access::Lan,
+            None,
+            (device_id, DeviceKind::Android),
+            false,
+        )?;
+        let secret = secret.context("native pairing should issue a device key")?;
+        assert_eq!(secret.len(), 64);
+
+        let loaded = Auth::load(home.path())?;
+        assert_eq!(loaded.device_keys[&device_id].secret, secret);
+        assert_eq!(loaded.devices(false).len(), 1);
+
+        let mut loaded = loaded;
+        loaded.revoke_device(home.path(), device_id, false)?;
+        assert!(!loaded.device_keys.contains_key(&device_id));
+        assert!(loaded.sessions.is_empty());
+        let reloaded = Auth::load(home.path())?;
+        assert!(reloaded.device_keys.is_empty());
         Ok(())
     }
 }
