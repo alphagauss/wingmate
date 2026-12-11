@@ -27,7 +27,10 @@ pub enum State {
     #[default]
     Idle,
     Checking,
-    Current,
+    Current {
+        #[serde(default)]
+        latest_tag: Option<String>,
+    },
     Available {
         offer: Offer,
     },
@@ -79,6 +82,8 @@ pub struct Request {
     pub action: Action,
     pub service: String,
     pub business: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -240,6 +245,13 @@ pub fn spawn_worker(command: &mut Command, request: &impl Serialize, log: File) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_current_state_written_before_release_tag_was_recorded() -> Result<()> {
+        let state = serde_json::from_str::<State>(r#"{"phase":"current"}"#)?;
+        assert!(matches!(state, State::Current { latest_tag: None }));
+        Ok(())
+    }
 
     #[test]
     fn restart_status_remains_visible_until_the_apply_worker_exits() -> Result<()> {

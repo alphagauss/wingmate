@@ -2129,6 +2129,7 @@ impl Gateway {
                     action,
                     service: status.instance,
                     business: status.business.map(|state| state.instance),
+                    version: Some(crate::update::VERSION.into()),
                 },
             )
         })

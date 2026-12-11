@@ -1,10 +1,7 @@
 //! Official Wingmate release metadata, verification and streaming transfer.
 use anyhow::{ensure, Context, Result};
-use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
-pub const MANIFEST_NAME: &str = "wingmate-update.json";
-pub const MANIFEST_LIMIT: u64 = 16 * 1024;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ASSET: Option<&str> = match (
     cfg!(windows),
@@ -27,18 +24,6 @@ pub struct Asset {
     pub sha256: String,
 }
 
-#[derive(Deserialize)]
-struct Envelope {
-    manifest: String,
-    signature: String,
-}
-
-#[derive(Deserialize)]
-struct Manifest {
-    version: String,
-    assets: Vec<Asset>,
-}
-
 pub use semver::Version;
 
 pub fn tag_version(tag: &str) -> Result<Version> {
@@ -46,99 +31,6 @@ pub fn tag_version(tag: &str) -> Result<Version> {
     let version = Version::parse(tag.strip_prefix('v').context("发行标签缺少 v 前缀")?)?;
     ensure!(version.pre.is_empty(), "此更新入口仅支持正式版");
     Ok(version)
-}
-
-pub fn has_public_key() -> bool {
-    public_key().is_ok()
-}
-
-fn public_key() -> Result<VerifyingKey> {
-    let key = option_env!("WINGMATE_UPDATE_PUBLIC_KEY")
-        .filter(|key| !key.is_empty())
-        .context("此构建没有配置主机更新签名公钥")?;
-    Ok(VerifyingKey::from_bytes(&decode_hex(key)?)?)
-}
-
-fn decode_hex<const N: usize>(value: &str) -> Result<[u8; N]> {
-    ensure!(
-        value.len() == N * 2 && value.bytes().all(|b| b.is_ascii_hexdigit()),
-        "更新签名数据格式无效"
-    );
-    let mut bytes = [0; N];
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)?;
-    }
-    Ok(bytes)
-}
-
-pub fn verify_manifest(envelope: &str, tag: &str, name: &str) -> Result<Asset> {
-    verify(envelope, tag, name, &public_key()?)
-}
-
-fn verify(envelope: &str, tag: &str, name: &str, key: &VerifyingKey) -> Result<Asset> {
-    ensure!(envelope.len() as u64 <= MANIFEST_LIMIT, "更新清单过大");
-    tag_version(tag)?;
-    let envelope: Envelope = serde_json::from_str(envelope)?;
-    let signature = Signature::from_bytes(&decode_hex(&envelope.signature)?);
-    key.verify_strict(envelope.manifest.as_bytes(), &signature)
-        .context("更新清单签名无效")?;
-    let manifest: Manifest = serde_json::from_str(&envelope.manifest)?;
-    ensure!(manifest.version == tag, "更新清单的版本与发行标签不一致");
-    let mut matches = manifest
-        .assets
-        .into_iter()
-        .filter(|asset| asset.name == name);
-    let asset = matches
-        .next()
-        .context("签名清单缺少适用于当前平台的发行包")?;
-    ensure!(matches.next().is_none(), "更新清单包含重复的发行包");
-    ensure!(
-        (1..=512 * 1024 * 1024).contains(&asset.size),
-        "发行包大小超出支持范围"
-    );
-    decode_hex::<32>(&asset.sha256)?;
-    Ok(asset)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
-
-    #[test]
-    fn signed_manifest_binds_tag_asset_size_and_digest() {
-        let signer = SigningKey::from_bytes(&[7; 32]);
-        let asset = Asset {
-            name: "wingmate-windows-x64.exe".into(),
-            size: 123,
-            sha256: "a".repeat(64),
-        };
-        let manifest = serde_json::json!({"version":"v1.10.0", "assets":[asset]}).to_string();
-        let signature: String = signer
-            .sign(manifest.as_bytes())
-            .to_bytes()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let envelope =
-            serde_json::json!({ "manifest": manifest, "signature": signature }).to_string();
-        let key = signer.verifying_key();
-        assert_eq!(
-            verify(&envelope, "v1.10.0", &asset.name, &key).unwrap(),
-            asset
-        );
-        assert!(verify(&envelope, "v1.9.0", &asset.name, &key).is_err());
-        assert!(verify(&envelope, "v1.10.0", "another.exe", &key).is_err());
-        assert!(verify(
-            &envelope.replace("123", "124"),
-            "v1.10.0",
-            &asset.name,
-            &key
-        )
-        .is_err());
-        assert!(tag_version("v1.10.0").unwrap() > tag_version("v1.9.0").unwrap());
-        assert!(tag_version("v1.10.0-rc.1").is_err());
-    }
 }
 
 use sha2::{Digest, Sha256};
@@ -188,6 +80,34 @@ impl ReleaseAsset {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_asset_requires_size_and_sha256() {
+        let mut asset = ReleaseAsset {
+            name: "wingmate-windows-x64.exe".into(),
+            size: 123,
+            digest: Some(format!("sha256:{}", "A".repeat(64))),
+        };
+        assert_eq!(asset.verified_metadata().unwrap().sha256, "a".repeat(64));
+        asset.size = 0;
+        assert!(asset.verified_metadata().is_err());
+        asset.size = 123;
+        for digest in [None, Some("sha256:123".into())] {
+            asset.digest = digest;
+            assert!(asset.verified_metadata().is_err());
+        }
+    }
+
+    #[test]
+    fn update_tags_are_compared_as_stable_versions() {
+        assert!(tag_version("v1.10.0").unwrap() > tag_version("v1.9.0").unwrap());
+        assert!(tag_version("v1.10.0-rc.1").is_err());
+    }
+}
+
 fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent("wingmate-desktop")
@@ -203,6 +123,7 @@ pub async fn latest() -> Result<Release> {
             "https://api.github.com/repos/{REPOSITORY}/releases/latest"
         ))
         .header("Accept", "application/vnd.github+json")
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .timeout(Duration::from_secs(20))
         .send()
         .await?

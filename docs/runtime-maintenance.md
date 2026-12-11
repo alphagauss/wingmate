@@ -67,7 +67,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 构建和检查通过后，发布任务把 Windows EXE、Linux 可执行文件、macOS DMG、两个 APK 和 `SHA256SUMS.txt` 上传到同一个 Release 草稿，上传成功后发布。Android 本地版的第三方运行时源码按底层输入指纹命名为 `wingmate-android-runtime-sources-<指纹>.tar`，仅在同仓库的 `android-runtime-sources` 预发布归档中尚不存在对应文件时生成并追加上传（不标为 latest，避免影响自动更新）。各版本说明链接到该提交的应用源码、[随包组件源码说明](../runtime/android/SOURCES.md)及对应的第三方运行时源码归档与校验值。带预发布后缀的版本标为预发布。上传失败可重跑，草稿继续使用，已发布的 Release 保留原有资产。发布任务使用工作流自带的 `GITHUB_TOKEN`。
 
-启用[主机更新](../crates/wingmate-service/README.md#主机更新)时，配置仓库 Actions 变量 `WINGMATE_UPDATE_PUBLIC_KEY` 和密钥 `WINGMATE_UPDATE_PRIVATE_KEY`。公钥使用 Ed25519 的 32 字节原始公钥十六进制小写编码，构建时内嵌到发行入口。私钥使用 PEM，只由发布签名步骤读取。正式发布额外上传签名的 `wingmate-update.json`，其中绑定 tag 与各电脑端资产的名称、大小和 SHA-256。两项均未配置时，可继续发布供手动下载的资产。发行入口只接受其内置公钥签名的更新，更换密钥时需要重新手动安装受信任的版本。
+电脑端[主机更新](../crates/wingmate-service/README.md#主机更新)和 SSH／WSL 安装信任官方 GitHub 仓库及其发布权限，使用 GitHub Releases API 提供的资产摘要。发布权限持有者能同时替换资产和摘要。随发布上传的 `SHA256SUMS.txt` 供手动下载时核验。
 
 ## 去重与精简取舍
 

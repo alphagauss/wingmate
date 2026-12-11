@@ -14,7 +14,6 @@ concurrency:
 
 env:
   npm_config_registry: https://registry.npmjs.org/
-  WINGMATE_UPDATE_PUBLIC_KEY: ${{ vars.WINGMATE_UPDATE_PUBLIC_KEY }}
 
 jobs:
   windows:
@@ -345,20 +344,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '24'
       - uses: actions/download-artifact@v8
         with:
           pattern: wingmate-*
           path: release
           merge-multiple: true
-      - name: Sign stable Wingmate update manifest
-        if: "!contains(github.ref_name, '-')"
-        working-directory: release
-        env:
-          WINGMATE_UPDATE_PRIVATE_KEY: ${{ secrets.WINGMATE_UPDATE_PRIVATE_KEY }}
-        run: node "$GITHUB_WORKSPACE/scripts/sign-host-update.mjs" "$GITHUB_REF_NAME"
       - name: Publish release packages
         shell: bash
         working-directory: release
@@ -397,7 +387,6 @@ jobs:
 
           files=(wingmate-windows-x64.exe wingmate-linux-x64 wingmate-linux-arm64 wingmate-macos-arm64.dmg
                  wingmate-android-remote.apk wingmate-android-local.apk)
-          if [[ -f wingmate-update.json ]]; then files+=(wingmate-update.json); fi
           sha256sum "${files[@]}" > SHA256SUMS.txt
           files+=(SHA256SUMS.txt)
 

@@ -267,6 +267,7 @@ window.__ModuleLoader__.load({
       const mib = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
 
       useEffect(() => {
+        if (sending) return;
         let disposed = false;
         let timer;
         async function refresh() {
@@ -299,7 +300,7 @@ window.__ModuleLoader__.load({
           disposed = true;
           clearTimeout(timer);
         };
-      }, []);
+      }, [sending]);
 
       async function run(action, tag) {
         setSending(true);
@@ -334,6 +335,7 @@ window.__ModuleLoader__.load({
       }
 
       const phase = status?.phase;
+      const latestTag = status?.latest_tag;
       const offer = phase === 'available' ? status.offer : null;
       const download = phase === 'downloading' && status.total > 0;
       const percent = download
@@ -341,7 +343,9 @@ window.__ModuleLoader__.load({
         : 0;
       const message = {
         checking: '正在检查更新…',
-        current: '当前已是最新正式版',
+        current: latestTag
+          ? `GitHub 最新正式版 ${latestTag}`
+          : '未发现可更新的正式版',
         verifying: '正在校验更新包…',
         installing: '正在替换主机发行文件…',
         restarting: '正在重启后台，连接恢复后可继续使用',

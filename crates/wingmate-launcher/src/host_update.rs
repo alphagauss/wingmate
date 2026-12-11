@@ -20,10 +20,11 @@ use wingmate_service::{
 
 const LINUX_HEADLESS: bool = cfg!(all(target_os = "linux", not(feature = "desktop")));
 const UPDATE_ASSET: Option<&str> = if LINUX_HEADLESS { None } else { release::ASSET };
+const INPUT_LIMIT: u64 = 48 * 1024;
 
 fn input<T: DeserializeOwned>() -> Result<T> {
     Ok(serde_json::from_reader(
-        io::stdin().lock().take(release::MANIFEST_LIMIT * 3),
+        io::stdin().lock().take(INPUT_LIMIT),
     )?)
 }
 
@@ -77,64 +78,55 @@ pub fn run_host_update(home: &Path) -> Result<()> {
     record_failure(home, result)
 }
 
-async fn inspect() -> Result<Option<(Offer, Option<(release::Asset, String)>)>> {
-    let latest = release::latest().await.context("无法从 GitHub 检查更新")?;
+fn inspect(latest: release::Release) -> (Offer, Option<release::Asset>) {
     let tag = latest.tag_name;
-    if !release::tag_version(&tag)?
-        .cmp_precedence(&release::VERSION.parse()?)
-        .is_gt()
-    {
-        return Ok(None);
-    }
     let asset = UPDATE_ASSET.and_then(|name| latest.assets.iter().find(|asset| asset.name == name));
-    let package = async {
+    let package = (|| {
         ensure!(!LINUX_HEADLESS, "Linux 无 GUI 构建请重新构建并手动更新");
-        let asset = asset
-            .context("此版本没有适用于当前主机的发行包")?
-            .verified_metadata()?;
+        let asset = asset.context("此版本没有适用于当前主机的发行包")?;
         ensure!(
             cfg!(any(windows, target_os = "linux")),
             "此平台请从发行页下载安装包"
         );
-        ensure!(release::has_public_key(), "此构建未配置主机更新签名公钥");
-        let metadata = latest
-            .assets
-            .iter()
-            .find(|asset| asset.name == release::MANIFEST_NAME)
-            .context("此 Release 没有签名更新清单")?
-            .verified_metadata()?;
-        ensure!(metadata.size <= release::MANIFEST_LIMIT, "更新清单过大");
-        let mut bytes = Vec::with_capacity(metadata.size as usize);
-        release::download(&tag, &metadata, &mut bytes, |_| {})
-            .await
-            .context("无法获取签名更新清单")?;
-        let envelope = String::from_utf8(bytes)?;
-        ensure!(
-            release::verify_manifest(&envelope, &tag, &asset.name)? == asset,
-            "签名清单与 Release 资产不一致"
-        );
-        Ok::<_, anyhow::Error>((asset, envelope))
-    }
-    .await;
+        asset.verified_metadata()
+    })();
     let offer = Offer {
         notes_url: release::notes_url(&tag),
         tag,
         size: asset.map(|asset| asset.size),
         unavailable: package.as_ref().err().map(|error| error.to_string()),
-        sha256: package.as_ref().ok().map(|(asset, _)| asset.sha256.clone()),
+        sha256: package.as_ref().ok().map(|asset| asset.sha256.clone()),
     };
-    Ok(Some((offer, package.ok())))
+    (offer, package.ok())
 }
 
 async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<()> {
-    let latest = inspect().await?;
+    if let Some(version) = &request.version {
+        ensure!(
+            version == release::VERSION,
+            "管理服务 v{version} 与发行入口 v{} 版本不同，请用要保留的发行入口完成组件切换后重试",
+            release::VERSION
+        );
+    }
+    let latest = release::latest().await.context("无法从 GitHub 检查更新")?;
+    if !release::tag_version(&latest.tag_name)?
+        .cmp_precedence(&release::VERSION.parse()?)
+        .is_gt()
+    {
+        ensure!(selected.is_none(), "发行版本已变化，请重新检查更新");
+        return update::publish(
+            home,
+            &State::Current {
+                latest_tag: Some(latest.tag_name),
+            },
+        );
+    }
+    let (offer, package) = inspect(latest);
     let Some(selected) = selected else {
-        let state = latest.map_or(State::Current, |(offer, _)| State::Available { offer });
-        return update::publish(home, &state);
+        return update::publish(home, &State::Available { offer });
     };
-    let (offer, package) = latest.context("发行版本已变化，请重新检查更新")?;
     ensure!(offer == selected, "发行版本或安装包已变化，请重新检查更新");
-    let (asset, envelope) = package.context("无法验证更新安装包")?;
+    let asset = package.context("无法验证更新安装包")?;
     let launcher = std::env::current_exe()?;
     let directory = launcher.parent().context("找不到发行入口目录")?;
     drop(NamedTempFile::new_in(directory).context("发行目录不可写，请通过主机手动更新")?);
@@ -190,7 +182,7 @@ async fn run(home: &Path, request: Request, selected: Option<Offer>) -> Result<(
             launcher,
             previous: release::VERSION.to_owned(),
             tag: offer.tag,
-            envelope,
+            asset,
             parent: std::process::id(),
             expected: RestartTarget {
                 service: request.service,
@@ -207,7 +199,7 @@ struct Plan {
     launcher: PathBuf,
     previous: String,
     tag: String,
-    envelope: String,
+    asset: release::Asset,
     #[cfg_attr(not(windows), allow(dead_code))]
     parent: u32,
     expected: RestartTarget,
@@ -243,7 +235,8 @@ fn install(home: &Path, plan: &Plan) -> Result<()> {
             && version.cmp_precedence(&plan.previous.parse()?).is_gt(),
         "更新版本已变化，请重新检查"
     );
-    let asset = release::verify_manifest(&plan.envelope, &plan.tag, name)?;
+    let asset = &plan.asset;
+    ensure!(asset.name == name, "更新包与当前平台不匹配");
     let launcher = &plan.launcher;
     let source = std::env::current_exe()?;
     ensure!(
