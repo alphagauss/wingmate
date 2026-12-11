@@ -103,15 +103,38 @@ const recent = invoke('connection_history').catch((error) => {
 });
 
 let savedHosts = [];
+let routeProbeGeneration = 0;
 const hostRoutes = document.getElementById('host-routes');
 const hostRouteOptions = document.getElementById('host-route-options');
-const routeLabel = (route) =>
-  ({
-    web: route.origin?.startsWith('https:') ? '公网' : '局域网',
-    quick: '临时隧道',
-    named: '具名隧道',
-    lan: '局域网',
-  })[route.mode || route.kind] || '网页';
+const lanKindLabels = {
+  wifi: 'Wi-Fi',
+  ethernet: '有线',
+  bridge: '网桥',
+  bond: '链路聚合',
+  vlan: 'VLAN',
+  vpn: 'VPN',
+  virtual: '虚拟网卡',
+  wsl: 'WSL',
+  hyper_v: 'Hyper-V',
+};
+const routeLabel = (route) => {
+  const mode = route.mode || route.kind;
+  if (
+    mode === 'lan' ||
+    (mode === 'web' && !route.origin?.startsWith('https:'))
+  ) {
+    const nic = lanKindLabels[route.interface_kind];
+    return nic ? `局域网 · ${nic}` : '局域网';
+  }
+  return (
+    {
+      web: '公网',
+      public: '公网',
+      quick: '临时隧道',
+      named: '具名隧道',
+    }[mode] || '网页'
+  );
+};
 
 function renderSavedHosts(saved) {
   const hosts = saved
@@ -146,10 +169,33 @@ function renderSavedHosts(saved) {
   showHostRoutes();
 }
 
+function buildRouteButton(route, host, isCurrentHost, currentOrigin) {
+  const isCurrent = isCurrentHost && route.origin === currentOrigin;
+  const button = document.createElement('button');
+  button.type = 'button';
+  const suffix = isCurrent
+    ? ' · 当前'
+    : !route.can_exchange
+      ? ' · 需配对'
+      : isCurrentHost
+        ? ' · 切换'
+        : ' · 连接';
+  button.textContent = `${routeLabel(route)} · ${route.origin}${suffix}`;
+  if (isCurrent) {
+    button.disabled = true;
+  } else {
+    button.addEventListener('click', () =>
+      selectRoute(route, host.host_id, false),
+    );
+  }
+  return button;
+}
+
 function showHostRoutes() {
   const host = savedHosts.find((item) => item.host_id === hostPicker.value);
   hostRoutes.hidden = !host;
   hostRouteOptions.replaceChildren();
+  const generation = ++routeProbeGeneration;
   if (!host) return;
   const id = document.createElement('code');
   id.textContent = host.host_id;
@@ -165,33 +211,62 @@ function showHostRoutes() {
       getSelection()?.selectAllChildren(id);
     }
   });
-  hostRouteOptions.append(id, copy);
-  const routes = host.routes.map((route) => ({
-    ...route,
-    mode: host.advertised?.find((item) => item.origin === route.origin)?.kind,
-  }));
-  for (const route of host.advertised || []) {
-    if (!routes.some((item) => item.origin === route.origin))
-      routes.push({
-        kind: 'web',
-        mode: route.kind,
-        origin: route.origin,
-        unpaired: true,
-      });
-  }
-  for (const route of routes) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent =
-      routeLabel(route) +
-      ' · ' +
-      route.origin +
-      (route.unpaired ? ' · 需配对' : '');
-    button.addEventListener('click', () =>
-      selectRoute(route, host.host_id, false),
-    );
-    hostRouteOptions.append(button);
-  }
+  const listSlot = document.createElement('div');
+  const probing = document.createElement('p');
+  probing.className = 'route-hint';
+  probing.textContent = '正在检测可用入口…';
+  listSlot.append(probing);
+  hostRouteOptions.append(id, copy, listSlot);
+
+  const isCurrentHost = Boolean(hostId && host.host_id === hostId);
+  const currentOrigin = window.wingmateConnections.origin;
+  invoke('probe_host_routes', { hostId: host.host_id })
+    .then((probed) => {
+      if (generation !== routeProbeGeneration) return;
+      listSlot.replaceChildren();
+      const reachable = [];
+      const unreachable = [];
+      for (const route of probed) {
+        const isCurrent = isCurrentHost && route.origin === currentOrigin;
+        if (route.reachable || isCurrent) reachable.push(route);
+        else unreachable.push(route);
+      }
+      if (reachable.length > 0) {
+        for (const route of reachable) {
+          listSlot.append(
+            buildRouteButton(route, host, isCurrentHost, currentOrigin),
+          );
+        }
+      } else {
+        const empty = document.createElement('p');
+        empty.className = 'route-hint';
+        empty.textContent = '当前没有可达入口';
+        listSlot.append(empty);
+      }
+      if (unreachable.length > 0) {
+        const details = document.createElement('details');
+        details.className = 'unreachable-routes';
+        const summary = document.createElement('summary');
+        summary.textContent = `暂不可达（${unreachable.length}）`;
+        const container = document.createElement('div');
+        container.className = 'unreachable-route-list';
+        for (const route of unreachable) {
+          container.append(
+            buildRouteButton(route, host, isCurrentHost, currentOrigin),
+          );
+        }
+        details.append(summary, container);
+        listSlot.append(details);
+      }
+    })
+    .catch(() => {
+      if (generation !== routeProbeGeneration) return;
+      listSlot.replaceChildren();
+      const fallback = document.createElement('p');
+      fallback.className = 'route-hint';
+      fallback.textContent = '无法检测可用入口';
+      listSlot.append(fallback);
+    });
 }
 
 function selectRoute(route, expectedId, auto) {
@@ -205,7 +280,7 @@ function selectRoute(route, expectedId, auto) {
     message,
     route.origin,
     expectedId,
-    auto ? 'auto' : route.unpaired ? 'pair' : 'exact',
+    auto ? 'auto' : route.can_exchange === false ? 'pair' : 'exact',
   );
 }
 
@@ -311,13 +386,6 @@ async function connectRemote(
       mode,
     });
     if (result.needs_password || result.needs_pairing) {
-      if (
-        hostId &&
-        result.host_id === hostId &&
-        result.origin !== window.wingmateConnections.origin &&
-        mode === 'exact'
-      )
-        mode = 'pair';
       clearLogin();
       const item = lanLoginTemplate.content.firstElementChild.cloneNode(true);
       const login = item.querySelector('.lan-login');

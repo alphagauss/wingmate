@@ -1,4 +1,5 @@
 use super::*;
+use futures_util::future::join_all;
 use reqwest::{header, StatusCode};
 use std::time::Instant;
 use tokio::sync::{watch, Notify};
@@ -7,6 +8,23 @@ use tokio::sync::{watch, Notify};
 pub(in crate::desktop) struct Route {
     pub(in crate::desktop) kind: String,
     pub(super) origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) interface_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) interface_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(in crate::desktop) struct RouteProbe {
+    pub origin: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interface_name: Option<String>,
+    pub reachable: bool,
+    pub saved: bool,
+    pub can_exchange: bool,
 }
 
 impl Route {
@@ -201,73 +219,181 @@ fn notice(view: &Webview, offer: Option<Route>, notice: &'static str) {
     }
 }
 
-fn on_local_network(url: &Url) -> bool {
-    let Some(ip) = url
-        .host_str()
-        .and_then(|host| host.parse::<Ipv4Addr>().ok())
-    else {
-        return false;
-    };
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .any(|interface| {
-            if !interface.is_oper_up() {
-                return false;
-            }
-            let if_addrs::IfAddr::V4(v4) = interface.addr else {
-                return false;
-            };
-            u32::from(v4.netmask) != 0
-                && (u32::from(v4.ip) ^ u32::from(ip)) & u32::from(v4.netmask) == 0
-        })
+pub(super) fn interface_priority(kind: Option<&str>) -> u8 {
+    match kind {
+        Some("wifi" | "ethernet") => 0,
+        Some("bridge" | "bond" | "vlan") => 1,
+        None | Some("unknown") => 2,
+        Some("vpn") => 3,
+        _ => 4,
+    }
 }
 
-// Only a confirmed route may receive its own saved session. An announcement alone is insufficient.
+pub(super) async fn probe_host(desktop: &Desktop, saved: &SavedHost) -> Vec<RouteProbe> {
+    let mut entries = Vec::<(Route, bool)>::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Some(advertised) = &saved.advertised {
+        for route in advertised {
+            if seen.insert(route.origin.clone()) {
+                let is_saved = saved.origins().any(|origin| origin == route.origin);
+                entries.push((route.clone(), is_saved));
+            }
+        }
+    }
+    for origin in saved.origins() {
+        if seen.insert(origin.to_owned()) {
+            let kind = if origin.starts_with("https://") {
+                "public"
+            } else {
+                "lan"
+            };
+            entries.push((
+                Route {
+                    kind: kind.into(),
+                    origin: origin.to_owned(),
+                    interface_kind: None,
+                    interface_name: None,
+                },
+                true,
+            ));
+        }
+    }
+    let has_key = has_device_key(&desktop.home, &saved.host_id);
+    let host_id = saved.host_id.clone();
+    let tasks = entries.into_iter().map(|(route, is_saved)| {
+        let host_id = host_id.clone();
+        async move {
+            let reachable = match target(&route.origin).ok() {
+                None => false,
+                Some(url) => {
+                    let is_lan = url.scheme() == "http";
+                    let timeout = if is_lan {
+                        Duration::from_millis(600)
+                    } else {
+                        Duration::from_millis(2500)
+                    };
+                    match client(is_lan) {
+                        Ok(http) => probe(&http, &url, timeout)
+                            .await
+                            .is_some_and(|identity| identity.host_id == host_id),
+                        Err(_) => false,
+                    }
+                }
+            };
+            RouteProbe {
+                origin: route.origin,
+                kind: route.kind,
+                interface_kind: route.interface_kind,
+                interface_name: route.interface_name,
+                reachable,
+                saved: is_saved,
+                can_exchange: has_key || is_saved,
+            }
+        }
+    });
+    let mut results = join_all(tasks).await;
+    results.sort_by_key(|item| {
+        let kind_rank = match item.kind.as_str() {
+            "lan" => 0u8,
+            "named" => 1,
+            "quick" | "public" => 2,
+            _ => 3,
+        };
+        let nic_rank = if item.kind == "lan" {
+            interface_priority(item.interface_kind.as_deref())
+        } else {
+            0
+        };
+        (!item.reachable, kind_rank, nic_rank, !item.saved)
+    });
+    results
+}
+
 async fn verified(view: &Webview, host: &str, route: &Route) -> Option<(Url, Identity)> {
     let url = route.url()?;
-    if route.kind == "lan" && !on_local_network(&url) {
-        return None;
-    }
+    let timeout = if route.kind == "lan" {
+        Duration::from_millis(600)
+    } else {
+        Duration::from_millis(4000)
+    };
     let desktop = view.app_handle().state::<Arc<Desktop>>();
-    let cookie = cookie_for(view, &desktop.window_label, url.clone(), cookie_name(&url)).await?;
     let http = client(url.scheme() == "http").ok()?;
-    let identity = probe(
-        &http,
-        &url,
-        Duration::from_millis(if route.kind == "lan" { 1200 } else { 4000 }),
-    )
-    .await?;
+    let identity = probe(&http, &url, timeout).await?;
     if identity.host_id != host {
         return None;
     }
-    let response = http
-        .get(url.join("/_wingmate/session").ok()?)
-        .header(header::COOKIE, cookie)
-        .header("x-wingmate-host-id", host)
-        .send()
+    if let Some(cookie) =
+        cookie_for(view, &desktop.window_label, url.clone(), cookie_name(&url)).await
+    {
+        if let Ok(response) = http
+            .get(url.join("/_wingmate/session").ok()?)
+            .header(header::COOKIE, cookie)
+            .header("x-wingmate-host-id", host)
+            .send()
+            .await
+        {
+            if response.status() == StatusCode::NO_CONTENT
+                && check_session_host(&response, &identity).is_ok()
+            {
+                return Some((url, identity));
+            }
+        }
+    }
+    if exchange_session(view, &desktop, &http, &url, &identity)
         .await
-        .ok()?;
-    (response.status() == StatusCode::NO_CONTENT
-        && check_session_host(&response, &identity).is_ok())
-    .then_some((url, identity))
+        .ok()
+        == Some(true)
+    {
+        return Some((url, identity));
+    }
+    None
 }
 
-pub(super) fn candidates(saved: &SavedHost, origin: &str, healthy: bool) -> Vec<Route> {
-    let mut routes = saved
-        .origins()
-        .filter(|other| *other != origin)
-        .filter_map(|other| {
-            saved
-                .advertised
-                .as_ref()?
-                .iter()
-                .find(|route| route.origin == other)
-                .cloned()
-        })
-        .filter(|route| !healthy || route.kind == "lan")
-        .collect::<Vec<_>>();
-    routes.sort_by_key(|route| route.kind != "lan");
+pub(super) fn candidates(
+    saved: &SavedHost,
+    origin: &str,
+    healthy: bool,
+    has_key: bool,
+) -> Vec<Route> {
+    let Some(advertised) = saved.advertised.as_ref() else {
+        return Vec::new();
+    };
+    let mut routes = if has_key {
+        advertised
+            .iter()
+            .filter(|route| route.origin != origin && (!healthy || route.kind == "lan"))
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        saved
+            .origins()
+            .filter(|other| *other != origin)
+            .filter_map(|other| {
+                advertised
+                    .iter()
+                    .find(|route| route.origin == other)
+                    .cloned()
+            })
+            .filter(|route| !healthy || route.kind == "lan")
+            .collect::<Vec<_>>()
+    };
+    routes.sort_by_key(|route| {
+        let kind_rank = match route.kind.as_str() {
+            "lan" => 0u8,
+            "named" => 1,
+            _ => 2,
+        };
+        let nic_rank = if route.kind == "lan" {
+            interface_priority(route.interface_kind.as_deref())
+        } else {
+            0
+        };
+        let saved_rank = saved
+            .origins()
+            .position(|known| known == route.origin)
+            .unwrap_or(usize::MAX);
+        (kind_rank, nic_rank, saved_rank)
+    });
     routes
 }
 
@@ -324,16 +450,17 @@ async fn switch(
 ) -> Result<(), String> {
     let desktop = view.app_handle().state::<Arc<Desktop>>();
     let mut attempt = handover_attempt(view, &desktop).ok_or("连接已变化")?;
+    let has_key = has_device_key(&desktop.home, host);
     if !read_history(&desktop.home)
         .unwrap_or_default()
         .iter()
         .any(|saved| {
             saved.host_id == host
-                && saved.origins().any(|origin| origin == route.origin)
+                && (has_key || saved.origins().any(|origin| origin == route.origin))
                 && saved
                     .advertised
                     .as_ref()
-                    .is_some_and(|routes| routes.contains(route))
+                    .is_some_and(|routes| routes.iter().any(|item| item.origin == route.origin))
         })
     {
         return Err("可切换的入口已变化".into());
@@ -510,12 +637,19 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
         let mut next_probe = Instant::now() + Duration::from_secs(30);
         let mut version = None;
         let mut failures = 0u32;
+        let mut key_synced = has_device_key(&desktop.home, &host);
         loop {
             if focused.wait_for(|active| *active).await.is_err() {
                 return;
             }
             let cycle = async {
                 let cookie = cookie_for(&view, view.label(), url.clone(), name.clone()).await;
+                if !key_synced {
+                    if let Some(cookie) = cookie.as_deref() {
+                        key_synced = true;
+                        let _ = ensure_device_key(&http, &url, &host, cookie, &desktop.home).await;
+                    }
+                }
                 let mut update = match cookie.as_deref() {
                     Some(cookie) => tokio::select! {
                         biased;
@@ -564,9 +698,10 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                         .unwrap_or_default()
                         .into_iter()
                         .find(|record| record.host_id == host);
+                    let has_key = has_device_key(&desktop.home, &host);
                     let mut found = false;
                     if let Some(saved) = saved {
-                        for route in candidates(&saved, &origin, failures == 0) {
+                        for route in candidates(&saved, &origin, failures == 0, has_key) {
                             if switch(&view, &route, &host, false, failures == 0)
                                 .await
                                 .is_ok()
@@ -665,7 +800,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            origins(candidates(&host, "", false)),
+            origins(candidates(&host, "", false, false)),
             [
                 "http://192.168.1.6:8746",
                 "http://192.168.1.5:8746",
@@ -673,11 +808,20 @@ mod tests {
             ]
         );
         assert_eq!(
-            origins(candidates(&host, "http://192.168.1.6:8746", true)),
+            origins(candidates(&host, "", false, true)),
+            [
+                "http://192.168.1.6:8746",
+                "http://192.168.1.5:8746",
+                "https://named.example",
+                "https://new.example"
+            ]
+        );
+        assert_eq!(
+            origins(candidates(&host, "http://192.168.1.6:8746", true, false)),
             ["http://192.168.1.5:8746"]
         );
         host.advertised = None;
-        assert!(candidates(&host, "", false).is_empty());
+        assert!(candidates(&host, "", false, true).is_empty());
     }
 
     #[test]
@@ -717,10 +861,22 @@ mod tests {
         ] {
             assert!(Route {
                 kind: kind.into(),
-                origin: origin.into()
+                origin: origin.into(),
+                interface_kind: None,
+                interface_name: None,
             }
             .url()
             .is_none());
         }
+    }
+
+    #[test]
+    fn hmac_and_interface_priority_match_expectations() {
+        assert_eq!(
+            hmac_sha256_hex("Jefe", "what do ya want for nothing?"),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        );
+        assert!(interface_priority(Some("wifi")) < interface_priority(Some("vpn")));
+        assert!(interface_priority(Some("vpn")) < interface_priority(Some("wsl")));
     }
 }

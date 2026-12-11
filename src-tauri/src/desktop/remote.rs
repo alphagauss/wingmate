@@ -159,6 +159,7 @@ pub(super) async fn forget_host(
     authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     let updated = tauri::async_runtime::spawn_blocking(move || {
+        delete_device_key(&home, &key);
         change_history(&home, |history| {
             history.retain(|host| host.key() != key.as_str())
         })
@@ -168,6 +169,27 @@ pub(super) async fn forget_host(
     .map_err(|error| format!("无法移除主机：{error:#}"))?;
     connection_panel::records_changed(&webview, &desktop);
     Ok(updated)
+}
+
+#[tauri::command]
+pub(super) async fn probe_host_routes(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    host_id: String,
+    instance: Option<String>,
+) -> Result<Vec<routes::RouteProbe>, String> {
+    authorized(&webview, &desktop, instance.as_deref())?;
+    let home = desktop.home.clone();
+    let saved = tauri::async_runtime::spawn_blocking(move || read_history(&home))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("无法读取最近连接：{error:#}"))?
+        .into_iter()
+        .find(|host| host.host_id == host_id);
+    let Some(saved) = saved else {
+        return Ok(Vec::new());
+    };
+    Ok(routes::probe_host(&desktop, &saved).await)
 }
 
 #[tauri::command]
@@ -1187,6 +1209,270 @@ pub(super) async fn has_active_session(
     reply.status() == StatusCode::NO_CONTENT && check_session_host(&reply, identity).is_ok()
 }
 
+fn valid_device_key(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn hmac_sha256_hex(key: &str, message: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut block = [0u8; 64];
+    let key_bytes = key.as_bytes();
+    if key_bytes.len() > 64 {
+        let hashed = Sha256::digest(key_bytes);
+        block[..32].copy_from_slice(&hashed);
+    } else {
+        block[..key_bytes.len()].copy_from_slice(key_bytes);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for index in 0..64 {
+        ipad[index] ^= block[index];
+        opad[index] ^= block[index];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    format!("{:x}", outer.finalize())
+}
+
+const DEVICE_KEYS_FILE: &str = "device-keys.json";
+
+fn device_key_entry(home: &Path, host_id: &str) -> Result<keyring::Entry> {
+    use sha2::{Digest, Sha256};
+
+    let account = format!(
+        "{:x}",
+        Sha256::digest(format!("{}\n{host_id}", home.display()))
+    );
+    Ok(keyring::Entry::new("Wingmate Host", &account)?)
+}
+
+fn read_fallback_device_key(home: &Path, host_id: &str) -> Option<String> {
+    let map: std::collections::HashMap<String, String> =
+        remote_profiles::read(&home.join(DEVICE_KEYS_FILE)).ok()?;
+    map.get(host_id)
+        .filter(|value| valid_device_key(value))
+        .cloned()
+}
+
+pub(super) fn load_device_key(home: &Path, host_id: &str) -> Option<String> {
+    if let Ok(entry) = device_key_entry(home, host_id) {
+        if let Ok(secret) = entry.get_password() {
+            if valid_device_key(&secret) {
+                return Some(secret);
+            }
+        }
+    }
+    read_fallback_device_key(home, host_id)
+}
+
+pub(super) fn has_device_key(home: &Path, host_id: &str) -> bool {
+    load_device_key(home, host_id).is_some()
+}
+
+pub(super) fn store_device_key(home: &Path, host_id: &str, secret: &str) {
+    if !valid_device_key(secret) {
+        return;
+    }
+    let stored_in_keyring = device_key_entry(home, host_id)
+        .and_then(|entry| entry.set_password(secret).map_err(Into::into))
+        .is_ok();
+    if stored_in_keyring {
+        let _ = remote_profiles::update(
+            home,
+            DEVICE_KEYS_FILE,
+            |map: &mut std::collections::HashMap<String, String>| {
+                map.remove(host_id);
+                Ok(())
+            },
+        );
+    } else {
+        let _ = remote_profiles::update(
+            home,
+            DEVICE_KEYS_FILE,
+            |map: &mut std::collections::HashMap<String, String>| {
+                map.insert(host_id.to_owned(), secret.to_owned());
+                Ok(())
+            },
+        );
+    }
+}
+
+pub(super) fn delete_device_key(home: &Path, host_id: &str) {
+    if let Ok(entry) = device_key_entry(home, host_id) {
+        let _ = entry.delete_credential();
+    }
+    let _ = remote_profiles::update(
+        home,
+        DEVICE_KEYS_FILE,
+        |map: &mut std::collections::HashMap<String, String>| {
+            map.remove(host_id);
+            Ok(())
+        },
+    );
+}
+
+pub(super) async fn ensure_device_key(
+    client: &reqwest::Client,
+    url: &Url,
+    host_id: &str,
+    cookie_header: &str,
+    home: &Path,
+) -> bool {
+    use reqwest::{header, StatusCode};
+
+    if has_device_key(home, host_id) {
+        return true;
+    }
+    let Ok(proof) = desktop_proof(home, host_id) else {
+        return false;
+    };
+    let Ok(endpoint) = url.join("/_wingmate/device-key") else {
+        return false;
+    };
+    let origin = url.origin().ascii_serialization();
+    let Ok(reply) = client
+        .post(endpoint)
+        .header(header::ORIGIN, &origin)
+        .header(header::COOKIE, cookie_header)
+        .header("x-wingmate-host-id", host_id)
+        .header("x-wingmate-device", format!("desktop:{proof}"))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if reply.status() != StatusCode::OK {
+        return false;
+    }
+    #[derive(Deserialize)]
+    struct DeviceKeyReply {
+        key: String,
+    }
+    let Ok(parsed) = reply.json::<DeviceKeyReply>().await else {
+        return false;
+    };
+    if !valid_device_key(&parsed.key) {
+        return false;
+    }
+    store_device_key(home, host_id, &parsed.key);
+    true
+}
+
+async fn save_verified_cookie(
+    webview: &Webview,
+    desktop: &Desktop,
+    client: &reqwest::Client,
+    url: &Url,
+    identity: &Identity,
+    reply: &reqwest::Response,
+) -> Result<()> {
+    use reqwest::{header, StatusCode};
+    use tauri::webview::Cookie;
+
+    let host = url.host_str().context("缺少主机地址")?;
+    let secure = url.scheme() == "https";
+    let cookie_name = session_cookie_name(url);
+    let parsed = reply
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| Cookie::parse(value.to_str().ok()?).ok())
+        .find(|cookie| cookie.name() == cookie_name)
+        .context("主机未返回会话")?;
+    let confirmed = uuid::Uuid::parse_str(parsed.value())?.to_string();
+    let max_age = parsed
+        .max_age()
+        .unwrap_or_else(|| cookie::time::Duration::days(30));
+    let session = url.join("/_wingmate/session")?;
+    let verify_reply = client
+        .get(session)
+        .header(header::COOKIE, format!("{cookie_name}={confirmed}"))
+        .header("x-wingmate-host-id", &identity.host_id)
+        .send()
+        .await?;
+    anyhow::ensure!(
+        verify_reply.status() == StatusCode::NO_CONTENT,
+        "主机返回的会话无效"
+    );
+    check_session_host(&verify_reply, identity)?;
+    let cookie = Cookie::build((cookie_name, confirmed))
+        .domain(host.to_owned())
+        .path("/")
+        .http_only(true)
+        .secure(secure)
+        .same_site(cookie::SameSite::Strict)
+        .max_age(max_age)
+        .build();
+    with_cookie_store(webview, &desktop.window_label, move |main| {
+        main.set_cookie(cookie)
+    })
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn exchange_session(
+    webview: &Webview,
+    desktop: &Desktop,
+    client: &reqwest::Client,
+    url: &Url,
+    identity: &Identity,
+) -> Result<bool> {
+    use reqwest::{header, StatusCode};
+
+    if identity.transport == "local" {
+        return Ok(false);
+    }
+    let Some(device_key) = load_device_key(&desktop.home, &identity.host_id) else {
+        return Ok(false);
+    };
+    let proof_id = desktop_proof(&desktop.home, &identity.host_id)?;
+    let origin = url.origin().ascii_serialization();
+    let device_header = format!("desktop:{proof_id}");
+    let challenge_reply = client
+        .post(url.join("/_wingmate/session/challenge")?)
+        .header(header::ORIGIN, &origin)
+        .header("x-wingmate-host-id", &identity.host_id)
+        .header("x-wingmate-device", &device_header)
+        .send()
+        .await?;
+    if challenge_reply.status() != StatusCode::OK {
+        return Ok(false);
+    }
+    #[derive(Deserialize)]
+    struct ChallengeReply {
+        nonce: String,
+    }
+    let ChallengeReply { nonce } = challenge_reply.json().await?;
+    let hmac = hmac_sha256_hex(
+        &device_key,
+        &format!("{}\n{origin}\n{nonce}", identity.host_id),
+    );
+    let reply = client
+        .post(url.join("/_wingmate/session/exchange")?)
+        .header(header::ORIGIN, &origin)
+        .header("x-wingmate-host-id", &identity.host_id)
+        .header("x-wingmate-device", &device_header)
+        .json(&serde_json::json!({ "nonce": nonce, "proof": hmac }))
+        .send()
+        .await?;
+    if reply.status() == StatusCode::UNAUTHORIZED {
+        delete_device_key(&desktop.home, &identity.host_id);
+        return Ok(false);
+    }
+    if reply.status() != StatusCode::NO_CONTENT {
+        return Ok(false);
+    }
+    save_verified_cookie(webview, desktop, client, url, identity, &reply).await?;
+    Ok(true)
+}
+
 async fn web_session(
     webview: &Webview,
     desktop: &Desktop,
@@ -1196,10 +1482,7 @@ async fn web_session(
     password: Option<&str>,
 ) -> Result<bool> {
     use reqwest::{header, StatusCode};
-    use tauri::webview::Cookie;
 
-    let host = url.host_str().context("缺少主机地址")?;
-    let secure = url.scheme() == "https";
     let cookie_name = session_cookie_name(url);
     let saved = session_cookie(
         webview,
@@ -1211,16 +1494,21 @@ async fn web_session(
     let session = url.join("/_wingmate/session")?;
     let origin = url.origin().ascii_serialization();
     let cookie_header = |token: &str| format!("{cookie_name}={token}");
-    let verify = |token: &str| {
-        client
-            .get(session.clone())
-            .header(header::COOKIE, cookie_header(token))
-            .send()
-    };
     if let Some(cookie) = saved {
-        let reply = verify(&cookie).await?;
+        let header_value = cookie_header(&cookie);
+        let reply = client
+            .get(session)
+            .header(header::COOKIE, &header_value)
+            .header("x-wingmate-host-id", &identity.host_id)
+            .send()
+            .await?;
         if reply.status() == StatusCode::NO_CONTENT {
             check_session_host(&reply, identity)?;
+            if identity.transport != "local" && !has_device_key(&desktop.home, &identity.host_id) {
+                let _ =
+                    ensure_device_key(client, url, &identity.host_id, &header_value, &desktop.home)
+                        .await;
+            }
             return Ok(true);
         }
     }
@@ -1235,7 +1523,7 @@ async fn web_session(
         short_code = code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit());
         client.post(url.join("/?auth")?).body(code.to_owned())
     } else {
-        return Ok(false);
+        return exchange_session(webview, desktop, client, url, identity).await;
     };
     let proof = desktop_proof(&desktop.home, &identity.host_id)?;
     let reply = request
@@ -1259,32 +1547,14 @@ async fn web_session(
         StatusCode::TOO_MANY_REQUESTS => anyhow::bail!("尝试次数过多，请稍后重试"),
         _ => anyhow::bail!("无法完成主机认证"),
     }
-    let cookie = reply
+    if let Some(key) = reply
         .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|value| Cookie::parse(value.to_str().ok()?).ok())
-        .find(|cookie| cookie.name() == cookie_name)
-        .context("主机未返回会话")?;
-    let confirmed = uuid::Uuid::parse_str(cookie.value())?.to_string();
-    let reply = verify(&confirmed).await?;
-    anyhow::ensure!(
-        reply.status() == StatusCode::NO_CONTENT,
-        "主机返回的会话无效"
-    );
-    check_session_host(&reply, identity)?;
-    let cookie = Cookie::build((cookie_name.clone(), confirmed))
-        .domain(host.to_owned())
-        .path("/")
-        .http_only(true)
-        .secure(secure)
-        .same_site(cookie::SameSite::Strict)
-        .max_age(cookie::time::Duration::days(30))
-        .build();
-    with_cookie_store(webview, &desktop.window_label, move |main| {
-        main.set_cookie(cookie)
-    })
-    .await?;
+        .get("x-wingmate-device-key")
+        .and_then(|value| value.to_str().ok())
+    {
+        store_device_key(&desktop.home, &identity.host_id, key);
+    }
+    save_verified_cookie(webview, desktop, client, url, identity, &reply).await?;
     Ok(true)
 }
 
@@ -1464,7 +1734,8 @@ pub(super) async fn connect_remote(
         if let Some(host) =
             saved.filter(|host| mode == Some(WebChoice::Auto) && host.advertised.is_some())
         {
-            candidates = routes::candidates(host, "", false)
+            let has_key = has_device_key(&desktop.home, &host.host_id);
+            candidates = routes::candidates(host, "", false, has_key)
                 .into_iter()
                 .filter_map(|route| route.url())
                 .collect();

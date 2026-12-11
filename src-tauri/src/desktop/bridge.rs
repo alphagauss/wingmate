@@ -120,6 +120,7 @@ pub(super) fn expose(
                 dshCommand: canRegisterDsh ? enabled => invoke('dsh_command', {{ instance, enabled }}) : undefined,
                 share: command => invoke('local_share', {{ command, instance }}),
                 connectionHistory: () => invoke('connection_history', {{ instance }}),
+                probeHostRoutes: hostId => invoke('probe_host_routes', {{ hostId, instance }}),
                 forgetHost: key => invoke('forget_host', {{ key, instance }}),
                 connectRemote: (link, password, requested, expectedHostId, mode) => invoke('connect_remote', {{ link, password, requested, expectedHostId, mode, instance }}),
                 transportProfiles: () => invoke('transport_profiles', {{ instance }}),

@@ -592,6 +592,7 @@ macro_rules! desktop_commands {
             remote::scan_lan,
             remote::cancel_lan_scan,
             remote::connection_history,
+            remote::probe_host_routes,
             remote::forget_host,
             remote::transport_status,
             remote::enter_ready_transport,

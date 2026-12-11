@@ -482,6 +482,27 @@
   #host-routes {
     margin-top: 6px;
   }
+  .unreachable-routes {
+    margin-top: 4px;
+  }
+  .unreachable-routes > summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+    user-select: none;
+  }
+  .unreachable-route-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+    opacity: 0.72;
+  }
+  .route-hint {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
   #current {
     margin-bottom: 9px;
     overflow-wrap: anywhere;

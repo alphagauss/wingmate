@@ -1461,25 +1461,124 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  function SavedHostRow({ host, busy, removing, routeName, select, remove }) {
+  function SavedHostRow({
+    bridge,
+    host,
+    busy,
+    removing,
+    routeName,
+    select,
+    remove,
+  }) {
     const [open, setOpen] = useState(false);
+    const [unreachableOpen, setUnreachableOpen] = useState(false);
+    const [probed, setProbed] = useState(null);
+    const [probing, setProbing] = useState(false);
+    const probeRequest = useRef(0);
     const [primary] = host.routes;
-    const routes = host.routes.map((route) => ({
-      ...route,
-      mode: host.advertised?.find((item) => item.origin === route.origin)?.kind,
-    }));
-    for (const item of host.advertised || []) {
-      if (!routes.some((route) => route.origin === item.origin))
-        routes.push({
+    const nonWebRoutes = host.routes.filter((route) => route.kind !== 'web');
+    const advertisedKey = JSON.stringify(host.advertised || []);
+
+    useEffect(() => {
+      if (!open || !bridge?.probeHostRoutes) return;
+      const id = ++probeRequest.current;
+      setProbing(true);
+      bridge
+        .probeHostRoutes(host.host_id)
+        .then((items) => {
+          if (id === probeRequest.current) {
+            setProbed(items);
+            setProbing(false);
+          }
+        })
+        .catch(() => {
+          if (id === probeRequest.current) {
+            setProbed(null);
+            setProbing(false);
+          }
+        });
+      return () => {
+        probeRequest.current++;
+      };
+    }, [open, bridge, host.host_id, advertisedKey]);
+
+    const fallbackWebRoutes = host.routes
+      .filter((route) => route.kind === 'web')
+      .map((route) => {
+        const adv = host.advertised?.find(
+          (item) => item.origin === route.origin,
+        );
+        return {
+          ...route,
+          mode: adv?.kind,
+          interface_kind: adv?.interface_kind,
+          can_exchange: true,
+          reachable: true,
+        };
+      });
+    const probedWeb = probed
+      ? probed.map((item) => ({
           kind: 'web',
           mode: item.kind,
           origin: item.origin,
-          unpaired: true,
-        });
-    }
+          interface_kind: item.interface_kind,
+          reachable: item.reachable,
+          can_exchange: item.can_exchange,
+        }))
+      : fallbackWebRoutes;
+    const reachableRoutes = [
+      ...probedWeb.filter((route) => route.reachable),
+      ...nonWebRoutes,
+    ];
+    const unreachableRoutes = probed
+      ? probedWeb.filter((route) => !route.reachable)
+      : [];
     const name =
       host.name || primary.origin || primary.address || primary.distro;
-    const routeSummary = [...new Set(routes.map(routeName))].join(' · ');
+    const summaryRoutes = [
+      ...host.routes.map((route) => ({
+        ...route,
+        mode: host.advertised?.find((item) => item.origin === route.origin)
+          ?.kind,
+      })),
+    ];
+    const routeSummary = [...new Set(summaryRoutes.map(routeName))].join(' · ');
+
+    function renderRouteItem(route) {
+      const endpoint = route.origin || route.address || route.distro;
+      const needsPair = route.kind === 'web' && route.can_exchange === false;
+      const nicLabel =
+        route.mode === 'lan' ||
+        (route.kind === 'web' && !route.origin?.startsWith('https:'))
+          ? lanKindLabels[route.interface_kind] || ''
+          : '';
+      return (
+        <div
+          key={route.origin || route.profile_id || route.distro}
+          className="wm-route-item"
+        >
+          <div className="wm-route-meta">
+            <Tag tone="neutral">
+              {nicLabel
+                ? `${routeName(route)} · ${nicLabel}`
+                : routeName(route)}
+            </Tag>
+            {needsPair && <Tag tone="warning">需配对</Tag>}
+            <code className="wm-code">{endpoint}</code>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || removing}
+            onClick={() =>
+              select(route, host.host_id, needsPair ? 'pair' : 'exact')
+            }
+          >
+            {needsPair ? '配对' : '连接'}
+          </Button>
+        </div>
+      );
+    }
 
     return (
       <div
@@ -1517,37 +1616,26 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             <CopyButton value={host.host_id}>
               复制主机 ID · {host.host_id.slice(0, 8)}
             </CopyButton>
-            <div className="wm-route-list">
-              {routes.map((route) => {
-                const endpoint = route.origin || route.address || route.distro;
-                return (
-                  <div
-                    key={route.origin || route.profile_id || route.distro}
-                    className="wm-route-item"
-                  >
-                    <div className="wm-route-meta">
-                      <Tag tone="neutral">{routeName(route)}</Tag>
-                      {route.unpaired && <Tag tone="warning">需配对</Tag>}
-                      <code className="wm-code">{endpoint}</code>
-                    </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy || removing}
-                      onClick={() =>
-                        select(
-                          route,
-                          host.host_id,
-                          route.unpaired ? 'pair' : 'exact',
-                        )
-                      }
-                    >
-                      {route.unpaired ? '配对' : '连接'}
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
+            {probing && <span className="wm-muted">正在检测可用入口…</span>}
+            {reachableRoutes.length > 0 ? (
+              <div className="wm-route-list">
+                {reachableRoutes.map(renderRouteItem)}
+              </div>
+            ) : (
+              !probing && <span className="wm-muted">当前没有可达入口</span>
+            )}
+            {unreachableRoutes.length > 0 && (
+              <DisclosureSection
+                variant="inline"
+                title={`暂不可达（${unreachableRoutes.length}）`}
+                open={unreachableOpen}
+                onToggle={() => setUnreachableOpen((prev) => !prev)}
+              >
+                <div className="wm-route-list">
+                  {unreachableRoutes.map(renderRouteItem)}
+                </div>
+              </DisclosureSection>
+            )}
           </DisclosureSection>
         </SettingRow>
       </div>
@@ -1640,6 +1728,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           {hosts.map((host) => (
             <SavedHostRow
               key={host.host_id}
+              bridge={bridge}
               host={host}
               busy={busy}
               removing={removing}
