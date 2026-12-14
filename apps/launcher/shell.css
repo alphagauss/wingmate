@@ -138,8 +138,12 @@ body.wm-page-center {
   display: grid;
   place-items: center;
   min-height: 100dvh;
-  padding: calc(32px + var(--wingmate-titlebar-height, 0px)) 24px
-    calc(40px + env(safe-area-inset-bottom, 0px));
+  padding: calc(24px + var(--wingmate-titlebar-height, 0px)) 24px
+    calc(
+      64px +
+      var(--wingmate-titlebar-height, 0px) +
+      env(safe-area-inset-bottom, 0px)
+    );
 }
 
 /* 流式单栏画布（我的主机列表页） */
@@ -157,25 +161,25 @@ body.wm-page-flow {
   gap: 20px;
 }
 
-/* 开放画布单任务容器（启动页、密码登录、配对页）：去外框直落画布 */
+/* 开放画布单任务容器（启动页、密码登录、配对页）：全状态统一居中对称 */
 .wm-stage {
-  width: min(100%, 420px);
+  width: min(100%, 400px);
   padding: 4px 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  align-items: center;
+  text-align: center;
+  gap: 20px;
   min-width: 0;
 }
 
 .wm-stage-wide {
-  width: min(100%, 460px);
+  width: min(100%, 440px);
 }
 
-/* 极简过渡态：与 DSH 官方 boot 启动屏同频 */
+/* 极简过渡态：与 DSH 官方 boot 启动屏同频，与常态共享居中品牌骨架避免跳变 */
 .wm-stage[data-surface="minimal"] {
   width: min(100%, 380px);
-  align-items: center;
-  text-align: center;
   gap: 18px;
 }
 
@@ -222,8 +226,20 @@ body.wm-page-flow {
 .wm-brand-logo {
   display: block;
   flex: none;
-  width: 36px;
-  height: 36px;
+  width: 38px;
+  height: auto;
+}
+
+html[data-wingmate-home-titlebar="dark"] .wm-brand-logo,
+html[data-theme="dark"] .wm-brand-logo {
+  filter: brightness(1.24) saturate(1.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-wingmate-home-titlebar="light"]):not([data-theme="light"])
+    .wm-brand-logo {
+    filter: brightness(1.24) saturate(1.06);
+  }
 }
 
 .wm-brand-name {
@@ -235,24 +251,29 @@ body.wm-page-flow {
   color: var(--dsw-alias-label-primary);
 }
 
-.wm-stage[data-surface="minimal"] .wm-brand {
-  justify-content: center;
-}
-
-.wm-stage[data-surface="minimal"] .wm-brand-id {
+.wm-stage .wm-brand {
   flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
 }
 
-.wm-stage[data-surface="minimal"] .wm-brand-logo {
-  width: 52px;
-  height: 52px;
+.wm-stage .wm-brand-id {
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
 }
 
-.wm-stage[data-surface="minimal"] .wm-brand-name {
+.wm-stage .wm-brand-logo {
+  width: 56px;
+  height: auto;
+}
+
+.wm-stage .wm-brand-name {
   font-size: 20px;
   line-height: 28px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
 }
 
 /* 标题与副文案 */
@@ -261,6 +282,15 @@ body.wm-page-flow {
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+}
+
+.wm-stage .wm-heading-block {
+  align-items: center;
+  width: 100%;
+}
+
+.wm-stage .wm-subtitle {
+  max-width: 34ch;
 }
 
 .wm-title {
@@ -363,6 +393,10 @@ body.wm-page-flow {
   color: var(--dsw-alias-label-secondary);
 }
 
+.wm-stage .wm-host-pill {
+  align-self: center;
+}
+
 .wm-host-pill-name {
   min-width: 0;
   overflow: hidden;
@@ -448,6 +482,10 @@ body.wm-page-flow {
   background: var(--dsw-alias-border-l2);
 }
 
+.wm-stage .wm-progress-track {
+  width: min(100%, 280px);
+}
+
 .wm-progress-fill {
   position: absolute;
   inset: 0;
@@ -485,6 +523,11 @@ body.wm-page-flow {
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+}
+
+.wm-stage .wm-form {
+  width: 100%;
+  text-align: left;
 }
 
 .wm-field {
@@ -778,9 +821,18 @@ body.wm-page-flow {
   display: none;
 }
 
+.wm-stage > .wm-alert {
+  width: 100%;
+  text-align: center;
+}
+
 /* 折叠诊断详情 */
 .wm-disclosure {
   min-width: 0;
+}
+
+.wm-stage .wm-disclosure {
+  width: 100%;
 }
 
 .wm-disclosure summary {
@@ -794,6 +846,10 @@ body.wm-page-flow {
   font-weight: 500;
   color: var(--dsw-alias-label-secondary);
   transition: color var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+
+.wm-stage .wm-disclosure summary {
+  justify-content: center;
 }
 
 .wm-disclosure summary::-webkit-details-marker {
@@ -822,6 +878,10 @@ body.wm-page-flow {
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+}
+
+.wm-stage .wm-disclosure-body {
+  text-align: left;
 }
 
 .wm-code-block {
@@ -910,23 +970,31 @@ body.wm-page-flow {
 /* 窄屏移动端适配（390px 基线） */
 @media (max-width: 480px) {
   body.wm-page-center {
-    padding: calc(24px + var(--wingmate-titlebar-height, 0px)) 24px
-      calc(32px + env(safe-area-inset-bottom, 0px));
+    padding: calc(20px + var(--wingmate-titlebar-height, 0px)) 24px
+      calc(40px + env(safe-area-inset-bottom, 0px));
   }
   body.wm-page-flow {
     padding: calc(20px + var(--wingmate-titlebar-height, 0px)) 16px
       calc(24px + env(safe-area-inset-bottom, 0px));
   }
   .wm-stage {
-    gap: 20px;
+    gap: 18px;
   }
   .wm-brand-logo {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: auto;
+  }
+  .wm-stage .wm-brand-logo {
+    width: 48px;
+    height: auto;
   }
   .wm-brand-name {
     font-size: 17px;
     line-height: 24px;
+  }
+  .wm-stage .wm-brand-name {
+    font-size: 19px;
+    line-height: 26px;
   }
   .wm-card {
     padding: 20px;

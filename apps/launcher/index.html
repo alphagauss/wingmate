@@ -31,6 +31,7 @@
     .launcher-status {
       display: flex;
       align-items: center;
+      justify-content: center;
       gap: 10px;
       min-width: 0;
     }
@@ -47,22 +48,38 @@
     .launcher-body {
       display: flex;
       flex-direction: column;
+      align-items: center;
       gap: 8px;
+      width: 100%;
       min-width: 0;
     }
     .launcher-actions-wrap {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      margin-top: 4px;
+    }
+    .launcher-actions-wrap .wm-actions {
+      justify-content: center;
+      gap: 10px;
+    }
+    .launcher-actions-wrap .wm-btn {
+      min-width: 112px;
     }
     .launcher-copy-row {
       display: flex;
       justify-content: flex-end;
     }
     @media (max-width: 480px) {
+      .launcher-actions-wrap .wm-actions {
+        width: 100%;
+      }
       .launcher-actions-wrap .wm-btn {
         flex: 1 1 132px;
+        min-width: 0;
       }
     }
     </style>
@@ -78,8 +95,8 @@
           <img
             class="wm-brand-logo"
             src="/_wingmate/logo.svg"
-            width="36"
-            height="36"
+            width="56"
+            height="33"
             alt=""
           >
           <h1 class="wm-brand-name">Wingmate</h1>

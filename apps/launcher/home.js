@@ -136,9 +136,12 @@ window.renderWingmateHome = ({
     } else if (desktopUpdate || idleUpdate) {
       setButtonVariant(continueButton, 'outline');
       setButtonVariant(showRestart, 'primary');
+      if (update.firstElementChild !== showRestart) update.prepend(showRestart);
     } else {
       setButtonVariant(continueButton, 'primary');
       setButtonVariant(showRestart, 'outline');
+      if (update.firstElementChild !== continueButton)
+        update.prepend(continueButton);
     }
   }
   if (updateNeedsConfirmation) {
@@ -175,7 +178,7 @@ window.renderWingmateHome = ({
   } else if (error !== null || retry) {
     setBadge('启动异常', 'danger');
   } else if (actions === 'start') {
-    setBadge('后台已停止');
+    setBadge('');
   } else if (waiting) {
     setBadge('处理中', 'accent');
   } else {
