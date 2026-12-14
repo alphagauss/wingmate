@@ -12,6 +12,8 @@ import {
 import type { BuildResult, Project, UninstallResult } from './projects.ts';
 import {
   describeUninstallOutcome,
+  formatCompletedTime,
+  formatDuration,
   postDevtoolsAction,
   registerAndBuildProject,
 } from './client-actions.ts';
@@ -44,8 +46,18 @@ type Context = {
 };
 type Row = Project & { building: boolean; latestLine?: string };
 type OperationReport =
-  | { kind: 'build'; value: BuildResult }
-  | { kind: 'uninstall'; value: UninstallResult };
+  | {
+      kind: 'build';
+      value: BuildResult;
+      completedAt: number;
+      durationMs: number;
+    }
+  | {
+      kind: 'uninstall';
+      value: UninstallResult;
+      completedAt: number;
+      durationMs: number;
+    };
 type DevtoolsCache = {
   rows?: Row[];
   directory: string;
@@ -82,6 +94,24 @@ function ProjectIcon({ size = 18 }: { size?: number }) {
     >
       <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
       <path d="m9 11-3 3 3 3m6-6 3 3-3 3" />
+    </svg>
+  );
+}
+
+function CloseIcon({ size = 14 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
 }
@@ -128,6 +158,11 @@ export function apply(ctx: Context) {
     function setReport(next: OperationReport | undefined) {
       cache.report = next;
       setReportState(next);
+    }
+
+    function clearReport() {
+      setLogOpen(false);
+      setReport(undefined);
     }
 
     async function load(signal?: AbortSignal, quiet = false) {
@@ -185,8 +220,8 @@ export function apply(ctx: Context) {
       current.current = controller;
       setBusy(target || action);
       setError('');
-      setLogOpen(false);
-      setReport(undefined);
+      clearReport();
+      let startedAt = performance.now();
       try {
         if (action === 'register') {
           const { report } = await registerAndBuildProject({
@@ -197,9 +232,15 @@ export function apply(ctx: Context) {
               setDirectory('');
               setBusy(project.name);
               await load(controller.signal, true);
+              startedAt = performance.now();
             },
           });
-          setReport({ kind: 'build', value: report });
+          setReport({
+            kind: 'build',
+            value: report,
+            completedAt: Date.now(),
+            durationMs: Math.max(0, performance.now() - startedAt),
+          });
           await load(controller.signal, true);
           return;
         }
@@ -207,10 +248,22 @@ export function apply(ctx: Context) {
           { action, name: target! },
           controller.signal,
         );
+        const completedAt = Date.now();
+        const durationMs = Math.max(0, performance.now() - startedAt);
         if (action === 'build')
-          setReport({ kind: 'build', value: value as BuildResult });
+          setReport({
+            kind: 'build',
+            value: value as BuildResult,
+            completedAt,
+            durationMs,
+          });
         if (action === 'uninstall')
-          setReport({ kind: 'uninstall', value: value as UninstallResult });
+          setReport({
+            kind: 'uninstall',
+            value: value as UninstallResult,
+            completedAt,
+            durationMs,
+          });
         await load(controller.signal, true);
       } catch (cause) {
         setError(
@@ -377,48 +430,76 @@ export function apply(ctx: Context) {
           </p>
         )}
         {report?.kind === 'build' && (
-          <section className="wingmate-devtools-report" aria-live="polite">
-            <div className="wingmate-devtools-heading">
-              <h3>更新结果</h3>
-              <div className="wingmate-devtools-actions">
-                <Tag
-                  tone={
-                    report.value.error
-                      ? 'danger'
-                      : report.value.unchanged
-                        ? 'neutral'
-                        : report.value.result?.application === 'applied'
-                          ? 'success'
-                          : 'warning'
-                  }
-                >
-                  {report.value.error
-                    ? (stages[report.value.stage] || report.value.stage) +
-                      '失败'
-                    : report.value.unchanged
-                      ? '内容未变化，无需更新'
-                      : outcomes[report.value.result?.application || ''] ||
-                        '请检查安装结果'}
-                </Tag>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setLogOpen(true)}
-                >
-                  查看构建日志
-                </Button>
+          <>
+            <section className="wingmate-devtools-report" aria-live="polite">
+              <div className="wingmate-devtools-report-body">
+                <div className="wingmate-devtools-heading">
+                  <div className="wingmate-devtools-report-summary">
+                    <div className="wingmate-devtools-title-group">
+                      <h3>更新结果</h3>
+                      <span className="wingmate-devtools-report-name">
+                        {report.value.name}
+                      </span>
+                    </div>
+                    <div className="wingmate-devtools-report-meta">
+                      <span>
+                        更新于 {formatCompletedTime(report.completedAt)}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>耗时 {formatDuration(report.durationMs)}</span>
+                    </div>
+                  </div>
+                  <div className="wingmate-devtools-actions">
+                    <Tag
+                      tone={
+                        report.value.error
+                          ? 'danger'
+                          : report.value.unchanged
+                            ? 'neutral'
+                            : report.value.result?.application === 'applied'
+                              ? 'success'
+                              : 'warning'
+                      }
+                    >
+                      {report.value.error
+                        ? (stages[report.value.stage] || report.value.stage) +
+                          '失败'
+                        : report.value.unchanged
+                          ? '内容未变化，无需更新'
+                          : outcomes[report.value.result?.application || ''] ||
+                            '请检查安装结果'}
+                    </Tag>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setLogOpen(true)}
+                    >
+                      查看构建日志
+                    </Button>
+                  </div>
+                </div>
+                {report.value.error && (
+                  <p className="wingmate-devtools-error" role="alert">
+                    <StateDot state="error" />
+                    <span>{report.value.error}</span>
+                  </p>
+                )}
+                {report.value.result &&
+                  report.value.result.application !== 'applied' && (
+                    <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
+                  )}
               </div>
-            </div>
-            {report.value.error && (
-              <p className="wingmate-devtools-error" role="alert">
-                <StateDot state="error" />
-                <span>{report.value.error}</span>
-              </p>
-            )}
-            {report.value.result &&
-              report.value.result.application !== 'applied' && (
-                <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
-              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="wingmate-devtools-report-close"
+                icon={<CloseIcon size={14} />}
+                aria-label="清除更新结果"
+                title="清除结果"
+                onClick={clearReport}
+              />
+            </section>
             <Modal
               open={logOpen}
               onClose={() => setLogOpen(false)}
@@ -437,26 +518,47 @@ export function apply(ctx: Context) {
                 {report.value.log || '没有构建输出'}
               </pre>
             </Modal>
-          </section>
+          </>
         )}
         {report?.kind === 'uninstall' &&
           (() => {
             const summary = describeUninstallOutcome(report.value);
             return (
               <section className="wingmate-devtools-report" aria-live="polite">
-                <div className="wingmate-devtools-heading">
-                  <div className="wingmate-devtools-title-group">
-                    <h3>移除结果</h3>
-                    <span className="wingmate-devtools-report-name">
-                      {report.value.name}
-                    </span>
+                <div className="wingmate-devtools-report-body">
+                  <div className="wingmate-devtools-heading">
+                    <div className="wingmate-devtools-report-summary">
+                      <div className="wingmate-devtools-title-group">
+                        <h3>移除结果</h3>
+                        <span className="wingmate-devtools-report-name">
+                          {report.value.name}
+                        </span>
+                      </div>
+                      <div className="wingmate-devtools-report-meta">
+                        <span>
+                          完成于 {formatCompletedTime(report.completedAt)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>耗时 {formatDuration(report.durationMs)}</span>
+                      </div>
+                    </div>
+                    <Tag tone={summary.tone}>{summary.label}</Tag>
                   </div>
-                  <Tag tone={summary.tone}>{summary.label}</Tag>
+                  {report.value.result &&
+                    report.value.result.application !== 'applied' && (
+                      <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
+                    )}
                 </div>
-                {report.value.result &&
-                  report.value.result.application !== 'applied' && (
-                    <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
-                  )}
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="wingmate-devtools-report-close"
+                  icon={<CloseIcon size={14} />}
+                  aria-label="清除移除结果"
+                  title="清除结果"
+                  onClick={clearReport}
+                />
               </section>
             );
           })()}

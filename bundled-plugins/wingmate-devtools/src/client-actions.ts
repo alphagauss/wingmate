@@ -67,3 +67,41 @@ export function describeUninstallOutcome(result: UninstallResult): {
       return { tone: 'warning', label: '请检查卸载结果' };
   }
 }
+
+function pad2(value: number): string {
+  return String(value).padStart(2, '0');
+}
+
+export function formatCompletedTime(
+  timestamp: number,
+  now: number = Date.now(),
+): string {
+  const date = new Date(timestamp);
+  const clock = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
+  const current = new Date(now);
+  const sameDay =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate();
+  if (sameDay) return clock;
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${clock}`;
+}
+
+export function formatDuration(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return '0ms';
+  const roundedMs = Math.round(durationMs);
+  if (roundedMs < 1000) return `${roundedMs}ms`;
+  const tenths = Math.round(roundedMs / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const totalSeconds = Math.round(roundedMs / 1000);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    const parts = [`${hours}h`];
+    if (minutes > 0 || seconds > 0) parts.push(`${minutes}m`);
+    if (seconds > 0) parts.push(`${seconds}s`);
+    return parts.join(' ');
+  }
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+}

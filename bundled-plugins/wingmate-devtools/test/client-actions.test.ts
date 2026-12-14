@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   describeUninstallOutcome,
+  formatCompletedTime,
+  formatDuration,
   postDevtoolsAction,
   registerAndBuildProject,
 } from '../src/client-actions.ts';
@@ -193,4 +195,25 @@ test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
     }),
     { tone: 'warning', label: '卸载已取消，已保留关联' },
   );
+});
+
+test('formatCompletedTime 当天仅显示时分秒，跨天补充月日', () => {
+  const now = new Date(2026, 11, 14, 16, 10, 0).getTime();
+  const sameDay = new Date(2026, 11, 14, 9, 5, 7).getTime();
+  const previousDay = new Date(2026, 11, 13, 23, 59, 58).getTime();
+  assert.equal(formatCompletedTime(sameDay, now), '09:05:07');
+  assert.equal(formatCompletedTime(previousDay, now), '12-13 23:59:58');
+});
+
+test('formatDuration 按毫秒、秒、分钟与小时格式化耗时', () => {
+  assert.equal(formatDuration(-5), '0ms');
+  assert.equal(formatDuration(Number.NaN), '0ms');
+  assert.equal(formatDuration(0), '0ms');
+  assert.equal(formatDuration(420), '420ms');
+  assert.equal(formatDuration(999.6), '1.0s');
+  assert.equal(formatDuration(3440), '3.4s');
+  assert.equal(formatDuration(59_950), '1m');
+  assert.equal(formatDuration(65_400), '1m 5s');
+  assert.equal(formatDuration(3_600_000), '1h');
+  assert.equal(formatDuration(3_725_000), '1h 2m 5s');
 });

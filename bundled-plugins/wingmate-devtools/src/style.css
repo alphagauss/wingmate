@@ -221,12 +221,56 @@
 
 .wingmate-devtools-report {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 12px;
   padding: 16px 20px;
   border: 0.5px solid var(--dsw-alias-settings-card-stroke);
   border-radius: var(--dsw-radius-xl);
   background: var(--dsw-alias-settings-card-fill);
+}
+
+.wingmate-devtools-report-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wingmate-devtools-report-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.wingmate-devtools-report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wingmate-devtools .wingmate-devtools-report-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@media (hover: hover) {
+  .wingmate-devtools .wingmate-devtools-report-close:hover {
+    color: var(--dsw-alias-label-primary);
+  }
 }
 
 .wingmate-devtools-log-modal {
@@ -289,5 +333,10 @@
   }
   .wingmate-devtools button {
     min-height: 36px;
+  }
+  .wingmate-devtools .wingmate-devtools-report-close {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
   }
 }
