@@ -33,7 +33,7 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
 ## 插件 UI 与动效
 
 - 先按目标 DSH 版本找最接近的官方界面。设置项对照设置页，插件详情对照内置插件详情；从对应发布 tag 的 [UI/UX 指引](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/.agents/skills/dsh-client-ui-ux/SKILL.md)和[组件目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-primitives/README.zh.md#component-catalog)确认可用接口。链接以本模板当前版本为例，升级时切换到目标 tag。
-- DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供需要的控件和主题回退。
+- DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
 - 动效只用于明确的操作反馈、状态提示或空间关系，复用宿主时长与缓动 token（`--ds-transition-duration*`、`--ds-ease-in-out`）。列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。自定义过渡应能说明它表达的状态变化，并在 `prefers-reduced-motion: reduce` 下直接提交最终布局与静态反馈。
 - 持续动画以及展开、折叠、切换等过渡优先复用已绘制内容，在稳定外壳上仅过渡 `transform`、`opacity`（或有界裁剪揭示），保持内部文字、图形与内容尺寸稳定；注意仅使用这些属性、CSS 动画或现成封装本身并不自动保证低开销。
 - 布局提交与视觉过渡分离。展开/折叠、面板或详情切换在状态边界一次提交真实尺寸，不对容器逐帧过渡 `height`、`width`、`max-height`、`flex-grow`、`padding`、`margin` 等会触发重排和整块重绘的布局属性，也不缩放文字或克隆昂贵内容树来模拟过渡（动画很短或列表已虚拟化均不能豁免）。涉及长内容的揭示过渡时，将范围限制在当前可见滚动视口内；过渡期间滚动导致边界失效时立即结束动画并呈现完整内容。
