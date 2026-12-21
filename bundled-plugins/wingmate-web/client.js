@@ -17,6 +17,7 @@ window.__ModuleLoader__.load({
       createElement: h,
       useEffect,
       useLayoutEffect,
+      useRef,
       useState,
       useSyncExternalStore,
     } = react;
@@ -64,6 +65,45 @@ window.__ModuleLoader__.load({
     function subscribe(update) {
       window.addEventListener(bridgeEvent, update);
       return () => window.removeEventListener(bridgeEvent, update);
+    }
+
+    function NativeDirectoryFlow(props) {
+      const { open, pick } = props;
+      const armed = useRef(false);
+      const outcome = useRef(props);
+      outcome.current = props;
+      const alive = useRef(true);
+
+      useEffect(() => {
+        alive.current = true;
+        return () => {
+          alive.current = false;
+        };
+      }, []);
+
+      useEffect(() => {
+        if (!open) {
+          armed.current = false;
+          return;
+        }
+        if (armed.current) return;
+        armed.current = true;
+        pick().then(
+          (path) => {
+            if (!alive.current) return;
+            if (path === null || path === undefined) outcome.current.onCancel();
+            else outcome.current.onPicked(path);
+          },
+          (reason) => {
+            if (!alive.current) return;
+            outcome.current.onError(
+              reason instanceof Error ? reason.message : String(reason),
+            );
+          },
+        );
+      }, [open, pick]);
+
+      return null;
     }
 
     function RegistrationRow({
@@ -1079,6 +1119,65 @@ window.__ModuleLoader__.load({
               unregister?.();
             };
           }, 'Wingmate window titlebar');
+          ctx.effect(() => {
+            let unregister;
+            const registerDirectoryPicker = () => {
+              const bridge = getBridge();
+              if (!bridge?.pickWorkspaceDirectory || unregister) return;
+              const pick = () => {
+                const translated = ctx.get('locale')?.bind('directory-browser')(
+                  'browser.title',
+                );
+                const title =
+                  translated && translated !== 'browser.title'
+                    ? translated
+                    : '选择工作区目录';
+                return bridge.pickWorkspaceDirectory(title);
+              };
+              const injected = () => ({ pick });
+              unregister = ctx.slots.inject(
+                'conversation.hero.workspace.directoryFlow',
+                () =>
+                  ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
+                    ctx.slots.inject(
+                      'workspace.picker.directoryFlow',
+                      function* () {
+                        yield ctx.slots.register(
+                          {
+                            name: 'conversation.hero.workspace.directoryFlow',
+                            priority: -1,
+                            inject: injected,
+                          },
+                          NativeDirectoryFlow,
+                        );
+                        yield ctx.slots.register(
+                          {
+                            name: 'sidebar.workspaces.directoryFlow',
+                            priority: -1,
+                            inject: injected,
+                          },
+                          NativeDirectoryFlow,
+                        );
+                        yield ctx.slots.register(
+                          {
+                            name: 'workspace.picker.directoryFlow',
+                            priority: -1,
+                            inject: injected,
+                          },
+                          NativeDirectoryFlow,
+                        );
+                      },
+                    ),
+                  ),
+              );
+            };
+            window.addEventListener(bridgeEvent, registerDirectoryPicker);
+            registerDirectoryPicker();
+            return () => {
+              window.removeEventListener(bridgeEvent, registerDirectoryPicker);
+              unregister?.();
+            };
+          }, 'Wingmate native directory picker');
           registerSettings();
         }
         ctx.effect(

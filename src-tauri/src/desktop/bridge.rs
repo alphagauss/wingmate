@@ -1,7 +1,152 @@
 use super::Desktop;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, Url, Webview, WebviewWindow};
+use tokio::sync::{Mutex, MutexGuard};
 use wingmate_launcher::integration::{dsh_command as cli, login_startup as startup};
+
+const DEFAULT_PICKER_TITLE: &str = "选择工作区目录";
+
+fn try_acquire_picker() -> Option<MutexGuard<'static, ()>> {
+    static PICKER: Mutex<()> = Mutex::const_new(());
+    PICKER.try_lock().ok()
+}
+
+#[tauri::command]
+pub(super) async fn pick_workspace_directory(
+    webview: Webview,
+    desktop: tauri::State<'_, Arc<Desktop>>,
+    instance: String,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
+    let url = desktop.main_url(&webview)?;
+    desktop
+        .connection
+        .lock()
+        .unwrap()
+        .connected_workspace(&url, &instance)?;
+    let Some(_guard) = try_acquire_picker() else {
+        return Ok(None);
+    };
+    let title = title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_PICKER_TITLE)
+        .to_owned();
+    let picked = pick_folder_dialog(&webview.window(), title).await?;
+    let current_url = match desktop.main_url(&webview) {
+        Ok(url) => url,
+        Err(_) => return Ok(None),
+    };
+    if desktop
+        .connection
+        .lock()
+        .unwrap()
+        .connected_workspace(&current_url, &instance)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    picked
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "所选目录路径包含无法识别的字符".to_owned())
+        })
+        .transpose()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn pick_folder_dialog(
+    parent: &tauri::Window,
+    title: String,
+) -> Result<Option<PathBuf>, String> {
+    Ok(rfd::AsyncFileDialog::new()
+        .set_parent(parent)
+        .set_title(title)
+        .pick_folder()
+        .await
+        .map(|handle| handle.path().to_path_buf()))
+}
+
+#[cfg(target_os = "macos")]
+async fn pick_folder_dialog(
+    parent: &tauri::Window,
+    title: String,
+) -> Result<Option<PathBuf>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let window = parent.clone();
+    parent
+        .run_on_main_thread(move || {
+            if window.ns_window().is_err() {
+                let _ = tx.send(Err("无法访问当前桌面窗口".into()));
+                return;
+            }
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_parent(&window)
+                .set_title(title)
+                .set_can_create_directories(true)
+                .pick_folder();
+            tauri::async_runtime::spawn(async move {
+                let _ = tx.send(Ok(dialog.await.map(|handle| handle.path().to_path_buf())));
+            });
+        })
+        .map_err(|error| format!("无法打开系统目录选择器：{error}"))?;
+    rx.await.map_err(|_| "目录选择已中断".to_owned())?
+}
+
+#[cfg(target_os = "linux")]
+async fn pick_folder_dialog(
+    parent: &tauri::Window,
+    title: String,
+) -> Result<Option<PathBuf>, String> {
+    use gtk::prelude::*;
+    use gtk::{FileChooserAction, FileChooserNative, ResponseType};
+    use std::{cell::RefCell, rc::Rc};
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let window = parent.clone();
+    parent
+        .run_on_main_thread(move || {
+            let Ok(parent) = window.gtk_window() else {
+                let _ = tx.send(Err("无法访问当前桌面窗口".into()));
+                return;
+            };
+            let dialog = FileChooserNative::builder()
+                .transient_for(&parent)
+                .modal(true)
+                .action(FileChooserAction::SelectFolder)
+                .title(&title)
+                .build();
+            let state = Rc::new(RefCell::new(Some((tx, dialog.clone()))));
+            let on_parent_destroy = state.clone();
+            let destroy_handler = Rc::new(RefCell::new(None));
+            let destroy_handler_for_response = destroy_handler.clone();
+            let parent_for_response = parent.clone();
+            let parent_destroy_id = parent.connect_destroy(move |_| {
+                if let Some((tx, dialog)) = on_parent_destroy.borrow_mut().take() {
+                    dialog.destroy();
+                    let _ = tx.send(Ok(None));
+                }
+            });
+            *destroy_handler.borrow_mut() = Some(parent_destroy_id);
+            dialog.connect_response(move |dialog, response| {
+                if let Some(handler_id) = destroy_handler_for_response.borrow_mut().take() {
+                    parent_for_response.disconnect(handler_id);
+                }
+                if let Some((tx, held)) = state.borrow_mut().take() {
+                    let picked = (response == ResponseType::Accept)
+                        .then(|| dialog.filename())
+                        .flatten();
+                    held.destroy();
+                    let _ = tx.send(Ok(picked));
+                }
+            });
+            dialog.show();
+        })
+        .map_err(|error| format!("无法打开系统目录选择器：{error}"))?;
+    rx.await.map_err(|_| "目录选择已中断".to_owned())?
+}
 
 #[tauri::command]
 pub(super) fn open_dsh_home(
@@ -116,6 +261,7 @@ pub(super) fn expose(
                 dshHome,
                 dshOrigin,
                 openDshHome: dshHome ? () => invoke('open_dsh_home', {{ instance }}) : undefined,
+                pickWorkspaceDirectory: title => invoke('pick_workspace_directory', {{ instance, title }}),
                 loginStartup: canRegisterStartup ? enabled => invoke('login_startup', {{ instance, enabled }}) : undefined,
                 dshCommand: canRegisterDsh ? enabled => invoke('dsh_command', {{ instance, enabled }}) : undefined,
                 share: command => invoke('local_share', {{ command, instance }}),
@@ -145,4 +291,18 @@ pub(super) fn expose(
             window.dispatchEvent(new Event('wingmate:backend-bridge'));
         }})({data})"#
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_requests_do_not_release_the_active_picker() {
+        let active = try_acquire_picker().unwrap();
+        assert!(try_acquire_picker().is_none());
+        assert!(try_acquire_picker().is_none());
+        drop(active);
+        assert!(try_acquire_picker().is_some());
+    }
 }

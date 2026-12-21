@@ -153,7 +153,7 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 配置组合优先使用 DSH 的 patch 和插件接口；代码补丁用于上游尚无扩展点的必要改动，原因和撤销条件放在对应插件文档。以后需要源码构建时，先从受管理的 URL、tag 与 commit 准备干净源码并应用补丁，再把编译包接入运行时组装，不能只修改 `stage` 或被忽略的参考仓库。
 
-Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框。启动配置按[上游的配置示例](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/apps/web/tests/pin-browse-picker.overlay.yml)显式组合网页目录选择器，供同一后台的所有工作台使用。升级时如果上游能识别这种网关部署并默认提供网页选择器，可以撤掉该配置。
+Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框，导致远程和网页端无法使用。启动配置按[上游的配置示例](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/apps/web/tests/pin-browse-picker.overlay.yml)显式组合网页目录选择器，供浏览器、移动端和远程连接工作台使用；本机桌面主工作台由 `wingmate-web` 经桌面桥接以更高优先级覆盖目录选择插槽，直接调用桌面宿主的系统文件夹选择对话框。升级时如果上游能识别这种网关部署并支持按客户端区分交互，可以撤掉该配置或客户端覆盖。
 
 Linux 首次创建默认工作区时，缺少 `xdg-user-dir` 或 Documents 未启用会触发随包补丁，使用 `~/Documents`。补丁保留显式 `documentsDirectory` 和已配置的 XDG 路径，因此 Android 仍使用它的共享工作区挂载点。上游支持可配置的 Documents 回退路径后可移除此补丁。[验证记录](records/2026-11-29-linux-default-workspace.md)
 

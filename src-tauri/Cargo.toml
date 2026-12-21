@@ -39,7 +39,7 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "NSResponder"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData"] }
 
-[target.'cfg(all(not(windows), not(target_os = "linux")))'.dependencies]
+[target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd = { version = "0.17", default-features = false, features = ["gtk3"] }
 
 [target.'cfg(windows)'.dependencies]

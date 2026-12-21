@@ -617,6 +617,7 @@ macro_rules! desktop_commands {
             home_backend,
             manage_backend,
             bridge::open_dsh_home,
+            bridge::pick_workspace_directory,
             bridge::login_startup,
             bridge::dsh_command,
             titlebar::window_chrome,
