@@ -14,7 +14,7 @@ pub fn service_revision() -> Result<String> {
     if let Some((_, hash)) = SERVICE_ARCHIVE {
         Ok(hash.to_owned())
     } else {
-        host::revision(
+        host::cached_revision(
             &Path::new(BINARY_DIRECTORY)
                 .join(format!("wingmate-service{}", std::env::consts::EXE_SUFFIX)),
         )
@@ -39,6 +39,7 @@ impl PreparedBinary {
             file.persist(&self.binary)
                 .map_err(|error| error.error)
                 .with_context(|| format!("无法替换 {}", self.binary.display()))?;
+            host::write_revision_cache(&self.binary, &self.revision);
         }
         Ok(self.binary)
     }
@@ -75,7 +76,7 @@ pub(crate) fn prepare(home: &Path, desktop: bool) -> Result<PreparedBinary> {
     match prepared.binary.symlink_metadata() {
         Ok(metadata) => {
             anyhow::ensure!(metadata.is_file(), "组件路径不是普通文件");
-            if host::revision(&prepared.binary)? == prepared.revision {
+            if host::cached_revision(&prepared.binary)? == prepared.revision {
                 return Ok(prepared);
             }
         }

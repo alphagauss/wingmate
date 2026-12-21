@@ -123,6 +123,49 @@ impl ConnectionState {
         Ok(&state.state)
     }
 
+    fn direct_workspace_target(
+        &self,
+        host: &HostStatus,
+        service_revision: &str,
+        runtime_revision: Option<&str>,
+    ) -> Option<Snapshot> {
+        if self.desktop_update || host.revision != service_revision {
+            return None;
+        }
+        host.business
+            .as_ref()
+            .filter(|state| {
+                state.phase == "running" && state.runtime_revision.as_deref() == runtime_revision
+            })
+            .cloned()
+    }
+
+    fn try_direct_workspace(&mut self, app: &tauri::AppHandle, desktop: &Desktop) -> Option<Url> {
+        if self.desktop_update {
+            return None;
+        }
+        let host = service::host_status(&desktop.home).ok()??;
+        let state = self.direct_workspace_target(
+            &host,
+            &desktop.service_revision,
+            desktop.runtime_revision.as_deref(),
+        )?;
+        let link = service::desktop_session(&desktop.home, &host.instance, &state.instance).ok()?;
+        let url = Url::parse(&link).ok()?;
+        if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.port().is_none() {
+            return None;
+        }
+        let origin = url.origin().ascii_serialization();
+        if !self.authorized_origins.contains(&origin) {
+            bridge::authorize(app, &origin).ok()?;
+            self.authorized_origins.insert(origin.clone());
+        }
+        self.last = Some(RestartTarget::from_status(&host));
+        self.service_update = false;
+        self.view = View::Workspace(Workspace { state, origin });
+        Some(url)
+    }
+
     fn open_workspace(
         &mut self,
         app: &tauri::AppHandle,
@@ -635,11 +678,10 @@ pub fn run(home: PathBuf) -> Result<()> {
     } else {
         "Wingmate"
     };
-    let mut connection = ConnectionState {
+    let connection = ConnectionState {
         desktop_update: desktop_action == "update",
         ..ConnectionState::default()
     };
-    connection.begin_operation();
     let context = tauri::generate_context!();
     let dev_url = context
         .config()
@@ -665,13 +707,28 @@ pub fn run(home: PathBuf) -> Result<()> {
         .setup(move |app| {
             #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
             set_dock_icon()?;
+            // 在初始化 WebView 之前先尝试热启动直连；否则立即并行拉起后台，避免串行等待窗口创建。
+            let initial_url = {
+                let mut current = desktop.connection.lock().unwrap();
+                if let Some(url) = current.try_direct_workspace(app.handle(), &desktop) {
+                    WebviewUrl::External(url)
+                } else {
+                    current.begin_operation();
+                    drop(current);
+                    let startup = match desktop_action.as_str() {
+                        "update" | "reopen" => Operation::Inspect,
+                        _ => Operation::Start,
+                    };
+                    desktop.submit(app.handle().clone(), startup);
+                    WebviewUrl::App("index.html".into())
+                }
+            };
             let page_load = desktop.clone();
             let popup_app = app.handle().clone();
             let label = desktop.window_label.as_str();
             let size = window_state::DEFAULT_SIZE;
             let home_url = serde_json::to_string(desktop.page.url().as_str())?;
-            let window =
-                WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
+            let window = WebviewWindowBuilder::new(app, label, initial_url)
                     .initialization_script(format!(
                         "if (window === window.top && location.href === {home_url}) window.__WINGMATE_LOCAL_HOME__ = true;"
                     ))
@@ -776,11 +833,6 @@ pub fn run(home: PathBuf) -> Result<()> {
                 }
                 _ => {}
             });
-            let startup = match desktop_action.as_str() {
-                "update" | "reopen" => Operation::Inspect,
-                _ => Operation::Start,
-            };
-            desktop.submit(handle.clone(), startup);
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(2));
                 // 有子 WebView 时，get_webview_window 会漏掉仍然打开的主窗口。
@@ -1335,5 +1387,45 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn direct_workspace_only_applies_to_running_up_to_date_backend() {
+        let state = ConnectionState::default();
+        let mut running = snapshot("active", "running");
+        running.runtime_revision = Some("rt-1".into());
+        let ok_host = host(Some(running.clone()));
+
+        assert_eq!(
+            state
+                .direct_workspace_target(&ok_host, SERVICE, Some("rt-1"))
+                .map(|item| item.instance),
+            Some("active".into())
+        );
+
+        // 服务、运行包或桌面有待更新组件时必须走首页更新提示。
+        assert!(state
+            .direct_workspace_target(&ok_host, "newer-service", Some("rt-1"))
+            .is_none());
+        assert!(state
+            .direct_workspace_target(&ok_host, SERVICE, Some("rt-2"))
+            .is_none());
+        let desktop_update = ConnectionState {
+            desktop_update: true,
+            ..ConnectionState::default()
+        };
+        assert!(desktop_update
+            .direct_workspace_target(&ok_host, SERVICE, Some("rt-1"))
+            .is_none());
+
+        // 后台未运行或尚在启动中时不能直连工作台。
+        assert!(state
+            .direct_workspace_target(&host(None), SERVICE, Some("rt-1"))
+            .is_none());
+        let mut starting = running;
+        starting.phase = "starting".into();
+        assert!(state
+            .direct_workspace_target(&host(Some(starting)), SERVICE, Some("rt-1"))
+            .is_none());
     }
 }

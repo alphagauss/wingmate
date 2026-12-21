@@ -133,6 +133,7 @@ pub fn status(home: &Path) -> Result<Option<Snapshot>> {
 
 fn wait_ready(home: &Path, mut child: Option<&mut Child>) -> Result<Snapshot> {
     let deadline = Instant::now() + Duration::from_secs(150);
+    let mut poll_ms = 10u64;
     loop {
         if let Some(child) = child.as_mut() {
             if let Some(exit) = child.try_wait()? {
@@ -158,7 +159,8 @@ fn wait_ready(home: &Path, mut child: Option<&mut Child>) -> Result<Snapshot> {
             Instant::now() < deadline,
             "等待后台启动超时，请检查 service.log"
         );
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms + 5).min(25);
     }
 }
 

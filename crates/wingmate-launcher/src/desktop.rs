@@ -93,11 +93,13 @@ fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()>
     }
     let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut poll_ms = 5u64;
     let result = (|| -> Result<()> {
         while !components::desktop_ready(binary, child.id())? {
             anyhow::ensure!(child.try_wait()?.is_none(), "桌面进程启动失败");
             anyhow::ensure!(Instant::now() < deadline, "桌面组件登记超时");
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms + 5).min(20);
         }
         Ok(())
     })();

@@ -137,6 +137,7 @@ fn start_prepared_host(
         .stderr(Stdio::from(log))
         .spawn()?;
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut poll_ms = 5u64;
     loop {
         anyhow::ensure!(
             child.try_wait()?.is_none(),
@@ -156,7 +157,8 @@ fn start_prepared_host(
             let _ = child.wait();
             anyhow::bail!("管理服务启动超时，请检查 host.log");
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms + 5).min(25);
     }
 }
 
@@ -263,12 +265,14 @@ fn start_local(
         report(StartupStage::Connecting);
         let deadline = Instant::now() + Duration::from_secs(150);
         let mut state = state;
+        let mut poll_ms = 10u64;
         while state.phase == "starting" {
             anyhow::ensure!(
                 Instant::now() < deadline,
                 "等待业务后台就绪超时，请检查 service.log"
             );
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(poll_ms));
+            poll_ms = (poll_ms + 5).min(25);
             state = host::call(&endpoint, "status", None)?
                 .business
                 .context("业务后台已退出")?;

@@ -14,9 +14,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 const PRODUCT: &str = "wingmate-service";
@@ -132,11 +132,18 @@ fn call_local<T: serde::de::DeserializeOwned>(
     path: &str,
     body: &impl Serialize,
 ) -> Result<T> {
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(180))
-        .build()?;
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    let client = match CLIENT.get() {
+        Some(client) => client,
+        None => {
+            let client = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(180))
+                .build()?;
+            CLIENT.get_or_init(|| client)
+        }
+    };
     let response = client
         .post(format!("http://127.0.0.1:{}{path}", endpoint.port))
         .bearer_auth(&endpoint.token)
@@ -159,6 +166,74 @@ pub fn revision(executable: &Path) -> Result<String> {
     let mut digest = Sha256::new();
     std::io::copy(&mut File::open(executable)?, &mut digest)?;
     Ok(format!("{:x}", digest.finalize()))
+}
+
+#[derive(Serialize, Deserialize)]
+struct RevisionCache {
+    len: u64,
+    modified_secs: u64,
+    modified_nanos: u32,
+    revision: String,
+}
+
+fn revision_cache_path(executable: &Path) -> Option<PathBuf> {
+    let stem = executable.file_stem()?.to_string_lossy();
+    Some(executable.parent()?.join(format!("{stem}.meta")))
+}
+
+fn file_stamp(metadata: &fs::Metadata) -> Option<(u64, u64, u32)> {
+    let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((metadata.len(), modified.as_secs(), modified.subsec_nanos()))
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+pub fn write_revision_cache(executable: &Path, digest: &str) {
+    if !is_sha256_hex(digest) {
+        return;
+    }
+    let Some(cache_path) = revision_cache_path(executable) else {
+        return;
+    };
+    let Ok(metadata) = fs::metadata(executable) else {
+        return;
+    };
+    let Some((len, modified_secs, modified_nanos)) = file_stamp(&metadata) else {
+        return;
+    };
+    let _ = publish(
+        &cache_path,
+        &RevisionCache {
+            len,
+            modified_secs,
+            modified_nanos,
+            revision: digest.to_owned(),
+        },
+    );
+}
+
+pub fn cached_revision(executable: &Path) -> Result<String> {
+    let metadata = fs::metadata(executable)?;
+    if let (Some(cache_path), Some((len, modified_secs, modified_nanos))) =
+        (revision_cache_path(executable), file_stamp(&metadata))
+    {
+        if let Ok(bytes) = fs::read(&cache_path) {
+            if let Ok(cached) = serde_json::from_slice::<RevisionCache>(&bytes) {
+                if cached.len == len
+                    && cached.modified_secs == modified_secs
+                    && cached.modified_nanos == modified_nanos
+                    && is_sha256_hex(&cached.revision)
+                {
+                    return Ok(cached.revision);
+                }
+            }
+        }
+    }
+    let digest = revision(executable)?;
+    write_revision_cache(executable, &digest);
+    Ok(digest)
 }
 
 pub fn publish(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -349,7 +424,7 @@ pub fn run(home: &Path, ports: &'static [u16]) -> Result<()> {
         protocol: PROTOCOL,
         instance: uuid::Uuid::new_v4().to_string(),
         pid: std::process::id(),
-        revision: revision(&std::env::current_exe()?)?,
+        revision: cached_revision(&std::env::current_exe()?)?,
         port: server.server_addr().to_ip().unwrap().port(),
         token: uuid::Uuid::new_v4().to_string(),
     };
@@ -434,4 +509,33 @@ pub fn run(home: &Path, ports: &'static [u16]) -> Result<()> {
     }
     fs::remove_file(home.join("host.json"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_revision_reuses_sidecar_and_invalidates_on_change() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let binary = dir.path().join("wingmate-desktop.exe");
+        fs::write(&binary, b"first-version")?;
+        let first = cached_revision(&binary)?;
+        assert_eq!(first, revision(&binary)?);
+
+        let meta = revision_cache_path(&binary).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(cached_revision(&binary)?, first);
+
+        // 损坏侧车文件时应自动回退全量哈希并修复缓存。
+        fs::write(&meta, b"{not-json")?;
+        assert_eq!(cached_revision(&binary)?, first);
+
+        // 文件内容和长度变化时必须失效缓存并重新计算。
+        fs::write(&binary, b"second-version-longer")?;
+        let second = cached_revision(&binary)?;
+        assert_eq!(second, revision(&binary)?);
+        assert_ne!(second, first);
+        Ok(())
+    }
 }
