@@ -625,7 +625,12 @@ export function createErrorCenter() {
 
 /** 监听来自子窗口（如桌面远程连接面板）转发的外部错误事件。 */
 export function attachExternalErrorListener(center = getWindowErrorCenter()) {
-  if (typeof window === 'undefined') return () => {};
+  if (
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return () => {};
+  }
   const onEvent = (event) => {
     const detail = event?.detail;
     if (!detail || typeof detail !== 'object') return;
@@ -654,11 +659,18 @@ export function getWindowErrorCenter() {
   if (typeof globalThis === 'undefined') return createErrorCenter();
   if (!globalThis[WINDOW_KEY]) {
     const center = createErrorCenter();
-    if (typeof window !== 'undefined') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
       attachExternalErrorListener(center);
     }
     globalThis[WINDOW_KEY] = center;
-    if (typeof window !== 'undefined') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.dispatchEvent === 'function' &&
+      typeof Event === 'function'
+    ) {
       window.dispatchEvent(new Event('wingmate:error-center-ready'));
     }
   }

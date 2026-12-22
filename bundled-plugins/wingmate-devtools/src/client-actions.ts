@@ -1,3 +1,4 @@
+import { parseResponseError } from '../../../packages/errors/core.js';
 import { apiPath } from './operations.ts';
 import type { BuildResult, Project, UninstallResult } from './projects.ts';
 
@@ -22,9 +23,8 @@ export async function postDevtoolsAction(
     body: JSON.stringify(payload),
     signal,
   });
-  const value = await response.json();
-  if (!response.ok) throw new Error(value.error || '操作失败');
-  return value;
+  if (!response.ok) throw await parseResponseError(response, '操作失败');
+  return response.json();
 }
 
 export async function registerAndBuildProject(options: {

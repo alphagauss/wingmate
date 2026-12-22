@@ -3,6 +3,10 @@
  * 对齐 DSH 0.2.2-rc.5 SettingsCard 材质、原语控件与低重绘动效约束。
  */
 
+import {
+  getWindowErrorCenter,
+  normalizeError,
+} from '../../packages/errors/core.js';
 import { createTransportConnections } from './transport-connections.jsx';
 
 const tabLabels = {
@@ -1343,7 +1347,13 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           }
         }
       } catch (reason) {
-        setError({ row, message: String(reason) });
+        const problem = normalizeError(reason);
+        setError({ row, message: problem.message });
+        getWindowErrorCenter().reportFailure(
+          '连接远程主机失败',
+          reason,
+          '连接主机',
+        );
       } finally {
         setOwnBusy(false);
         onBusy?.(false);
@@ -2161,7 +2171,15 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const sequence = useRef(0);
     const lanCardVisible = useRef(false);
     const publicCardVisible = useRef(false);
-    const report = (reason) => setError(String(reason));
+    const report = (reason) => {
+      const problem = normalizeError(reason);
+      setError(problem.message);
+      getWindowErrorCenter().reportFailure(
+        '后台分享操作失败',
+        reason,
+        'Wingmate 后台服务',
+      );
+    };
     const confirm = (label, description, command) =>
       setConfirmation({ label, description, command });
 

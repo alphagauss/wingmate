@@ -9,6 +9,14 @@ import {
   StateDot,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
+import {
+  errorOptions,
+  getWindowErrorCenter,
+  normalizeError,
+  parseResponseError,
+} from '../../../packages/errors/core.js';
+import errorsCss from '../../../packages/errors/errors.css';
+import { createErrorComponents } from '../../../packages/errors/react.js';
 import { installMotionVisibility } from '../../../packages/motion/core.js';
 import motionCss from '../../../packages/motion/motion.css';
 import { createMotionComponents } from '../../../packages/motion/react.js';
@@ -119,6 +127,7 @@ function CloseIcon({ size = 14 }: { size?: number }) {
 }
 
 const { ContentReveal, LayoutFlow } = createMotionComponents(React);
+const { ErrorNotice } = createErrorComponents(React);
 
 export function apply(ctx: Context) {
   const cache: DevtoolsCache = { directory: '' };
@@ -130,7 +139,7 @@ export function apply(ctx: Context) {
       element.id = styleId;
       document.head.appendChild(element);
     }
-    element.textContent = `${motionCss}\n${styles}`;
+    element.textContent = `${motionCss}\n${errorsCss}\n${styles}`;
     const releaseVisibility = installMotionVisibility();
     return () => {
       releaseVisibility();
@@ -145,7 +154,13 @@ export function apply(ctx: Context) {
     const [rows, setRows] = useState<Row[]>(() => cache.rows ?? []);
     const [directory, setDirectoryState] = useState(() => cache.directory);
     const [busy, setBusy] = useState('');
-    const [error, setError] = useState('');
+    const [error, setError] = useState<{
+      id: string;
+      title: string;
+      cause: unknown;
+      mode: 'inline' | 'both';
+    } | null>(null);
+    const errorSeq = useRef(0);
     const [report, setReportState] = useState<OperationReport | undefined>(
       () => cache.report,
     );
@@ -183,8 +198,9 @@ export function apply(ctx: Context) {
       if (!quiet) setLoading(true);
       try {
         const response = await fetch(apiPath, { signal });
+        if (!response.ok)
+          throw await parseResponseError(response, '无法读取项目');
         const value = await response.json();
-        if (!response.ok) throw new Error(value.error || '无法读取项目');
         if (!signal?.aborted) {
           cache.rows = value;
           setRows(value);
@@ -201,7 +217,15 @@ export function apply(ctx: Context) {
       if (!busy && !building) {
         void load(controller.signal, cache.rows !== undefined).catch(
           (cause) => {
-            if (!controller.signal.aborted) setError(String(cause.message));
+            if (!controller.signal.aborted) {
+              errorSeq.current += 1;
+              setError({
+                id: `devtools:load:${errorSeq.current}`,
+                title: normalizeError(cause).message,
+                cause,
+                mode: 'inline',
+              });
+            }
           },
         );
         return () => controller.abort();
@@ -232,7 +256,7 @@ export function apply(ctx: Context) {
       const controller = new AbortController();
       current.current = controller;
       setBusy(target || action);
-      setError('');
+      setError(null);
       clearReport();
       let startedAt = performance.now();
       try {
@@ -248,12 +272,20 @@ export function apply(ctx: Context) {
               startedAt = performance.now();
             },
           });
-          setReport({
-            kind: 'build',
+          const buildReport = {
+            kind: 'build' as const,
             value: report,
             completedAt: Date.now(),
             durationMs: Math.max(0, performance.now() - startedAt),
-          });
+          };
+          setReport(buildReport);
+          if (report.error) {
+            getWindowErrorCenter().reportError(`${report.name} 编译更新失败`, {
+              source: 'Wingmate 插件开发',
+              description: report.error,
+              overlay: false,
+            });
+          }
           return;
         }
         const value = await postDevtoolsAction(
@@ -264,13 +296,25 @@ export function apply(ctx: Context) {
         );
         const completedAt = Date.now();
         const durationMs = Math.max(0, performance.now() - startedAt);
-        if (action === 'build')
+        if (action === 'build') {
+          const buildValue = value as BuildResult;
           setReport({
             kind: 'build',
-            value: value as BuildResult,
+            value: buildValue,
             completedAt,
             durationMs,
           });
+          if (buildValue.error) {
+            getWindowErrorCenter().reportError(
+              `${buildValue.name} 编译更新失败`,
+              {
+                source: 'Wingmate 插件开发',
+                description: buildValue.error,
+                overlay: false,
+              },
+            );
+          }
+        }
         if (action === 'uninstall')
           setReport({
             kind: 'uninstall',
@@ -279,13 +323,15 @@ export function apply(ctx: Context) {
             durationMs,
           });
       } catch (cause) {
-        setError(
-          controller.signal.aborted
+        errorSeq.current += 1;
+        setError({
+          id: `devtools:${action}:${errorSeq.current}`,
+          title: controller.signal.aborted
             ? '操作已取消，请刷新确认安装状态'
-            : cause instanceof Error
-              ? cause.message
-              : '操作失败',
-        );
+            : normalizeError(cause).message,
+          cause,
+          mode: controller.signal.aborted ? 'inline' : 'both',
+        });
       } finally {
         current.current = null;
         setBusy('');
@@ -338,8 +384,16 @@ export function apply(ctx: Context) {
               disabled={!!busy || loading}
               onClick={() =>
                 void load()
-                  .then(() => setError(''))
-                  .catch((cause) => setError(cause.message))
+                  .then(() => setError(null))
+                  .catch((cause) => {
+                    errorSeq.current += 1;
+                    setError({
+                      id: `devtools:refresh:${errorSeq.current}`,
+                      title: normalizeError(cause).message,
+                      cause,
+                      mode: 'both',
+                    });
+                  })
               }
             >
               {loading ? '刷新中…' : '刷新项目'}
@@ -439,14 +493,17 @@ export function apply(ctx: Context) {
               </div>
             )}
           </ContentReveal>
-          <ContentReveal open={Boolean(error)}>
-            {error && (
-              <p className="wingmate-devtools-error" role="alert">
-                <StateDot state="error" />
-                <span>{error}</span>
-              </p>
-            )}
-          </ContentReveal>
+          <ErrorNotice
+            active={Boolean(error)}
+            identity={error?.id}
+            title={error?.title ?? ''}
+            options={
+              error ? errorOptions(error.cause, 'Wingmate 插件开发') : undefined
+            }
+            mode={error?.mode ?? 'both'}
+            hasDetails={Boolean(error)}
+            dismissible
+          />
           {!busy && report?.kind === 'build' && (
             <>
               <section className="wingmate-devtools-report" aria-live="polite">

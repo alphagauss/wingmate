@@ -88,6 +88,17 @@ function formatPackageMeta(stage, asset, version) {
   return [showAsset ? asset : null, version].filter(Boolean).join(' · ');
 }
 
+import {
+  getWindowErrorCenter,
+  normalizeError,
+} from '../../packages/errors/core.js';
+
+const errorMessageOf = (error) => normalizeError(error).message;
+const isCancelledError = (error) => {
+  const problem = normalizeError(error);
+  return problem.code === 'cancelled' || problem.message === '连接已取消';
+};
+
 export function createTransportConnections(react, primitives, ui, viewCache) {
   const { createElement: h, useId, useEffect, useRef, useState } = react;
   const {
@@ -254,7 +265,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
         return job.abandoned ? undefined : reply;
       } catch (error) {
         if (!job.abandoned) {
-          const cancelled = String(error) === '连接已取消';
+          const cancelled = isCancelledError(error);
           const keepBackground =
             operation === 'install' || operation === 'update';
           const handledBySnapshot =
@@ -277,14 +288,26 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
               });
             }
           } else if (!handledBySnapshot) {
-            setMessage({
-              text: cancelled
-                ? operation === 'update'
-                  ? '已取消更新'
+            const text = cancelled
+              ? operation === 'update'
+                ? '已取消更新'
+                : operation === 'check'
+                  ? '已取消检查更新'
+                  : '已取消连接'
+              : errorMessageOf(error);
+            if (!cancelled) {
+              getWindowErrorCenter().reportFailure(
+                operation === 'update'
+                  ? '远端更新失败'
                   : operation === 'check'
-                    ? '已取消检查更新'
-                    : '已取消连接'
-                : String(error),
+                    ? '检查更新失败'
+                    : '远端连接失败',
+                error,
+                '连接主机',
+              );
+            }
+            setMessage({
+              text,
               error: !cancelled,
             });
           }
@@ -336,7 +359,12 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           ready: true,
           operation: job.operation,
         });
-        setMessage({ text: String(error), error: true });
+        setMessage({ text: errorMessageOf(error), error: true });
+        getWindowErrorCenter().reportFailure(
+          '取消远端连接失败',
+          error,
+          '连接主机',
+        );
       }
     }
 
@@ -1741,7 +1769,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           setError('');
         })
         .catch((reason) => {
-          if (id === loading.current) setError(String(reason));
+          if (id === loading.current) setError(errorMessageOf(reason));
         });
     }
 
@@ -1768,7 +1796,12 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
         setProfiles(result.ssh);
         next();
       } catch (reason) {
-        setError(String(reason));
+        setError(errorMessageOf(reason));
+        getWindowErrorCenter().reportFailure(
+          '更新 SSH 记录失败',
+          reason,
+          'SSH',
+        );
       } finally {
         setSaving(false);
       }
@@ -1973,7 +2006,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
         })
         .catch((reason) => {
           if (current) {
-            setError(String(reason));
+            setError(errorMessageOf(reason));
             setStatus('');
             setDistros([]);
           }

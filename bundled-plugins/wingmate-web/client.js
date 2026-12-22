@@ -1,3 +1,11 @@
+import {
+  errorOptions,
+  getWindowErrorCenter,
+  normalizeError,
+  parseResponseError,
+} from '../../packages/errors/core.js';
+import errorsCss from '../../packages/errors/errors.css';
+import { createErrorComponents } from '../../packages/errors/react.js';
 import { installMotionVisibility } from '../../packages/motion/core.js';
 import motionCss from '../../packages/motion/motion.css';
 import { registerPreinstalledItems } from './preinstalled.tsx';
@@ -38,6 +46,10 @@ window.__ModuleLoader__.load({
     const ui = createUiParts(react, primitives);
     const { CopyButton, LayoutFlow, ProgressBar, SettingRow, StatusIndicator } =
       ui;
+    const errorCenter = getWindowErrorCenter();
+    const { ErrorHistoryButton, ErrorHost, ErrorNotice } =
+      createErrorComponents(react, errorCenter);
+    const errorMessage = (failure) => normalizeError(failure).message;
 
     const bridgeEvent = 'wingmate:backend-bridge';
     const getBridge = () => window.__WINGMATE_BACKEND__;
@@ -60,7 +72,8 @@ window.__ModuleLoader__.load({
           body: JSON.stringify(command),
           signal: AbortSignal.timeout(8000),
         });
-        if (!response.ok) throw new Error(await response.text());
+        if (!response.ok)
+          throw await parseResponseError(response, '分享操作失败');
         return response.json();
       },
     };
@@ -118,7 +131,8 @@ window.__ModuleLoader__.load({
     }) {
       const [status, setStatus] = useState(null);
       const [pending, setPending] = useState(false);
-      const [error, setError] = useState('');
+      const [error, setError] = useState(null);
+      const errorSeq = useRef(0);
 
       useEffect(() => {
         let active = true;
@@ -127,20 +141,34 @@ window.__ModuleLoader__.load({
             if (active) setStatus(value);
           })
           .catch((failure) => {
-            if (active) setError(String(failure));
+            if (active) {
+              errorSeq.current += 1;
+              setError({
+                id: `registration:${label}:read:${errorSeq.current}`,
+                title: errorMessage(failure),
+                options: errorOptions(failure, label),
+                mode: 'inline',
+              });
+            }
           });
         return () => {
           active = false;
         };
-      }, [configure]);
+      }, [configure, label]);
 
       async function change(enabled) {
         setPending(true);
-        setError('');
+        setError(null);
         try {
           setStatus(await configure(enabled));
         } catch (failure) {
-          setError(String(failure));
+          errorSeq.current += 1;
+          setError({
+            id: `registration:${label}:change:${errorSeq.current}`,
+            title: errorMessage(failure),
+            options: errorOptions(failure, label),
+            mode: 'both',
+          });
           try {
             setStatus(await configure());
           } catch {
@@ -184,7 +212,15 @@ window.__ModuleLoader__.load({
         status?.registered &&
           !status.enabled &&
           h('span', { className: 'wm-muted' }, '此启动项当前未启用'),
-        error && h(StatusIndicator, { state: 'error', error: true }, error),
+        h(ErrorNotice, {
+          active: Boolean(error),
+          identity: error?.id,
+          title: error?.title ?? '',
+          options: error?.options,
+          mode: error?.mode ?? 'inline',
+          hasDetails: Boolean(error),
+          dismissible: true,
+        }),
       );
     }
 
@@ -192,7 +228,6 @@ window.__ModuleLoader__.load({
       const host = useSyncExternalStore(subscribe, getRemoteHost);
       const [menuOpen, setMenuOpen] = useState(false);
       const [leaving, setLeaving] = useState(false);
-      const [error, setError] = useState('');
       if (!desktopTransport && !['lan', 'public'].includes(host?.transport))
         return null;
 
@@ -205,7 +240,6 @@ window.__ModuleLoader__.load({
 
       async function leave() {
         setLeaving(true);
-        setError('');
         try {
           if (returnLocal) {
             await returnLocal();
@@ -214,11 +248,16 @@ window.__ModuleLoader__.load({
               method: 'POST',
               signal: AbortSignal.timeout(5000),
             });
-            if (!response.ok) throw new Error(await response.text());
+            if (!response.ok)
+              throw await parseResponseError(response, '无法退出主机');
             location.replace('/?pair=1');
           }
         } catch (failure) {
-          setError(String(failure));
+          errorCenter.reportFailure(
+            '无法退出主机',
+            failure,
+            'Wingmate 后台服务',
+          );
           setLeaving(false);
         }
       }
@@ -284,14 +323,6 @@ window.__ModuleLoader__.load({
                 else openDetails();
               },
             }),
-        h(Modal, {
-          open: Boolean(error),
-          tone: 'warning',
-          title: '无法退出主机',
-          description: error,
-          closeLabel: '关闭',
-          onClose: () => setError(''),
-        }),
       );
     }
 
@@ -300,7 +331,8 @@ window.__ModuleLoader__.load({
       const [sending, setSending] = useState(false);
       const [cancelling, setCancelling] = useState(false);
       const [disconnected, setDisconnected] = useState(false);
-      const [error, setError] = useState('');
+      const [error, setError] = useState(null);
+      const errorSeq = useRef(0);
       const phase = status?.phase;
       const cancellable = phase === 'downloading' || phase === 'checking';
       const active = [
@@ -355,7 +387,7 @@ window.__ModuleLoader__.load({
 
       async function run(action, tag) {
         setSending(true);
-        setError('');
+        setError(null);
         if (action === 'cancel') setCancelling(true);
         try {
           const response = await fetch('/_wingmate/update', {
@@ -364,7 +396,13 @@ window.__ModuleLoader__.load({
             body: JSON.stringify(tag ? { action, tag } : { action }),
             signal: AbortSignal.timeout(8000),
           });
-          if (!response.ok) throw new Error(await response.text());
+          if (!response.ok)
+            throw await parseResponseError(
+              response,
+              action === 'cancel'
+                ? '无法暂停更新，请重试'
+                : '主机更新未启动，请重试',
+            );
           if (action !== 'cancel') {
             setStatus(
               (current) =>
@@ -387,12 +425,16 @@ window.__ModuleLoader__.load({
           }
         } catch (failure) {
           if (action === 'cancel') setCancelling(false);
-          setError(
-            failure.message ||
-              (action === 'cancel'
-                ? '无法暂停更新，请重试'
-                : '主机更新未启动，请重试'),
-          );
+          const fallback =
+            action === 'cancel'
+              ? '无法暂停更新，请重试'
+              : '主机更新未启动，请重试';
+          errorSeq.current += 1;
+          setError({
+            id: `host-update:${action}:${errorSeq.current}`,
+            title: errorMessage(failure) || fallback,
+            options: errorOptions(failure, '主机更新'),
+          });
         } finally {
           setSending(false);
         }
@@ -552,7 +594,15 @@ window.__ModuleLoader__.load({
             { state: 'warning' },
             '暂时无法连接主机，正在重连',
           ),
-        error && h(StatusIndicator, { state: 'error', error: true }, error),
+        h(ErrorNotice, {
+          active: Boolean(error),
+          identity: error?.id,
+          title: error?.title ?? '',
+          options: error?.options,
+          mode: 'both',
+          hasDetails: Boolean(error),
+          dismissible: true,
+        }),
       );
     }
 
@@ -563,7 +613,8 @@ window.__ModuleLoader__.load({
       const canRestart = canManage && (!bridge || bridge.restartDsh);
       const [action, setAction] = useState(null);
       const [pending, setPending] = useState(false);
-      const [error, setError] = useState('');
+      const [error, setError] = useState(null);
+      const errorSeq = useRef(0);
       const dshOrigin =
         bridge?.dshOrigin ?? (!desktopTransport && remote?.dsh_origin);
       const connectionAddress =
@@ -583,11 +634,16 @@ window.__ModuleLoader__.load({
         .join('和');
 
       async function openDshHome() {
-        setError('');
+        setError(null);
         try {
           await bridge.openDshHome();
         } catch (failure) {
-          setError(String(failure));
+          errorSeq.current += 1;
+          setError({
+            id: `backend:open-home:${errorSeq.current}`,
+            title: errorMessage(failure),
+            options: errorOptions(failure, '后台服务'),
+          });
         }
       }
 
@@ -597,7 +653,7 @@ window.__ModuleLoader__.load({
 
       async function confirm() {
         setPending(true);
-        setError('');
+        setError(null);
         try {
           if (bridge) {
             if (updating) await bridge.update();
@@ -612,11 +668,17 @@ window.__ModuleLoader__.load({
                 expected_instance: action.instance,
               }),
             });
-            if (!response.ok) throw new Error(await response.text());
+            if (!response.ok)
+              throw await parseResponseError(response, '后台操作未完成');
             location.replace(recovery);
           }
         } catch (failure) {
-          setError(String(failure));
+          errorSeq.current += 1;
+          setError({
+            id: `backend:manage:${action?.kind || 'op'}:${errorSeq.current}`,
+            title: errorMessage(failure),
+            options: errorOptions(failure, '后台服务'),
+          });
           setAction(null);
           setPending(false);
         }
@@ -769,7 +831,15 @@ window.__ModuleLoader__.load({
               { className: 'wm-muted' },
               '关闭窗口后，后台和正在运行的任务会继续',
             ),
-            error && h(StatusIndicator, { state: 'error', error: true }, error),
+            h(ErrorNotice, {
+              active: Boolean(error),
+              identity: error?.id,
+              title: error?.title ?? '',
+              options: error?.options,
+              mode: 'both',
+              hasDetails: Boolean(error),
+              dismissible: true,
+            }),
           ),
         ),
         h(Modal, {
@@ -889,7 +959,7 @@ window.__ModuleLoader__.load({
             element.id = styleId;
             document.head.appendChild(element);
           }
-          element.textContent = `${motionCss}\n${styles}`;
+          element.textContent = `${motionCss}\n${errorsCss}\n${styles}`;
           const releaseVisibility = installMotionVisibility();
           return () => {
             releaseVisibility();
@@ -908,7 +978,8 @@ window.__ModuleLoader__.load({
           const bridge = useSyncExternalStore(subscribe, getBridge);
           const host = useSyncExternalStore(subscribe, getRemoteHost);
           const [leaving, setLeaving] = useState(false);
-          const [error, setError] = useState('');
+          const [error, setError] = useState(null);
+          const errorSeq = useRef(0);
           const sharing = bridge?.share
             ? bridge
             : host?.share_management
@@ -921,11 +992,16 @@ window.__ModuleLoader__.load({
 
           async function leave() {
             setLeaving(true);
-            setError('');
+            setError(null);
             try {
               await returnLocal();
             } catch (failure) {
-              setError(String(failure));
+              errorSeq.current += 1;
+              setError({
+                id: `share:return-local:${errorSeq.current}`,
+                title: errorMessage(failure),
+                options: errorOptions(failure, 'Wingmate 后台服务'),
+              });
               setLeaving(false);
             }
           }
@@ -964,8 +1040,15 @@ window.__ModuleLoader__.load({
                   },
                   h('code', { className: 'wm-code' }, address),
                 ),
-                error &&
-                  h(StatusIndicator, { state: 'error', error: true }, error),
+                h(ErrorNotice, {
+                  active: Boolean(error),
+                  identity: error?.id,
+                  title: error?.title ?? '',
+                  options: error?.options,
+                  mode: 'both',
+                  hasDetails: Boolean(error),
+                  dismissible: true,
+                }),
               ),
             sharing && h(ConnectionDetails, { bridge: sharing }),
             (bridge || host) &&
@@ -998,6 +1081,36 @@ window.__ModuleLoader__.load({
 
         const desktop =
           typeof window.__TAURI_INTERNALS__?.invoke === 'function';
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            {
+              name: 'shell.overlay',
+              id: 'wingmate-error-host',
+            },
+            () =>
+              h(ErrorHost, {
+                center: errorCenter,
+                topOffset: desktop ? '44px' : undefined,
+              }),
+          ),
+        );
+        if (!desktop) {
+          ctx.slots.inject('sidebar.footer.action', () =>
+            ctx.slots.register(
+              {
+                name: 'sidebar.footer.action',
+                id: 'wingmate-error-history',
+                order: 95,
+              },
+              ({ wide }) =>
+                h(ErrorHistoryButton, {
+                  center: errorCenter,
+                  wide,
+                  compact: !wide,
+                }),
+            ),
+          );
+        }
         ctx.inject(['remote', 'remote.pluginInventory'], (itemContext) => {
           registerPreinstalledItems(
             itemContext,

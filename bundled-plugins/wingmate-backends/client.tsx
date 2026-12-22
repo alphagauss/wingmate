@@ -1,3 +1,10 @@
+import {
+  errorOptions,
+  getWindowErrorCenter,
+  parseResponseError,
+} from '../../packages/errors/core.js';
+import errorsCss from '../../packages/errors/errors.css';
+import { createErrorComponents } from '../../packages/errors/react.js';
 import { installMotionVisibility } from '../../packages/motion/core.js';
 import motionCss from '../../packages/motion/motion.css';
 import { createMotionComponents } from '../../packages/motion/react.js';
@@ -87,6 +94,7 @@ type DiagnosticsSnapshot = {
   rows?: BackendStatus[];
   checking?: string;
   readFailed?: boolean;
+  readError?: unknown;
 };
 
 function createDiagnosticsSource() {
@@ -112,13 +120,14 @@ function createDiagnosticsSource() {
             }
           : undefined,
       );
-      if (!response.ok) throw new Error('Failed to read backend diagnostics');
+      if (!response.ok)
+        throw await parseResponseError(response, '无法读取连接状态');
       const rows: BackendStatus[] = await response.json();
       if (!Array.isArray(rows)) throw new Error('Invalid backend diagnostics');
       if (current === revision) publish({ rows });
-    } catch {
+    } catch (failure) {
       if (current === revision)
-        publish({ rows: snapshot.rows, readFailed: true });
+        publish({ rows: snapshot.rows, readFailed: true, readError: failure });
     }
   }
   return {
@@ -222,6 +231,8 @@ window.__ModuleLoader__.load({
       useSyncExternalStore,
     } = react;
     const { ContentReveal, LayoutFlow } = createMotionComponents(react);
+    const errorCenter = getWindowErrorCenter();
+    const { ErrorNotice } = createErrorComponents(react, errorCenter);
     const {
       Button,
       Menu,
@@ -253,7 +264,7 @@ window.__ModuleLoader__.load({
             element.id = styleId;
             document.head.appendChild(element);
           }
-          element.textContent = `${motionCss}\n${styles}`;
+          element.textContent = `${motionCss}\n${errorsCss}\n${styles}`;
           const releaseVisibility = installMotionVisibility();
           return () => {
             releaseVisibility();
@@ -333,6 +344,17 @@ window.__ModuleLoader__.load({
               }),
             [],
           );
+          useEffect(() => {
+            if (!error) return;
+            errorCenter.reportErrorNotice(
+              `backends:agent-error:${error}`,
+              '外部执行后端异常',
+              {
+                source: '执行后端',
+                description: error,
+              },
+            );
+          }, [error]);
           const items: MenuEntry[] = [{ id: '', label: 'DSH' }];
           for (const agent of agents) {
             const disabled = rows?.some(
@@ -444,18 +466,20 @@ window.__ModuleLoader__.load({
         }
 
         function DiagnosticsPanel() {
-          const { rows, checking, readFailed } = useDiagnostics();
+          const { rows, checking, readFailed, readError } = useDiagnostics();
           return (
             <LayoutFlow className="wm-backends-root" resetOnWidthChange>
-              {readFailed && (
-                <div
-                  role="alert"
-                  className="wm-backends-status wm-backends-status-error"
-                >
-                  {StateDot && <StateDot state="error" />}
-                  <span>无法读取连接状态，请重试</span>
-                </div>
-              )}
+              <ErrorNotice
+                active={Boolean(readFailed)}
+                identity="backends:diagnostics-read"
+                title="无法读取连接状态，请重试"
+                options={errorOptions(
+                  readError ?? '无法读取连接状态',
+                  '执行后端',
+                )}
+                mode="inline"
+                hasDetails
+              />
               <LayoutFlow className="wm-backends-card" resetOnWidthChange>
                 {agents.map((agent) => {
                   const row = rows?.find((item) => item.id === agent.id);
