@@ -3,8 +3,12 @@
  * 行容器、复制到剪贴板、下拉选择菜单、低重绘折叠区、细轨进度条、删除按钮。
  */
 
+import { createMotionComponents } from '../../packages/motion/react.js';
+
 export function createUiParts(react, primitives) {
   const { createElement: h, useEffect, useRef, useState } = react;
+  const { ContentReveal, LayoutFlow, LayoutGroup } =
+    createMotionComponents(react);
   const {
     Button,
     IconCheckOutlineRegular,
@@ -203,8 +207,8 @@ export function createUiParts(react, primitives) {
   }
 
   /**
-   * 显式折叠区块：状态切换边界一次提交布局，仅箭头旋转和内容轻量淡入使用合成属性，
-   * 不对 height / max-height 做逐帧过渡。
+   * 显式折叠区块：外框在状态边界一次提交真实尺寸，通过有界裁剪揭示平滑展开/收起，
+   * 仅箭头旋转与视口反向位移使用合成属性，不对 height / max-height 逐帧重排。
    */
   function DisclosureSection({
     title,
@@ -240,7 +244,9 @@ export function createUiParts(react, primitives) {
             className={open ? 'wm-chevron wm-chevron-open' : 'wm-chevron'}
           />
         </button>
-        {open && <div className="wm-disclosure-body wm-reveal">{children}</div>}
+        <ContentReveal open={open}>
+          <div className="wm-disclosure-body">{children}</div>
+        </ContentReveal>
       </div>
     );
   }
@@ -308,5 +314,8 @@ export function createUiParts(react, primitives) {
     ProgressBar,
     StatusIndicator,
     RemoveRecord,
+    LayoutFlow,
+    LayoutGroup,
+    ContentReveal,
   };
 }

@@ -1,3 +1,6 @@
+import { installMotionVisibility } from '../../packages/motion/core.js';
+import motionCss from '../../packages/motion/motion.css';
+import { createMotionComponents } from '../../packages/motion/react.js';
 import type {
   ButtonHTMLAttributes,
   ComponentType,
@@ -211,12 +214,14 @@ function subscribeToAgentError(listener: () => void) {
 window.__ModuleLoader__.load({
   id: 'dsh-wingmate-backends',
   factory(require) {
+    const react = require('react') as typeof import('react');
     const {
       createElement: h,
       useEffect,
       useState,
       useSyncExternalStore,
-    } = require('react') as typeof import('react');
+    } = react;
+    const { ContentReveal, LayoutFlow } = createMotionComponents(react);
     const {
       Button,
       Menu,
@@ -248,8 +253,10 @@ window.__ModuleLoader__.load({
             element.id = styleId;
             document.head.appendChild(element);
           }
-          element.textContent = styles;
+          element.textContent = `${motionCss}\n${styles}`;
+          const releaseVisibility = installMotionVisibility();
           return () => {
+            releaseVisibility();
             element?.remove();
           };
         }, 'wingmate-backends: styles');
@@ -439,7 +446,7 @@ window.__ModuleLoader__.load({
         function DiagnosticsPanel() {
           const { rows, checking, readFailed } = useDiagnostics();
           return (
-            <div className="wm-backends-root">
+            <LayoutFlow className="wm-backends-root" resetOnWidthChange>
               {readFailed && (
                 <div
                   role="alert"
@@ -449,7 +456,7 @@ window.__ModuleLoader__.load({
                   <span>无法读取连接状态，请重试</span>
                 </div>
               )}
-              <div className="wm-backends-card">
+              <LayoutFlow className="wm-backends-card" resetOnWidthChange>
                 {agents.map((agent) => {
                   const row = rows?.find((item) => item.id === agent.id);
                   const isChecking = checking === agent.id;
@@ -485,9 +492,11 @@ window.__ModuleLoader__.load({
                           {isChecking ? '正在检查…' : '检查连接'}
                         </Button>
                       </div>
-                      {row?.detail && (
-                        <div className="wm-backends-detail">{row.detail}</div>
-                      )}
+                      <ContentReveal open={Boolean(row?.detail)}>
+                        {row?.detail && (
+                          <div className="wm-backends-detail">{row.detail}</div>
+                        )}
+                      </ContentReveal>
                       {agent.id === 'codex' && (
                         <p className="wm-backends-note">
                           首次使用请在 Wingmate 主机上安装并登录 Codex
@@ -496,8 +505,8 @@ window.__ModuleLoader__.load({
                     </div>
                   );
                 })}
-              </div>
-            </div>
+              </LayoutFlow>
+            </LayoutFlow>
           );
         }
 

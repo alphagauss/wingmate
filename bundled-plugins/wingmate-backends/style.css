@@ -92,7 +92,8 @@
 }
 
 .wm-backends-chevron {
-  transition: transform 160ms var(--ds-ease-in-out, ease);
+  transition: transform var(--wm-duration-control, 160ms)
+    var(--wm-ease-emphasized, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
 .wm-backends-chevron-open {

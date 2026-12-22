@@ -265,6 +265,7 @@
   height: 28px;
   padding: 0;
   color: var(--dsw-alias-label-tertiary);
+  transition: color var(--wm-duration-feedback) var(--wm-ease-standard);
 }
 
 @media (hover: hover) {
@@ -338,5 +339,11 @@
     width: 36px;
     min-width: 36px;
     height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wingmate-devtools .wingmate-devtools-report-close {
+    transition: none;
   }
 }

@@ -282,10 +282,8 @@
   text-align: start;
   cursor: pointer;
   transition:
-    background-color var(--ds-transition-duration-fast, 0.1s)
-    var(--ds-ease-in-out, ease),
-    border-color var(--ds-transition-duration-fast, 0.1s)
-    var(--ds-ease-in-out, ease);
+    background-color var(--wm-duration-feedback) var(--wm-ease-standard),
+    border-color var(--wm-duration-feedback) var(--wm-ease-standard);
 }
 
 .wm-selector-compact {
@@ -325,7 +323,7 @@
 .wm-chevron {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
-  transition: transform 160ms var(--ds-ease-in-out, ease);
+  transition: transform var(--wm-duration-control) var(--wm-ease-emphasized);
 }
 
 .wm-chevron-open {
@@ -396,7 +394,7 @@
 
 /* 轻量合成层淡入揭示：仅作用于 opacity 与微小 transform，不触发布局重排 */
 .wm-reveal {
-  animation: wm-reveal-in 150ms var(--ds-ease-in-out, ease-out);
+  animation: wm-reveal-in var(--wm-duration-control) var(--wm-ease-emphasized);
 }
 
 @keyframes wm-reveal-in {
@@ -435,12 +433,12 @@
   corner-shape: round;
   background: var(--dsw-alias-brand-primary);
   transform-origin: left center;
-  transition: transform var(--ds-transition-duration-fast, 0.1s) linear;
+  transition: transform var(--wm-duration-feedback) linear;
 }
 
 .wm-progress-indeterminate {
   width: 36%;
-  animation: wm-progress-slide 1.2s var(--ds-ease-in-out, ease-in-out) infinite;
+  animation: wm-progress-slide 1.25s var(--wm-ease-standard) infinite;
 }
 
 @keyframes wm-progress-slide {
@@ -955,6 +953,13 @@
   .wm-actions {
     gap: 10px;
   }
+}
+
+html[data-wm-motion-hidden] .wm-progress-indeterminate,
+html[data-wm-motion-hidden] .wm-skeleton-bar,
+[hidden] .wm-progress-indeterminate,
+[hidden] .wm-skeleton-bar {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

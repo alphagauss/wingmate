@@ -9,6 +9,9 @@ import {
   StateDot,
   Tag,
 } from '@deepseek-ai/dsh-client-ui-primitives';
+import { installMotionVisibility } from '../../../packages/motion/core.js';
+import motionCss from '../../../packages/motion/motion.css';
+import { createMotionComponents } from '../../../packages/motion/react.js';
 import type { BuildResult, Project, UninstallResult } from './projects.ts';
 import {
   describeUninstallOutcome,
@@ -115,6 +118,8 @@ function CloseIcon({ size = 14 }: { size?: number }) {
   );
 }
 
+const { ContentReveal, LayoutFlow } = createMotionComponents(React);
+
 export function apply(ctx: Context) {
   const cache: DevtoolsCache = { directory: '' };
   ctx.effect?.(() => {
@@ -125,8 +130,10 @@ export function apply(ctx: Context) {
       element.id = styleId;
       document.head.appendChild(element);
     }
-    element.textContent = styles;
+    element.textContent = `${motionCss}\n${styles}`;
+    const releaseVisibility = installMotionVisibility();
     return () => {
+      releaseVisibility();
       element?.remove();
       cache.rows = undefined;
       cache.directory = '';
@@ -287,281 +294,226 @@ export function apply(ctx: Context) {
 
     return (
       <section className="wingmate-devtools">
-        <form
-          className="wingmate-devtools-connect"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void run('register');
-          }}
-        >
-          <div>
-            <label htmlFor="wingmate-plugin-source">关联源码项目</label>
-            <p>选择已有插件的源码目录，关联后立即编译并更新</p>
-          </div>
-          <div className="wingmate-devtools-actions">
-            <Input
-              className="wingmate-devtools-input"
-              id="wingmate-plugin-source"
-              value={directory}
-              onChange={(event) => setDirectory(event.target.value)}
-              placeholder="输入插件项目的绝对路径"
-              disabled={!!busy}
-              required
-              autoComplete="off"
-              spellCheck={false}
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={!!busy || !directory.trim()}
-            >
-              关联并编译
-            </Button>
-          </div>
-        </form>
-        <div className="wingmate-devtools-heading">
-          <div className="wingmate-devtools-title-group">
-            <h2>源码项目</h2>
-            <Tag tone="neutral">{rows.length}</Tag>
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!!busy || loading}
-            onClick={() =>
-              void load()
-                .then(() => setError(''))
-                .catch((cause) => setError(cause.message))
-            }
+        <LayoutFlow className="wingmate-devtools" resetOnWidthChange>
+          <form
+            className="wingmate-devtools-connect"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run('register');
+            }}
           >
-            {loading ? '刷新中…' : '刷新项目'}
-          </Button>
-        </div>
-        {loading && !rows.length ? (
-          <div className="wingmate-devtools-empty" role="status">
-            <StateDot state="ongoing" />
-            <span>正在读取项目…</span>
-          </div>
-        ) : (
-          !rows.length && (
-            <div className="wingmate-devtools-empty">
-              <ProjectIcon size={20} />
-              <strong>从一个插件项目开始</strong>
-              <p>在创造模式中创建插件，或关联已有的源码目录</p>
+            <div>
+              <label htmlFor="wingmate-plugin-source">关联源码项目</label>
+              <p>选择已有插件的源码目录，关联后立即编译并更新</p>
             </div>
-          )
-        )}
-        {rows.length > 0 && (
-          <AnimatedRows
-            rowKeys={rows.map((row) => row.name)}
-            className="wingmate-devtools-projects"
-          >
-            {rows.map((row) => {
-              const rowBusy = row.building || busy === row.name;
-              return (
-                <article
-                  key={row.name}
-                  data-row-key={row.name}
-                  className="wingmate-devtools-project"
-                >
-                  <div className="wingmate-devtools-project-info">
-                    <span className="wingmate-devtools-project-icon">
-                      <ProjectIcon size={18} />
-                    </span>
-                    <div className="wingmate-devtools-project-text">
-                      <h3>{row.name}</h3>
-                      <PathLabel
-                        path={row.directory}
-                        className="wingmate-devtools-path"
-                      />
-                    </div>
-                  </div>
-                  <div className="wingmate-devtools-actions">
-                    <Tag tone={rowBusy ? 'info' : 'neutral'}>
-                      {rowBusy ? '处理中' : '已关联'}
-                    </Tag>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!!busy || row.building}
-                      onClick={() => void run('build', row.name)}
-                    >
-                      编译并更新
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="wingmate-devtools-danger"
-                      disabled={!!busy || row.building}
-                      onClick={() => setConfirmRemove(row)}
-                    >
-                      解除关联
-                    </Button>
-                  </div>
-                </article>
-              );
-            })}
-          </AnimatedRows>
-        )}
-        <p className="wingmate-devtools-hint">
-          插件直接加载源码目录中的编译产物，请保留该目录和运行依赖。解除关联会卸载当前环境中的插件，但保留源码和编译产物。
-        </p>
-        {busy && (
-          <div className="wingmate-devtools-progress" role="status">
-            <StateDot state="ongoing" />
-            <span className="wingmate-devtools-progress-label">
-              正在处理，请稍候…
-            </span>
-            {latestLine && (
-              <span
-                className="wingmate-devtools-progress-line"
-                title={latestLine}
+            <div className="wingmate-devtools-actions">
+              <Input
+                className="wingmate-devtools-input"
+                id="wingmate-plugin-source"
+                value={directory}
+                onChange={(event) => setDirectory(event.target.value)}
+                placeholder="输入插件项目的绝对路径"
+                disabled={!!busy}
+                required
+                autoComplete="off"
+                spellCheck={false}
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!!busy || !directory.trim()}
               >
-                {latestLine}
-              </span>
-            )}
+                关联并编译
+              </Button>
+            </div>
+          </form>
+          <div className="wingmate-devtools-heading">
+            <div className="wingmate-devtools-title-group">
+              <h2>源码项目</h2>
+              <Tag tone="neutral">{rows.length}</Tag>
+            </div>
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => current.current?.abort()}
+              disabled={!!busy || loading}
+              onClick={() =>
+                void load()
+                  .then(() => setError(''))
+                  .catch((cause) => setError(cause.message))
+              }
             >
-              取消
+              {loading ? '刷新中…' : '刷新项目'}
             </Button>
           </div>
-        )}
-        {error && (
-          <p className="wingmate-devtools-error" role="alert">
-            <StateDot state="error" />
-            <span>{error}</span>
-          </p>
-        )}
-        {!busy && report?.kind === 'build' && (
-          <>
-            <section className="wingmate-devtools-report" aria-live="polite">
-              <div className="wingmate-devtools-report-body">
-                <div className="wingmate-devtools-heading">
-                  <div className="wingmate-devtools-report-summary">
-                    <div className="wingmate-devtools-title-group">
-                      <h3>更新结果</h3>
-                      <span className="wingmate-devtools-report-name">
-                        {report.value.name}
+          {loading && !rows.length ? (
+            <div className="wingmate-devtools-empty" role="status">
+              <StateDot state="ongoing" />
+              <span>正在读取项目…</span>
+            </div>
+          ) : (
+            !rows.length && (
+              <div className="wingmate-devtools-empty">
+                <ProjectIcon size={20} />
+                <strong>从一个插件项目开始</strong>
+                <p>在创造模式中创建插件，或关联已有的源码目录</p>
+              </div>
+            )
+          )}
+          {rows.length > 0 && (
+            <AnimatedRows
+              rowKeys={rows.map((row) => row.name)}
+              className="wingmate-devtools-projects"
+            >
+              {rows.map((row) => {
+                const rowBusy = row.building || busy === row.name;
+                return (
+                  <article
+                    key={row.name}
+                    data-row-key={row.name}
+                    className="wingmate-devtools-project"
+                  >
+                    <div className="wingmate-devtools-project-info">
+                      <span className="wingmate-devtools-project-icon">
+                        <ProjectIcon size={18} />
                       </span>
+                      <div className="wingmate-devtools-project-text">
+                        <h3>{row.name}</h3>
+                        <PathLabel
+                          path={row.directory}
+                          className="wingmate-devtools-path"
+                        />
+                      </div>
                     </div>
-                    <div className="wingmate-devtools-report-meta">
-                      <span>
-                        更新于 {formatCompletedTime(report.completedAt)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>耗时 {formatDuration(report.durationMs)}</span>
-                    </div>
-                  </div>
-                  <div className="wingmate-devtools-actions">
-                    <Tag
-                      tone={
-                        report.value.error
-                          ? 'danger'
-                          : report.value.unchanged
-                            ? 'neutral'
-                            : report.value.result?.application === 'applied'
-                              ? 'success'
-                              : 'warning'
-                      }
-                    >
-                      {report.value.error
-                        ? (stages[report.value.stage] || report.value.stage) +
-                          '失败'
-                        : report.value.unchanged
-                          ? '内容未变化，无需更新'
-                          : outcomes[report.value.result?.application || ''] ||
-                            '请检查安装结果'}
-                    </Tag>
-                    {report.value.unchanged && (
+                    <div className="wingmate-devtools-actions">
+                      <Tag tone={rowBusy ? 'info' : 'neutral'}>
+                        {rowBusy ? '处理中' : '已关联'}
+                      </Tag>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={!!busy || row.building}
+                        onClick={() => void run('build', row.name)}
+                      >
+                        编译并更新
+                      </Button>
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() =>
-                          void run('build', report.value.name, true)
-                        }
+                        className="wingmate-devtools-danger"
+                        disabled={!!busy || row.building}
+                        onClick={() => setConfirmRemove(row)}
                       >
-                        强制重新编译
+                        解除关联
                       </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setLogOpen(true)}
-                    >
-                      查看构建日志
-                    </Button>
-                  </div>
-                </div>
-                {report.value.error && (
-                  <p className="wingmate-devtools-error" role="alert">
-                    <StateDot state="error" />
-                    <span>{report.value.error}</span>
-                  </p>
+                    </div>
+                  </article>
+                );
+              })}
+            </AnimatedRows>
+          )}
+          <p className="wingmate-devtools-hint">
+            插件直接加载源码目录中的编译产物，请保留该目录和运行依赖。解除关联会卸载当前环境中的插件，但保留源码和编译产物。
+          </p>
+          <ContentReveal open={Boolean(busy)}>
+            {busy && (
+              <div className="wingmate-devtools-progress" role="status">
+                <StateDot state="ongoing" />
+                <span className="wingmate-devtools-progress-label">
+                  正在处理，请稍候…
+                </span>
+                {latestLine && (
+                  <span
+                    className="wingmate-devtools-progress-line"
+                    title={latestLine}
+                  >
+                    {latestLine}
+                  </span>
                 )}
-                {report.value.result &&
-                  report.value.result.application !== 'applied' && (
-                    <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
-                  )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => current.current?.abort()}
+                >
+                  取消
+                </Button>
               </div>
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="wingmate-devtools-report-close"
-                icon={<CloseIcon size={14} />}
-                aria-label="清除更新结果"
-                title="清除结果"
-                onClick={clearReport}
-              />
-            </section>
-            <Modal
-              open={logOpen}
-              onClose={() => setLogOpen(false)}
-              title="构建日志"
-              closeLabel="关闭构建日志"
-              description={report.value.name}
-              className="wingmate-devtools-log-modal"
-              contentClassName="wingmate-devtools-log-content"
-            >
-              <pre
-                className="wingmate-devtools-log-output"
-                tabIndex={0}
-                data-modal-autofocus
-                aria-label="构建输出"
-              >
-                {report.value.log || '没有构建输出'}
-              </pre>
-            </Modal>
-          </>
-        )}
-        {!busy &&
-          report?.kind === 'uninstall' &&
-          (() => {
-            const summary = describeUninstallOutcome(report.value);
-            return (
+            )}
+          </ContentReveal>
+          <ContentReveal open={Boolean(error)}>
+            {error && (
+              <p className="wingmate-devtools-error" role="alert">
+                <StateDot state="error" />
+                <span>{error}</span>
+              </p>
+            )}
+          </ContentReveal>
+          {!busy && report?.kind === 'build' && (
+            <>
               <section className="wingmate-devtools-report" aria-live="polite">
                 <div className="wingmate-devtools-report-body">
                   <div className="wingmate-devtools-heading">
                     <div className="wingmate-devtools-report-summary">
                       <div className="wingmate-devtools-title-group">
-                        <h3>解除关联结果</h3>
+                        <h3>更新结果</h3>
                         <span className="wingmate-devtools-report-name">
                           {report.value.name}
                         </span>
                       </div>
                       <div className="wingmate-devtools-report-meta">
                         <span>
-                          完成于 {formatCompletedTime(report.completedAt)}
+                          更新于 {formatCompletedTime(report.completedAt)}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>耗时 {formatDuration(report.durationMs)}</span>
                       </div>
                     </div>
-                    <Tag tone={summary.tone}>{summary.label}</Tag>
+                    <div className="wingmate-devtools-actions">
+                      <Tag
+                        tone={
+                          report.value.error
+                            ? 'danger'
+                            : report.value.unchanged
+                              ? 'neutral'
+                              : report.value.result?.application === 'applied'
+                                ? 'success'
+                                : 'warning'
+                        }
+                      >
+                        {report.value.error
+                          ? (stages[report.value.stage] || report.value.stage) +
+                            '失败'
+                          : report.value.unchanged
+                            ? '内容未变化，无需更新'
+                            : outcomes[
+                                report.value.result?.application || ''
+                              ] || '请检查安装结果'}
+                      </Tag>
+                      {report.value.unchanged && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            void run('build', report.value.name, true)
+                          }
+                        >
+                          强制重新编译
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setLogOpen(true)}
+                      >
+                        查看构建日志
+                      </Button>
+                    </div>
                   </div>
+                  {report.value.error && (
+                    <p className="wingmate-devtools-error" role="alert">
+                      <StateDot state="error" />
+                      <span>{report.value.error}</span>
+                    </p>
+                  )}
                   {report.value.result &&
                     report.value.result.application !== 'applied' && (
                       <pre>{JSON.stringify(report.value.result, null, 2)}</pre>
@@ -573,13 +525,80 @@ export function apply(ctx: Context) {
                   variant="ghost"
                   className="wingmate-devtools-report-close"
                   icon={<CloseIcon size={14} />}
-                  aria-label="清除解除关联结果"
+                  aria-label="清除更新结果"
                   title="清除结果"
                   onClick={clearReport}
                 />
               </section>
-            );
-          })()}
+              <Modal
+                open={logOpen}
+                onClose={() => setLogOpen(false)}
+                title="构建日志"
+                closeLabel="关闭构建日志"
+                description={report.value.name}
+                className="wingmate-devtools-log-modal"
+                contentClassName="wingmate-devtools-log-content"
+              >
+                <pre
+                  className="wingmate-devtools-log-output"
+                  tabIndex={0}
+                  data-modal-autofocus
+                  aria-label="构建输出"
+                >
+                  {report.value.log || '没有构建输出'}
+                </pre>
+              </Modal>
+            </>
+          )}
+          {!busy &&
+            report?.kind === 'uninstall' &&
+            (() => {
+              const summary = describeUninstallOutcome(report.value);
+              return (
+                <section
+                  className="wingmate-devtools-report"
+                  aria-live="polite"
+                >
+                  <div className="wingmate-devtools-report-body">
+                    <div className="wingmate-devtools-heading">
+                      <div className="wingmate-devtools-report-summary">
+                        <div className="wingmate-devtools-title-group">
+                          <h3>解除关联结果</h3>
+                          <span className="wingmate-devtools-report-name">
+                            {report.value.name}
+                          </span>
+                        </div>
+                        <div className="wingmate-devtools-report-meta">
+                          <span>
+                            完成于 {formatCompletedTime(report.completedAt)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>耗时 {formatDuration(report.durationMs)}</span>
+                        </div>
+                      </div>
+                      <Tag tone={summary.tone}>{summary.label}</Tag>
+                    </div>
+                    {report.value.result &&
+                      report.value.result.application !== 'applied' && (
+                        <pre>
+                          {JSON.stringify(report.value.result, null, 2)}
+                        </pre>
+                      )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="wingmate-devtools-report-close"
+                    icon={<CloseIcon size={14} />}
+                    aria-label="清除解除关联结果"
+                    title="清除结果"
+                    onClick={clearReport}
+                  />
+                </section>
+              );
+            })()}
+        </LayoutFlow>
         <Modal
           open={Boolean(confirmRemove)}
           tone="warning"

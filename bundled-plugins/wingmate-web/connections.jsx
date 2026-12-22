@@ -125,6 +125,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
   const {
     CopyButton,
     DisclosureSection,
+    LayoutFlow,
     ProgressBar,
     RemoveRecord,
     SelectMenu,
@@ -727,7 +728,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     }
 
     return (
-      <div className="wm-stack-lg">
+      <LayoutFlow className="wm-stack-lg" resetOnWidthChange>
         <section aria-label="局域网分享" className="wm-card">
           {local && (
             <SettingRow
@@ -1099,7 +1100,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             {status.web_error}
           </StatusIndicator>
         )}
-      </div>
+      </LayoutFlow>
     );
   }
 
@@ -1726,7 +1727,11 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const showSnapshotCard = Boolean(hostSnapshot && !inlineTransport.busy);
 
     return (
-      <div data-row-key={host.host_id} className="wm-host-card">
+      <LayoutFlow
+        data-row-key={host.host_id}
+        className="wm-host-card"
+        resetOnWidthChange
+      >
         <div className="wm-host-head">
           <div className="wm-host-title-group">
             <span className="wm-sub-title">{name}</span>
@@ -1829,7 +1834,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             />
           </div>
         )}
-      </div>
+      </LayoutFlow>
     );
   }
 

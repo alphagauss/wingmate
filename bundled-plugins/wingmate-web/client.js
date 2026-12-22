@@ -1,3 +1,5 @@
+import { installMotionVisibility } from '../../packages/motion/core.js';
+import motionCss from '../../packages/motion/motion.css';
 import { registerPreinstalledItems } from './preinstalled.tsx';
 import {
   createConnectionDetails,
@@ -34,7 +36,8 @@ window.__ModuleLoader__.load({
       Tag,
     } = primitives;
     const ui = createUiParts(react, primitives);
-    const { CopyButton, ProgressBar, SettingRow, StatusIndicator } = ui;
+    const { CopyButton, LayoutFlow, ProgressBar, SettingRow, StatusIndicator } =
+      ui;
 
     const bridgeEvent = 'wingmate:backend-bridge';
     const getBridge = () => window.__WINGMATE_BACKEND__;
@@ -886,8 +889,10 @@ window.__ModuleLoader__.load({
             element.id = styleId;
             document.head.appendChild(element);
           }
-          element.textContent = styles;
+          element.textContent = `${motionCss}\n${styles}`;
+          const releaseVisibility = installMotionVisibility();
           return () => {
+            releaseVisibility();
             element?.remove();
           };
         }, 'Wingmate web styles');
@@ -926,8 +931,8 @@ window.__ModuleLoader__.load({
           }
 
           return h(
-            'div',
-            { className: 'wm-page' },
+            LayoutFlow,
+            { className: 'wm-page', resetOnWidthChange: true },
             !bridge &&
               transport &&
               h(
