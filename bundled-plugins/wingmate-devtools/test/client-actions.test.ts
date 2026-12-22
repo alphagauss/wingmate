@@ -141,7 +141,7 @@ test('postDevtoolsAction 发送 JSON POST 并在错误响应时抛出后端消�
   );
 });
 
-test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
+test('describeUninstallOutcome 映射解除关联的各类结果', () => {
   assert.deepEqual(
     describeUninstallOutcome({
       name: 'demo',
@@ -149,7 +149,7 @@ test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
       uninstalled: true,
       result: { application: 'applied' },
     }),
-    { tone: 'success', label: '已移除并卸载' },
+    { tone: 'success', label: '已解除关联并卸载插件' },
   );
   assert.deepEqual(
     describeUninstallOutcome({
@@ -158,7 +158,7 @@ test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
       uninstalled: true,
       result: { application: 'restart-required' },
     }),
-    { tone: 'warning', label: '已移除关联，卸载需重启 DSH 后生效' },
+    { tone: 'warning', label: '已解除关联，卸载需重启 DSH 后生效' },
   );
   assert.deepEqual(
     describeUninstallOutcome({
@@ -167,7 +167,7 @@ test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
       uninstalled: true,
       result: { application: 'overridden' },
     }),
-    { tone: 'warning', label: '已移除当前配置，但被其他配置覆盖' },
+    { tone: 'warning', label: '已解除关联，其他配置仍然生效' },
   );
   assert.deepEqual(
     describeUninstallOutcome({
@@ -175,7 +175,7 @@ test('describeUninstallOutcome 映射移除并卸载的各类结果', () => {
       removed: true,
       uninstalled: false,
     }),
-    { tone: 'neutral', label: '已移除关联（当前未安装）' },
+    { tone: 'neutral', label: '已解除关联（当前未安装）' },
   );
   assert.deepEqual(
     describeUninstallOutcome({

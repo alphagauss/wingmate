@@ -367,7 +367,7 @@ test('拒绝相对路径、随包插件和构建期间重复操作；原样报�
   }
 });
 
-test('移除并卸载按安装状态调用官方卸载，失败时保留源码关联', async () => {
+test('解除关联按安装状态调用官方卸载，失败时保留源码关联', async () => {
   const f = await fixture();
   const removedNames: string[] = [];
   let removeResult: Application = { application: 'applied' };
@@ -443,7 +443,7 @@ test('移除并卸载按安装状态调用官方卸载，失败时保留源码�
   }
 });
 
-test('移除并卸载期间阻止并发操作，并拒绝卸载随包插件', async () => {
+test('解除关联期间阻止并发操作，并拒绝卸载随包插件', async () => {
   const f = await fixture();
   let finish!: (result: Application) => void;
   let removable = true;
@@ -484,15 +484,15 @@ test('移除并卸载期间阻止并发操作，并拒绝卸载随包插件', as
     while (!finish) await new Promise((resolve) => setTimeout(resolve, 5));
     const [status] = await service.list();
     assert.equal(status.building, true);
-    assert.equal(status.latestLine, '正在卸载插件…');
+    assert.equal(status.latestLine, '正在解除关联…');
     await assert.rejects(
       service.build('test-demo', new AbortController().signal),
-      /正在移除卸载/,
+      /正在解除关联/,
     );
     await assert.rejects(service.forget('test-demo'), /卸载期间/);
     await assert.rejects(
       service.uninstall('test-demo', new AbortController().signal),
-      /正在移除卸载/,
+      /正在解除关联/,
     );
     finish({ application: 'applied' });
     const done = await operation;

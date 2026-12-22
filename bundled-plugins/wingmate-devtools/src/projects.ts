@@ -291,7 +291,7 @@ export function createProjects({
   ): Promise<BuildResult> {
     lifetime.signal.throwIfAborted();
     if (running.has(name)) throw new Error('这个插件正在编译更新');
-    if (removing.has(name)) throw new Error('这个插件正在移除卸载');
+    if (removing.has(name)) throw new Error('这个插件正在解除关联');
     running.set(name, '检查插件项目');
     const signal = AbortSignal.any([
       caller,
@@ -453,8 +453,8 @@ export function createProjects({
   ): Promise<UninstallResult> {
     lifetime.signal.throwIfAborted();
     caller.throwIfAborted();
-    if (running.has(name)) throw new Error('编译期间不能移除并卸载插件');
-    if (removing.has(name)) throw new Error('这个插件正在移除卸载');
+    if (running.has(name)) throw new Error('编译期间不能解除关联');
+    if (removing.has(name)) throw new Error('这个插件正在解除关联');
     builds.delete(name);
     removing.add(name);
     const signal = AbortSignal.any([caller, lifetime.signal]);
@@ -518,7 +518,7 @@ export function createProjects({
         building: running.has(project.name) || removing.has(project.name),
         latestLine:
           running.get(project.name) ??
-          (removing.has(project.name) ? '正在卸载插件…' : undefined),
+          (removing.has(project.name) ? '正在解除关联…' : undefined),
       }));
     },
     register(directory: string) {

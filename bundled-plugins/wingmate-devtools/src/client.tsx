@@ -395,7 +395,7 @@ export function apply(ctx: Context) {
                       disabled={!!busy || row.building}
                       onClick={() => setConfirmRemove(row)}
                     >
-                      移除并卸载
+                      解除关联
                     </Button>
                   </div>
                 </article>
@@ -404,7 +404,7 @@ export function apply(ctx: Context) {
           </AnimatedRows>
         )}
         <p className="wingmate-devtools-hint">
-          插件直接加载源码目录中的编译产物，请保留该目录和运行依赖。移除并卸载会保留源码。
+          插件直接加载源码目录中的编译产物，请保留该目录和运行依赖。解除关联会卸载当前环境中的插件，但保留源码和编译产物。
         </p>
         {busy && (
           <div className="wingmate-devtools-progress" role="status">
@@ -547,7 +547,7 @@ export function apply(ctx: Context) {
                   <div className="wingmate-devtools-heading">
                     <div className="wingmate-devtools-report-summary">
                       <div className="wingmate-devtools-title-group">
-                        <h3>移除结果</h3>
+                        <h3>解除关联结果</h3>
                         <span className="wingmate-devtools-report-name">
                           {report.value.name}
                         </span>
@@ -573,7 +573,7 @@ export function apply(ctx: Context) {
                   variant="ghost"
                   className="wingmate-devtools-report-close"
                   icon={<CloseIcon size={14} />}
-                  aria-label="清除移除结果"
+                  aria-label="清除解除关联结果"
                   title="清除结果"
                   onClick={clearReport}
                 />
@@ -584,13 +584,13 @@ export function apply(ctx: Context) {
           open={Boolean(confirmRemove)}
           tone="warning"
           onClose={() => setConfirmRemove(null)}
-          title="移除并卸载插件？"
+          title="解除关联"
           description={
             confirmRemove
-              ? `将移除「${confirmRemove.name}」的源码关联，并从当前环境卸载该插件。源码目录和插件数据不会被删除。`
+              ? `确定解除与「${confirmRemove.name}」的关联吗？插件将从当前环境中卸载，源码目录、编译产物和插件数据均会保留。`
               : undefined
           }
-          closeLabel="关闭移除确认"
+          closeLabel="关闭解除关联确认"
           footer={
             <div className="wingmate-devtools-modal-actions">
               <Button
@@ -609,7 +609,7 @@ export function apply(ctx: Context) {
                   if (target) void run('uninstall', target.name);
                 }}
               >
-                移除并卸载
+                解除关联
               </Button>
             </div>
           }

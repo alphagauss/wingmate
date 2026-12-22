@@ -56,14 +56,14 @@ export function describeUninstallOutcome(result: UninstallResult): {
     return { tone: 'danger', label: '卸载失败，已保留关联' };
   }
   if (!result.uninstalled)
-    return { tone: 'neutral', label: '已移除关联（当前未安装）' };
+    return { tone: 'neutral', label: '已解除关联（当前未安装）' };
   switch (result.result?.application) {
     case 'applied':
-      return { tone: 'success', label: '已移除并卸载' };
+      return { tone: 'success', label: '已解除关联并卸载插件' };
     case 'restart-required':
-      return { tone: 'warning', label: '已移除关联，卸载需重启 DSH 后生效' };
+      return { tone: 'warning', label: '已解除关联，卸载需重启 DSH 后生效' };
     case 'overridden':
-      return { tone: 'warning', label: '已移除当前配置，但被其他配置覆盖' };
+      return { tone: 'warning', label: '已解除关联，其他配置仍然生效' };
     default:
       return { tone: 'warning', label: '请检查卸载结果' };
   }
