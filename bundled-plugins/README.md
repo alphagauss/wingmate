@@ -6,4 +6,4 @@
 
 插件遵循所选 DSH 的插件与 Profile 机制，避免在 Wingmate 中另建一套业务插件协议。普通前端共享组件归 [packages](../packages/README.md)。
 
-开发参考和验证流程见[独立插件入口](../plugins/README.md)，界面动效与低重绘约束遵循[UI 与动效约定](../docs/ui-motion.md)。
+开发参考和验证流程见[独立插件入口](../plugins/README.md)，界面动效与错误呈现分别遵循[UI 与动效约定](../docs/ui-motion.md)与[统一错误机制约定](../docs/ui-errors.md)。

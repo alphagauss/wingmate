@@ -10,7 +10,7 @@
 
 ## 开发 DSH 插件
 
-独立和随包插件新增或修改界面时，按[UI 与动效约定](../docs/ui-motion.md)与[插件 UI 与动效](dsh-plugin-demo/AGENTS.md#插件-ui-与动效)选择宿主组件、主题、动效和交互参照，按[视图状态缓存](dsh-plugin-demo/AGENTS.md#视图状态缓存)处理面板及子页签切换时的前端状态恢复与清理。
+独立和随包插件新增或修改界面时，按[UI 与动效约定](../docs/ui-motion.md)、[统一错误机制约定](../docs/ui-errors.md)与[插件 UI 与动效](dsh-plugin-demo/AGENTS.md#插件-ui-与动效)选择宿主组件、主题、动效、错误处理和交互参照，按[视图状态缓存](dsh-plugin-demo/AGENTS.md#视图状态缓存)处理面板及子页签切换时的前端状态恢复与清理。
 
 DSH 插件教程与 API 由上游维护。以下是三个官方入口，页面右上角可切换语言。
 
