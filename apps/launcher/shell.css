@@ -230,6 +230,19 @@ body.wm-page-flow {
   min-width: 0;
 }
 
+.wm-brand-trailing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wm-error-inline-host {
+  width: 100%;
+  min-width: 0;
+}
+
 .wm-brand-logo {
   display: block;
   flex: none;

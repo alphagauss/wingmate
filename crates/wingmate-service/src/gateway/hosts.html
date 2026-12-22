@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>我的主机 · Wingmate</title>
     <link rel="stylesheet" href="/_wingmate/shell.css">
+    <link rel="stylesheet" href="/_wingmate/motion.css">
+    <link rel="stylesheet" href="/_wingmate/errors/errors.css">
     <style>
     .hosts-stack {
       display: flex;
@@ -198,7 +200,10 @@
           >
           <h1 id="heading" class="wm-title">我的主机</h1>
         </div>
-        <span id="mode-badge" class="wm-badge">Web 入口</span>
+        <div class="wm-brand-trailing">
+          <span id="mode-badge" class="wm-badge">Web 入口</span>
+          <span id="error-history-slot"></span>
+        </div>
       </header>
       <p id="message" class="hosts-status" role="status" aria-live="polite"></p>
       <section id="selector" class="hosts-stack" hidden>

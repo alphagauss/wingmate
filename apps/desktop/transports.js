@@ -1,6 +1,41 @@
+import { normalizeError } from './_wingmate/errors/core.js';
 import { mountPicker } from './picker.js';
 
 const byId = (id) => document.getElementById(id);
+
+function errorMessageOf(error) {
+  return normalizeError(error).message;
+}
+
+function isCancelledError(error) {
+  const problem = normalizeError(error);
+  return problem.code === 'cancelled' || problem.message === '连接已取消';
+}
+
+function reportTransportMainError(invoke, error, title, source = '远端连接') {
+  const problem = normalizeError(error);
+  const heading = title || problem.message || '连接失败';
+  const details = [
+    problem.message !== heading ? problem.message : '',
+    ...problem.fields.map(
+      (field) => `${field.path.join('.')}: ${field.message}`,
+    ),
+    problem.details,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  invoke('report_main_error', {
+    report: {
+      title: heading,
+      source,
+      identity: null,
+      details: details || null,
+      code:
+        problem.code && problem.code !== 'client_error' ? problem.code : null,
+      overlay: false,
+    },
+  }).catch(() => {});
+}
 
 const installStageLabels = {
   check: '正在检查连接',
@@ -595,8 +630,10 @@ export function setupTransports({
       try {
         await invoke('enter_ready_transport', { jobId: snapshot.id });
       } catch (error) {
-        if (view.dataset.tone !== 'error')
-          renderTerminal({ ...snapshot, error: String(error) });
+        if (view.dataset.tone !== 'error') {
+          renderTerminal({ ...snapshot, error: errorMessageOf(error) });
+          reportTransportMainError(invoke, error, '进入远端工作台失败');
+        }
       } finally {
         enteringReady = false;
       }
@@ -736,7 +773,7 @@ export function setupTransports({
       result = await task(job.id);
     } catch (error) {
       if (view.dataset.tone !== 'error') {
-        if (String(error) === '连接已取消') {
+        if (isCancelledError(error)) {
           if (job.paused) {
             paused = true;
             if (onResume) {
@@ -774,15 +811,22 @@ export function setupTransports({
             );
           }
         } else {
-          feedback(
-            view,
-            'error',
+          const title =
             operation === 'update'
               ? '更新失败'
               : checking
                 ? '检查更新失败'
-                : '连接失败',
-            textElement('p', String(error), 'muted'),
+                : '连接失败';
+          feedback(
+            view,
+            'error',
+            title,
+            textElement('p', errorMessageOf(error), 'muted'),
+          );
+          reportTransportMainError(
+            invoke,
+            error,
+            `${target || '远端主机'} · ${title}`,
           );
         }
       }
@@ -834,7 +878,9 @@ export function setupTransports({
       job.cancelling = false;
       job.cancel.disabled = isCancelLocked(job);
       job.cancel.textContent = cancelTextFor(job);
-      job.card.querySelector('.install-stage').textContent = String(error);
+      job.card.querySelector('.install-stage').textContent =
+        errorMessageOf(error);
+      reportTransportMainError(invoke, error, '取消连接失败');
     }
   }
 
@@ -877,7 +923,7 @@ export function setupTransports({
         profiles = result;
       })
       .catch((error) => {
-        profilesError = String(error);
+        profilesError = errorMessageOf(error);
         profiles = { ssh: [], wsl: null };
       });
     return profilesPromise;
@@ -1196,8 +1242,9 @@ export function setupTransports({
         sshFeedback,
         'error',
         '无法更新记录',
-        textElement('p', String(error), 'muted'),
+        textElement('p', errorMessageOf(error), 'muted'),
       );
+      reportTransportMainError(invoke, error, '无法更新 SSH 记录', 'SSH');
     } finally {
       for (const control of controls) control.disabled = false;
       onBusy(false);
@@ -1219,7 +1266,8 @@ export function setupTransports({
       else if (selected?.id === id) showSsh('list', undefined, false);
       else sshPicker.value = selected?.id ?? '';
     } catch (error) {
-      sshRecordError.textContent = String(error);
+      sshRecordError.textContent = errorMessageOf(error);
+      reportTransportMainError(invoke, error, '移除 SSH 记录失败', 'SSH');
     } finally {
       onBusy(false);
     }
@@ -1378,7 +1426,8 @@ export function setupTransports({
             ? '上次连接的发行版已不可用。'
             : '';
       } catch (error) {
-        wslStatus.textContent = String(error);
+        wslStatus.textContent = errorMessageOf(error);
+        reportTransportMainError(invoke, error, '读取 WSL 发行版失败', 'WSL');
       } finally {
         wslRefresh.disabled = false;
         wslLoadPromise = undefined;

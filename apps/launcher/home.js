@@ -1,17 +1,24 @@
-const syncMotionVisibility = () => {
-  document.documentElement.toggleAttribute(
-    'data-wm-motion-hidden',
-    document.hidden,
-  );
-};
-document.addEventListener('visibilitychange', syncMotionVisibility);
-syncMotionVisibility();
+import {
+  getWindowErrorCenter,
+  normalizeError,
+  parseResponseError,
+  redactErrorText,
+} from '/_wingmate/errors/core.js';
+import {
+  createInlineErrorNotice,
+  mountErrorHistoryButton,
+  mountErrorHost,
+} from '/_wingmate/errors/dom.js';
+import { installMotionVisibility } from '/_wingmate/motion/core.js';
+
+installMotionVisibility();
 
 const card = document.getElementById('launcher-card');
 const statusBadge = document.getElementById('status-badge');
+const errorHistorySlot = document.getElementById('error-history-slot');
 const progress = document.getElementById('progress');
 const confirmation = document.getElementById('restart-confirmation');
-const actionError = document.getElementById('action-error');
+const actionErrorHost = document.getElementById('action-error');
 const controls = document.querySelectorAll(
   '[data-backend-action], #show-restart',
 );
@@ -31,14 +38,53 @@ const confirmUpdate = confirmation.querySelector(
 );
 const connectLocal = document.getElementById('connect-local');
 const local = window.__WINGMATE_LOCAL_HOME__ === true;
+const errorCenter = getWindowErrorCenter();
+mountErrorHost({
+  center: errorCenter,
+  topOffset: local ? '44px' : '12px',
+});
+if (!local && errorHistorySlot) {
+  mountErrorHistoryButton(errorHistorySlot, {
+    center: errorCenter,
+    compact: true,
+  });
+}
+const actionNotice = createInlineErrorNotice(actionErrorHost, {
+  center: errorCenter,
+  source: local ? '本机启动页' : '远程启动页',
+  dismissible: true,
+});
+
 let updateRequest;
 let updateNeedsConfirmation;
 let confirmedUpdate;
 let copyResetTimer;
+let actionSeq = 0;
 
-function showActionError(error) {
-  actionError.textContent = String(error);
-  actionError.hidden = false;
+function showActionError(error, title) {
+  const problem = normalizeError(error);
+  const heading = title || problem.message || '操作失败';
+  actionSeq += 1;
+  const identity = `launcher:action:${actionSeq}`;
+  const detailText = [
+    problem.message !== heading ? problem.message : '',
+    problem.code && problem.code !== 'client_error' ? problem.code : '',
+    ...problem.fields.map(
+      (field) => `${field.path.join('.')}: ${field.message}`,
+    ),
+    problem.details,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  errorCenter.reportErrorNotice(identity, heading, {
+    source: local ? '本机启动页' : '远程启动页',
+    description: detailText,
+  });
+  actionNotice.show(error, {
+    title: heading,
+    source: local ? '本机启动页' : '远程启动页',
+    identity,
+  });
   card.dataset.surface = 'card';
 }
 
@@ -96,13 +142,14 @@ window.renderWingmateHome = ({
   delayCard,
   blocked,
 }) => {
+  const safeError = error === null ? null : redactErrorText(String(error));
   messageText.textContent = message;
   hintText.textContent = hint;
   hintText.hidden = !hint;
   spinner.hidden = !waiting;
-  details.hidden = error === null;
-  if (error === null) details.open = false;
-  errorText.textContent = error ?? '';
+  details.hidden = safeError === null;
+  if (safeError === null) details.open = false;
+  errorText.textContent = safeError ?? '';
   const forceToolchain = actions === 'force-toolchain';
   const retry =
     actions === 'retry' || actions === 'retry-reopen' || forceToolchain;
@@ -160,7 +207,7 @@ window.renderWingmateHome = ({
         ? '更新桌面？'
         : '更新管理服务并启动后台？';
     document.getElementById('restart-hint').textContent = forceToolchain
-      ? error
+      ? safeError
       : desktopUpdate
         ? '后台任务会继续运行。'
         : '已启用的远程连接会短暂中断。';
@@ -172,10 +219,22 @@ window.renderWingmateHome = ({
       JSON.stringify(confirmedUpdate) !== JSON.stringify(updateRequest))
   )
     confirmation.close();
-  actionError.hidden = true;
+  actionNotice.clear();
   for (const button of controls) button.disabled = waiting;
 
-  const minimal = Boolean(waiting && !hint && error === null && !actions);
+  if (safeError) {
+    errorCenter.reportErrorNotice(
+      `launcher:state:${actions || 'error'}:${message}`,
+      message || '启动异常',
+      {
+        source: local ? '本机启动页' : '远程启动页',
+        description: safeError,
+        overlay: false,
+      },
+    );
+  }
+
+  const minimal = Boolean(waiting && !hint && safeError === null && !actions);
   card.dataset.surface = minimal ? 'minimal' : 'card';
   progress.hidden = !waiting || minimal;
   if (minimal) {
@@ -184,7 +243,7 @@ window.renderWingmateHome = ({
     setBadge('需要处理', 'danger');
   } else if (runningUpdate || idleUpdate || desktopUpdate) {
     setBadge('可用更新', 'accent');
-  } else if (error !== null || retry) {
+  } else if (safeError !== null || retry) {
     setBadge('启动异常', 'danger');
   } else if (actions === 'start') {
     setBadge('');
@@ -203,7 +262,7 @@ if (local) {
   connectLocal.addEventListener('click', () => {
     window.__TAURI_INTERNALS__
       .invoke('open_connections')
-      .catch(showActionError);
+      .catch((error) => showActionError(error, '无法打开远程连接'));
   });
 } else {
   document.documentElement.dataset.remoteLauncher = '';
@@ -230,7 +289,7 @@ if (local) {
         });
         return;
       }
-      if (!response.ok) throw new Error();
+      if (!response.ok) throw await parseResponseError(response);
       const { phase: next } = await response.json();
       if (!pending || next === 'running') render(next);
     } catch {
@@ -264,12 +323,13 @@ if (local) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'start' }),
       });
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok)
+        throw await parseResponseError(response, '后台启动失败，请重试');
       render((await response.json()).phase);
     } catch (error) {
       pending = false;
       render('stopped');
-      showActionError(error);
+      showActionError(error, '后台启动失败');
     } finally {
       pending = false;
       start.disabled = phase !== 'stopped';
@@ -299,12 +359,12 @@ for (const control of local ? controls : []) {
           ? confirmedUpdate
           : { action: control.dataset.backendAction };
     if (confirmation.open) confirmation.close();
-    actionError.hidden = true;
+    actionNotice.clear();
     for (const button of controls) button.disabled = true;
     try {
       await window.__TAURI_INTERNALS__.invoke('home_backend', request);
     } catch (error) {
-      showActionError(error);
+      showActionError(error, '后台操作失败');
       for (const button of controls) button.disabled = false;
     }
   });

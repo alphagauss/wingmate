@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>连接 Wingmate</title>
     <link rel="stylesheet" href="/_wingmate/shell.css">
+    <link rel="stylesheet" href="/_wingmate/motion.css">
+    <link rel="stylesheet" href="/_wingmate/errors/errors.css">
     <style>
     .pair-status {
       display: flex;
@@ -29,9 +31,12 @@
           >
           <span class="wm-brand-name">Wingmate</span>
         </div>
-        <span id="status-badge" class="wm-badge" data-tone="accent"
-          >配对验证</span
-        >
+        <div class="wm-brand-trailing">
+          <span id="status-badge" class="wm-badge" data-tone="accent"
+            >配对验证</span
+          >
+          <span id="error-history-slot"></span>
+        </div>
       </header>
       <div class="wm-heading-block">
         <h1 class="wm-title">配对连接</h1>
@@ -81,20 +86,29 @@
         </button>
       </form>
     </main>
-    <script>
+    <script type="module">
+    import {
+      getWindowErrorCenter,
+      parseResponseError,
+    } from '/_wingmate/errors/core.js';
+    import {
+      mountErrorHistoryButton,
+      mountErrorHost,
+    } from '/_wingmate/errors/dom.js';
+    import { installMotionVisibility } from '/_wingmate/motion/core.js';
+
     (async () => {
+      installMotionVisibility();
+      const errorCenter = getWindowErrorCenter();
+      mountErrorHost({ center: errorCenter });
+      mountErrorHistoryButton(document.getElementById('error-history-slot'), {
+        center: errorCenter,
+        compact: true,
+      });
       const badge = document.getElementById('status-badge');
       const hostPill = document.getElementById('host-pill');
       const hostName = document.getElementById('host-name');
       const hostKind = document.getElementById('host-kind');
-      const syncMotionVisibility = () => {
-        document.documentElement.toggleAttribute(
-          'data-wm-motion-hidden',
-          document.hidden,
-        );
-      };
-      document.addEventListener('visibilitychange', syncMotionVisibility);
-      syncMotionVisibility();
       const pairSpinner = document.getElementById('pair-spinner');
       const message = document.getElementById('message');
       const form = document.getElementById('codeForm');
@@ -229,15 +243,20 @@
                   location.replace('/');
                   return;
                 }
-                error.textContent =
-                  (await response.text()) ||
-                  (secret.kind === 'short'
+                const fallback =
+                  secret.kind === 'short'
                     ? '配对码无效或已失效，请在主机重新生成。'
-                    : '配对链接无效或已失效，请在主机重新生成。');
+                    : '配对链接无效或已失效，请在主机重新生成。';
+                const problem = await parseResponseError(response, fallback);
+                error.textContent = problem.message;
+                if (response.status >= 500 || response.status === 429) {
+                  errorCenter.reportFailure('配对失败', problem, '配对连接');
+                }
                 input.setAttribute('aria-invalid', 'true');
                 input.focus();
-              } catch {
+              } catch (failure) {
                 error.textContent = '无法连接主机，请检查网络。';
+                errorCenter.reportFailure('无法连接主机', failure, '配对连接');
               } finally {
                 submit.disabled = false;
                 submitSpinner.hidden = true;
@@ -259,16 +278,24 @@
       try {
         const response = await fetch('/?auth', { method: 'POST', body: code });
         if (!response.ok) {
+          const problem = await parseResponseError(
+            response,
+            '配对未成功，请从主机获取新的配对链接。',
+          );
           pairSpinner.hidden = true;
           setBadge('配对失败', 'danger');
-          message.textContent = '配对未成功，请从主机获取新的配对链接。';
+          message.textContent = problem.message;
+          errorCenter.reportFailure('配对未成功', problem, '配对连接', {
+            overlay: false,
+          });
           return;
         }
         location.replace('/');
-      } catch {
+      } catch (failure) {
         pairSpinner.hidden = true;
         setBadge('连接异常', 'danger');
         message.textContent = '无法连接主机，请检查网络并重新打开配对链接。';
+        errorCenter.reportFailure('无法连接主机', failure, '配对连接');
       }
     })();
     </script>

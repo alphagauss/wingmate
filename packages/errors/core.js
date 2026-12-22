@@ -658,6 +658,9 @@ export function getWindowErrorCenter() {
       attachExternalErrorListener(center);
     }
     globalThis[WINDOW_KEY] = center;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('wingmate:error-center-ready'));
+    }
   }
   return globalThis[WINDOW_KEY];
 }

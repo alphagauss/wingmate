@@ -9,6 +9,8 @@
       document.documentElement.dataset.wingmateHomePending = '';
     </script>
     <link rel="stylesheet" href="/_wingmate/shell.css">
+    <link rel="stylesheet" href="/_wingmate/motion.css">
+    <link rel="stylesheet" href="/_wingmate/errors/errors.css">
     <style>
     html[data-wingmate-home-titlebar] #connect-local {
       display: none;
@@ -101,7 +103,10 @@
           >
           <h1 class="wm-brand-name">Wingmate</h1>
         </div>
-        <span id="status-badge" class="wm-badge" hidden></span>
+        <div class="wm-brand-trailing">
+          <span id="status-badge" class="wm-badge" hidden></span>
+          <span id="error-history-slot"></span>
+        </div>
       </header>
       <div
         class="launcher-body"
@@ -171,7 +176,7 @@
           连接其他主机
         </button>
       </div>
-      <p id="action-error" class="wm-alert" role="alert" hidden></p>
+      <div id="action-error" class="wm-error-inline-host"></div>
     </main>
     <dialog
       id="restart-confirmation"
@@ -192,6 +197,6 @@
         </button>
       </form>
     </dialog>
-    <script src="/_wingmate/home.js" defer></script>
+    <script src="/_wingmate/home.js" type="module"></script>
   </body>
 </html>

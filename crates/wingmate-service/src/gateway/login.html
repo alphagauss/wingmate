@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>连接 Wingmate</title>
     <link rel="stylesheet" href="/_wingmate/shell.css">
+    <link rel="stylesheet" href="/_wingmate/motion.css">
+    <link rel="stylesheet" href="/_wingmate/errors/errors.css">
   </head>
   <body class="wm-page-center">
     <!-- The DSH mobile WebView uses this marker to display authentication pages. -->
@@ -19,6 +21,9 @@
             alt=""
           >
           <span class="wm-brand-name">Wingmate</span>
+        </div>
+        <div class="wm-brand-trailing">
+          <span id="error-history-slot"></span>
         </div>
       </header>
       <div class="wm-heading-block">
@@ -83,15 +88,24 @@
         </button>
       </form>
     </main>
-    <script>
-    const syncMotionVisibility = () => {
-      document.documentElement.toggleAttribute(
-        'data-wm-motion-hidden',
-        document.hidden,
-      );
-    };
-    document.addEventListener('visibilitychange', syncMotionVisibility);
-    syncMotionVisibility();
+    <script type="module">
+    import {
+      getWindowErrorCenter,
+      parseResponseError,
+    } from '/_wingmate/errors/core.js';
+    import {
+      mountErrorHistoryButton,
+      mountErrorHost,
+    } from '/_wingmate/errors/dom.js';
+    import { installMotionVisibility } from '/_wingmate/motion/core.js';
+
+    installMotionVisibility();
+    const errorCenter = getWindowErrorCenter();
+    mountErrorHost({ center: errorCenter });
+    mountErrorHistoryButton(document.getElementById('error-history-slot'), {
+      center: errorCenter,
+      compact: true,
+    });
     const form = document.querySelector('form');
     const password = document.getElementById('password');
     const eye = document.getElementById('eye');
@@ -148,11 +162,19 @@
           location.replace('/');
           return;
         }
-        message.textContent = (await response.text()) || '密码不正确，请重试。';
+        const problem = await parseResponseError(
+          response,
+          '密码不正确，请重试。',
+        );
+        message.textContent = problem.message;
+        if (response.status >= 500 || response.status === 429) {
+          errorCenter.reportFailure('局域网登录失败', problem, '局域网登录');
+        }
         password.setAttribute('aria-invalid', 'true');
         password.focus();
-      } catch {
+      } catch (failure) {
         message.textContent = '无法连接主机，请检查网络。';
+        errorCenter.reportFailure('无法连接主机', failure, '局域网登录');
       } finally {
         connect.disabled = false;
         connectSpinner.hidden = true;

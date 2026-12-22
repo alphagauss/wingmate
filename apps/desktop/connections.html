@@ -4,6 +4,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>远程连接</title>
   <link rel="stylesheet" href="./_wingmate/motion.css">
+  <link rel="stylesheet" href="./_wingmate/errors/errors.css">
   <style>
   :root {
     color-scheme: light dark;
@@ -1971,7 +1972,8 @@
         <p id="tunnel-link" class="pairing-address" hidden></p>
       </div>
     </section>
-    <p id="message" role="alert"></p>
+    <p id="message" role="status"></p>
+    <div id="error-notice" style="margin-top:8px"></div>
   </dialog>
   <script type="module" src="./connections.js"></script>
 </html>

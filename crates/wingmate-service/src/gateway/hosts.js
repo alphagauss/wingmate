@@ -1,11 +1,20 @@
-const syncMotionVisibility = () => {
-  document.documentElement.toggleAttribute(
-    'data-wm-motion-hidden',
-    document.hidden,
-  );
-};
-document.addEventListener('visibilitychange', syncMotionVisibility);
-syncMotionVisibility();
+import {
+  getWindowErrorCenter,
+  parseResponseError,
+} from '/_wingmate/errors/core.js';
+import {
+  mountErrorHistoryButton,
+  mountErrorHost,
+} from '/_wingmate/errors/dom.js';
+import { installMotionVisibility } from '/_wingmate/motion/core.js';
+
+installMotionVisibility();
+const errorCenter = getWindowErrorCenter();
+mountErrorHost({ center: errorCenter });
+mountErrorHistoryButton(document.getElementById('error-history-slot'), {
+  center: errorCenter,
+  compact: true,
+});
 
 const selectorPath = '/_wingmate/hosts';
 const connectPath = '/_wingmate/host-connect';
@@ -372,10 +381,15 @@ async function connectHost() {
           passwordInput.value,
         );
         if (reply.ok && finish(await verify())) return;
-        setStatus((await reply.text()) || '无法登录主机。', 'error');
+        const problem = await parseResponseError(reply, '无法登录主机。');
+        setStatus(problem.message, 'error');
+        if (reply.status >= 500 || reply.status === 429) {
+          errorCenter.reportFailure('主机登录失败', problem, '我的主机');
+        }
         passwordInput.setAttribute('aria-invalid', 'true');
-      } catch {
+      } catch (failure) {
         setStatus('无法连接主机。', 'error');
+        errorCenter.reportFailure('无法连接主机', failure, '我的主机');
       } finally {
         button.disabled = false;
         button.textContent = '连接';
@@ -428,16 +442,19 @@ async function connectHost() {
       try {
         const reply = await authenticate('/?auth', secret.value);
         if (reply.ok && finish(await verify())) return;
-        setStatus(
-          (await reply.text()) ||
-            (secret.kind === 'short'
-              ? '配对码无效或已失效，请在主机重新生成。'
-              : '配对链接无效或已失效，请在主机重新生成。'),
-          'error',
-        );
+        const fallback =
+          secret.kind === 'short'
+            ? '配对码无效或已失效，请在主机重新生成。'
+            : '配对链接无效或已失效，请在主机重新生成。';
+        const problem = await parseResponseError(reply, fallback);
+        setStatus(problem.message, 'error');
+        if (reply.status >= 500 || reply.status === 429) {
+          errorCenter.reportFailure('主机配对失败', problem, '我的主机');
+        }
         codeInput.setAttribute('aria-invalid', 'true');
-      } catch {
+      } catch (failure) {
         setStatus('无法连接主机。', 'error');
+        errorCenter.reportFailure('无法连接主机', failure, '我的主机');
       } finally {
         button.disabled = false;
         button.textContent = '配对并连接';
@@ -449,6 +466,7 @@ async function connectHost() {
 try {
   if (location.pathname === selectorPath) await renderSelector();
   else await connectHost();
-} catch {
+} catch (failure) {
   setStatus('无法读取主机记录或连接主机。', 'error');
+  errorCenter.reportFailure('无法读取主机记录或连接主机', failure, '我的主机');
 }

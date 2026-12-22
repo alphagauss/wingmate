@@ -1,3 +1,5 @@
+import { normalizeError } from './_wingmate/errors/core.js';
+import { createInlineErrorNotice } from './_wingmate/errors/dom.js';
 import {
   animateSurfaceExit,
   attachLayoutFlow,
@@ -21,6 +23,11 @@ const link = document.getElementById('link');
 const hostPicker = document.getElementById('host-picker');
 mountPicker(hostPicker, forgetHost);
 const message = document.getElementById('message');
+const errorNoticeHost = document.getElementById('error-notice');
+const inlineError = createInlineErrorNotice(errorNoticeHost, {
+  source: '远程连接',
+  dismissible: true,
+});
 const localWebStatus = document.getElementById('local-web-status');
 const localPair = document.getElementById('local-pair');
 const shareStatus = document.getElementById('share-status');
@@ -49,8 +56,54 @@ document.documentElement.style.setProperty(
 );
 panel.showModal();
 
-function report(error) {
-  message.textContent = String(error);
+function syncMainError(error, title, source = '远程连接', identity) {
+  const problem = normalizeError(error);
+  const heading = title || problem.message || '操作失败';
+  const details = [
+    problem.message !== heading ? problem.message : '',
+    ...problem.fields.map(
+      (field) => `${field.path.join('.')}: ${field.message}`,
+    ),
+    problem.details,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  invoke('report_main_error', {
+    report: {
+      title: heading,
+      source,
+      identity: identity || null,
+      details: details || null,
+      code:
+        problem.code && problem.code !== 'client_error' ? problem.code : null,
+      overlay: false,
+    },
+  }).catch(() => {});
+}
+
+function report(
+  error,
+  { notice = false, title, source = '远程连接', sync = true } = {},
+) {
+  if (!error) {
+    message.textContent = '';
+    inlineError.clear();
+    return;
+  }
+  if (
+    notice ||
+    (typeof error === 'string' &&
+      !title &&
+      !/失败|无法|无效|错误|异常/.test(error))
+  ) {
+    inlineError.clear();
+    message.textContent =
+      typeof error === 'string' ? error : normalizeError(error).message;
+    return;
+  }
+  message.textContent = '';
+  inlineError.show(error, { title, source });
+  if (sync) syncMainError(error, title, source);
 }
 
 const releaseMotionVisibility = installMotionVisibility();
@@ -73,6 +126,7 @@ const layoutCleanups = [
   .map((element) => attachLayoutFlow(element));
 
 const disposeMotion = () => {
+  inlineError.destroy();
   for (const cleanup of layoutCleanups) cleanup();
   releaseMotionVisibility();
 };
@@ -534,10 +588,16 @@ async function connectRemote(
     if (mode === 'pair') {
       clearLogin();
       renderSavedHosts(await invoke('connection_history'));
-      report('备用入口已配对');
+      report('备用入口已配对', { notice: true });
     } else close();
   } catch (error) {
-    errorStatus.textContent = String(error);
+    const problem = normalizeError(error);
+    if (errorStatus === message) {
+      report(error, { title: '连接远程主机失败' });
+    } else {
+      errorStatus.textContent = problem.message;
+      syncMainError(error, '连接远程主机失败');
+    }
   } finally {
     connectionBusy = false;
     link.disabled = hostPicker.disabled = false;
@@ -711,7 +771,10 @@ lanSearch.addEventListener('click', () => {
           ? `找到 ${count} 台主机`
           : '未发现主机，请确认在同一局域网且已开启分享。';
     } catch (error) {
-      if (scan === scanGeneration) lanStatus.textContent = String(error);
+      if (scan === scanGeneration) {
+        lanStatus.textContent = normalizeError(error).message;
+        syncMainError(error, '局域网搜索失败');
+      }
     } finally {
       if (scan === scanGeneration) {
         activeScan = undefined;
@@ -1533,11 +1596,12 @@ async function updateTunnel(
     if (id !== tunnelRequest) return;
     tunnelAutoRefreshing = false;
     if (command.action === 'status') {
-      tunnelReadError = String(error);
+      tunnelReadError = normalizeError(error).message;
       showTunnelPairing(null);
     } else {
       if (silent) showTunnelPairing(null);
-      if (!tunnelPanel.hidden) report(error);
+      if (!tunnelPanel.hidden)
+        report(error, { title: '公网隧道操作失败', source: '公网隧道' });
     }
   } finally {
     if (id === tunnelRequest) {

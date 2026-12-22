@@ -109,6 +109,23 @@
         border-radius: var(--dsw-radius-sm, 8px); cursor: pointer;
         color: var(--dsw-alias-label-secondary, inherit);
       }
+      .error-history {
+        display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        width: auto; min-width: 28px; height: 24px; align-self: center;
+        margin: 0 0 0 8px; padding: 0 7px; border-radius: var(--dsw-radius-sm, 8px);
+        border: 1px solid color-mix(in srgb, #dc2626 30%, transparent);
+        background: color-mix(in srgb, #dc2626 12%, transparent);
+        color: light-dark(#b42318, #ffa39e);
+        font: 500 12px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums;
+        cursor: pointer;
+      }
+      .error-history[hidden] { display: none; }
+      .error-history:hover { background: color-mix(in srgb, #dc2626 18%, transparent); }
+      .error-history:active { background: color-mix(in srgb, #dc2626 24%, transparent); }
+      .error-history:focus-visible {
+        outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, currentColor));
+        outline-offset: -2px;
+      }
       .theme-toggle { margin: 0 0 0 8px; }
       .connections { margin: 0 8px 0 4px; }
       .theme-toggle:hover,
@@ -383,9 +400,52 @@
       openConnections();
     }
   });
+  const errorHistory = document.createElement('button');
+  errorHistory.type = 'button';
+  errorHistory.className = 'error-history';
+  errorHistory.dataset.errorHistoryButton = '';
+  errorHistory.setAttribute('aria-controls', 'wm-error-history-list');
+  errorHistory.hidden = true;
+  errorHistory.innerHTML =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>' +
+    '<span class="error-history-count"></span>';
+  const errorHistoryCount = errorHistory.querySelector('.error-history-count');
+  const pendingErrors = [];
+  let errorCenter = null;
+  let unsubscribeErrors = null;
+  const syncErrorHistory = (state) => {
+    const count = state?.reports?.length ?? 0;
+    errorHistory.hidden = count === 0;
+    if (!count) return;
+    const label = `最近错误（${count}）`;
+    errorHistory.title = errorHistory.ariaLabel = label;
+    errorHistory.setAttribute(
+      'aria-expanded',
+      String(Boolean(state.historyOpen)),
+    );
+    errorHistoryCount.textContent = String(count);
+  };
+  const bindErrorCenter = () => {
+    const next = window.__WINGMATE_ERRORS__;
+    if (!next || next === errorCenter) return;
+    unsubscribeErrors?.();
+    errorCenter = next;
+    unsubscribeErrors = errorCenter.subscribe(syncErrorHistory);
+    syncErrorHistory(errorCenter.getState());
+    while (pendingErrors.length) {
+      const [title, err] = pendingErrors.shift();
+      errorCenter.reportFailure(title, err, '标题栏');
+    }
+  };
+  errorHistory.addEventListener('click', () => {
+    bindErrorCenter();
+    if (!errorCenter) return;
+    const state = errorCenter.getState();
+    errorCenter.setErrorHistoryOpen(!state.historyOpen);
+  });
   shadow
     .querySelector('.buttons')
-    .prepend(transportPill, themeToggle, connection);
+    .prepend(transportPill, errorHistory, themeToggle, connection);
   const status = shadow.querySelector('.status');
   let maximized = false;
 
@@ -422,7 +482,15 @@
     );
   }
 
-  const report = (error) => console.error('Wingmate title bar', error);
+  const report = (error, title = '窗口操作失败') => {
+    console.error('Wingmate title bar', error);
+    bindErrorCenter();
+    if (errorCenter) {
+      errorCenter.reportFailure(title, error, '标题栏');
+    } else if (pendingErrors.length < 20) {
+      pendingErrors.push([title, error]);
+    }
+  };
   function drag(event) {
     if (macos && event.button === 0 && !event.defaultPrevented) {
       invoke(event.detail === 2 ? 'toggleMaximize' : 'drag').catch(report);
@@ -499,6 +567,8 @@
     };
     darkQuery.addEventListener('change', updateThemeToggle);
     document.addEventListener('visibilitychange', syncMotionVisibility);
+    window.addEventListener('wingmate:error-center-ready', bindErrorCenter);
+    bindErrorCenter();
     syncTheme();
     syncMotionVisibility();
     document.body.append(controls);
@@ -509,6 +579,13 @@
       presentation.disconnect();
       darkQuery.removeEventListener('change', updateThemeToggle);
       document.removeEventListener('visibilitychange', syncMotionVisibility);
+      window.removeEventListener(
+        'wingmate:error-center-ready',
+        bindErrorCenter,
+      );
+      unsubscribeErrors?.();
+      unsubscribeErrors = null;
+      errorCenter = null;
       controls.remove();
       if (layout) {
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
