@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import androidx.appcompat.widget.AppCompatImageButton
 import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
+import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
 import kotlin.math.abs
 
@@ -39,13 +40,22 @@ internal fun FrameLayout.addManagementButton(
     val touchSize = context.dp(48)
     addView(button, FrameLayout.LayoutParams(touchSize, touchSize, Gravity.TOP or Gravity.LEFT))
     fun highlight(active: Boolean) {
-        val scale = if (active) 1.16f else 1f
+        val targetAlpha = if (active) 1f else .66f
+        val scale = if (active) 1.08f else 1f
+        button.animate().cancel()
+        if (!Motion.animationsEnabled(context)) {
+            button.alpha = targetAlpha
+            button.scaleX = scale
+            button.scaleY = scale
+            return
+        }
         button
             .animate()
-            .alpha(if (active) 1f else .66f)
+            .alpha(targetAlpha)
             .scaleX(scale)
             .scaleY(scale)
-            .setDuration(140)
+            .setDuration(Motion.FEEDBACK_MS)
+            .setInterpolator(Motion.standard)
             .start()
     }
 

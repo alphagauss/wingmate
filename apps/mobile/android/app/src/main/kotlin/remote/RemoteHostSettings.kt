@@ -3,14 +3,9 @@ package dev.wingmate.mobile.remote
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
-import android.transition.ChangeBounds
-import android.transition.Fade
-import android.transition.TransitionManager
-import android.transition.TransitionSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.webkit.CookieManager
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -26,6 +21,7 @@ import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.SettingsUi
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
 import java.util.concurrent.Executors
 
@@ -201,7 +197,7 @@ internal class RemoteHostSettings(
                     banner(message, labels["common.close"]) {
                         notice = null
                         val view = noticeBanner ?: return@banner
-                        animateLocalChange(body, view, duration = 180)
+                        Motion.beginLayoutTransition(body, view)
                         body.removeView(view)
                     }
                 body.addView(
@@ -592,18 +588,16 @@ internal class RemoteHostSettings(
                         )
                         setOnClickListener {
                             backupRoutesExpanded = !backupRoutesExpanded
-                            content?.let { list -> animateLocalChange(list, extraContainer) }
+                            content?.let { list ->
+                                Motion.beginLayoutTransition(list, extraContainer)
+                            }
                             extraContainer.visibility =
                                 if (backupRoutesExpanded) View.VISIBLE else View.GONE
                             toggleText.text =
                                 if (backupRoutesExpanded) labels["connection.collapseRoutes"]
                                 else
                                     labels["connection.showAllRoutes"].format(backupRoutes.size - 1)
-                            chevron
-                                .animate()
-                                .rotation(if (backupRoutesExpanded) 180f else 0f)
-                                .setDuration(200)
-                                .start()
+                            Motion.rotateChevron(chevron, backupRoutesExpanded)
                         }
                     }
                 container.addView(toggleRow)
@@ -715,20 +709,6 @@ internal class RemoteHostSettings(
             wrapper
         }
 
-    private fun animateLocalChange(root: ViewGroup, target: View? = null, duration: Long = 200) {
-        TransitionManager.endTransitions(root)
-        TransitionManager.beginDelayedTransition(
-            root,
-            TransitionSet().apply {
-                ordering = TransitionSet.ORDERING_TOGETHER
-                this.duration = duration
-                interpolator = DecelerateInterpolator()
-                addTransition(ChangeBounds())
-                if (target != null) addTransition(Fade().addTarget(target))
-            },
-        )
-    }
-
     private fun mountLanDiscoverySection(slot: LinearLayout) =
         with(ui) {
             slot.removeAllViews()
@@ -822,7 +802,7 @@ internal class RemoteHostSettings(
         val container = lanResultsContainer ?: return
         val status = lanStatusView
         val row = discoveredHostRow(host, name)
-        content?.let { list -> animateLocalChange(list, row, duration = 180) }
+        content?.let { list -> Motion.beginLayoutTransition(list, row) }
         if (status != null) {
             val index = container.indexOfChild(status)
             if (index >= 0) container.addView(row, index) else container.addView(row)
@@ -912,7 +892,7 @@ internal class RemoteHostSettings(
         val body = content
         val slot = lanSectionSlot
         if (body != null && slot != null) {
-            animateLocalChange(body, slot, duration = 200)
+            Motion.beginLayoutTransition(body, slot)
             mountLanDiscoverySection(slot)
             lanScanRowTrailing?.let(::updateLanRowTrailing)
         } else {
@@ -970,7 +950,7 @@ internal class RemoteHostSettings(
             val body = content
             val slot = lanSectionSlot
             if (body != null && slot != null) {
-                animateLocalChange(body, slot, duration = 180)
+                Motion.beginLayoutTransition(body, slot)
                 slot.removeAllViews()
                 lanResultsContainer = null
                 lanStatusView = null
@@ -1031,7 +1011,7 @@ internal class RemoteHostSettings(
         restore?.invoke()
         val inline = openInlineView
         if (inline != null) {
-            content?.let { list -> animateLocalChange(list, inline, duration = 180) }
+            content?.let { list -> Motion.beginLayoutTransition(list, inline) }
             inline.removeAllViews()
             openInlineView = null
         }
@@ -1065,7 +1045,7 @@ internal class RemoteHostSettings(
                     )
                 else -> null
             } ?: return
-        animateLocalChange(list, details, duration = 180)
+        Motion.beginLayoutTransition(list, details)
         expandedKey = key
         openInlineView = details
         details.addView(view)
@@ -1519,14 +1499,10 @@ internal class RemoteHostSettings(
                                         )
                                         setOnClickListener {
                                             expanded = !expanded
-                                            animateLocalChange(body, extraBox)
+                                            Motion.beginLayoutTransition(body, extraBox)
                                             extraBox.visibility =
                                                 if (expanded) View.VISIBLE else View.GONE
-                                            chevron
-                                                .animate()
-                                                .rotation(if (expanded) 180f else 0f)
-                                                .setDuration(200)
-                                                .start()
+                                            Motion.rotateChevron(chevron, expanded)
                                         }
                                     }
                                 container.addView(toggle)
@@ -1546,7 +1522,7 @@ internal class RemoteHostSettings(
                                             routeReachability + (entry.hostId to probed)
                                     }
                                     if (dialog.isShowing) {
-                                        animateLocalChange(body, routesSlot, duration = 180)
+                                        Motion.beginLayoutTransition(body, routesSlot)
                                         populateRoutes(probed)
                                     }
                                 }

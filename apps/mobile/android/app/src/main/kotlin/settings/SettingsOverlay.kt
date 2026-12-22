@@ -5,10 +5,10 @@ import android.content.Context
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import androidx.core.animation.doOnEnd
+import dev.wingmate.mobile.theme.Motion
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -50,7 +50,8 @@ internal class SettingsOverlay(
         currentPage = next
         next.translationX = previous?.translationX ?: 0f
         page.addView(next, LayoutParams(-1, -1))
-        if (direction == 0 || previous == null || !showing) {
+        if (direction == 0 || previous == null || !showing || !Motion.animationsEnabled(context)) {
+            next.translationX = 0f
             if (previous != null) page.removeView(previous)
             return
         }
@@ -58,8 +59,8 @@ internal class SettingsOverlay(
         next.translationX = width.toFloat() * direction
         pageAnimator =
             ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 270
-                interpolator = DecelerateInterpolator()
+                duration = Motion.PAGE_SLIDE_MS
+                interpolator = Motion.emphasized
                 addUpdateListener {
                     val fraction = it.animatedValue as Float
                     previous.translationX = -width * fraction * direction
@@ -98,20 +99,30 @@ internal class SettingsOverlay(
         if (progress != 0f) slideTo(0f)
     }
 
+    private fun completeClose() {
+        page.visibility = GONE
+        workbench.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        closing = false
+        visibilityChanged(false)
+    }
+
     private fun slideTo(target: Float) {
         animator?.cancel()
+        if (!Motion.animationsEnabled(context)) {
+            translate(target)
+            if (target == 1f) completeClose()
+            return
+        }
         animator =
             ValueAnimator.ofFloat(progress, target).apply {
-                duration = (270 * abs(target - progress)).roundToLong().coerceAtLeast(100)
-                interpolator = DecelerateInterpolator()
+                duration =
+                    (Motion.PAGE_SLIDE_MS * abs(target - progress))
+                        .roundToLong()
+                        .coerceAtLeast(Motion.MIN_GESTURE_MS)
+                interpolator = Motion.emphasized
                 addUpdateListener {
                     translate(it.animatedValue as Float)
-                    if (progress == 1f && target == 1f) {
-                        page.visibility = GONE
-                        workbench.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                        closing = false
-                        visibilityChanged(false)
-                    }
+                    if (progress == 1f && target == 1f) completeClose()
                 }
                 start()
             }

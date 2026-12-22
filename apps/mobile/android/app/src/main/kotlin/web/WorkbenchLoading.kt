@@ -11,6 +11,7 @@ import android.widget.ProgressBar
 import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
 
 internal class WorkbenchLoading(
@@ -96,7 +97,7 @@ internal class WorkbenchLoading(
     fun stop() {
         removeCallbacks(timeout)
         entering = false
-        visibility = GONE
+        Motion.fadeOutAndHide(this)
     }
 
     fun applyTheme(theme: String) {
@@ -128,6 +129,8 @@ internal class WorkbenchLoading(
     }
 
     private fun show() {
+        animate().cancel()
+        alpha = 1f
         entering = false
         setBackgroundColor(ui.background)
         body.removeAllViews()
@@ -135,6 +138,7 @@ internal class WorkbenchLoading(
     }
 
     override fun onDetachedFromWindow() {
+        animate().cancel()
         removeCallbacks(timeout)
         super.onDetachedFromWindow()
     }

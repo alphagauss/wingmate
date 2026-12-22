@@ -3,8 +3,6 @@ package dev.wingmate.mobile.launch
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.RippleDrawable
-import android.transition.AutoTransition
-import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -25,6 +23,7 @@ import dev.wingmate.mobile.remote.lanPasswordView
 import dev.wingmate.mobile.remote.originAuthority
 import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
 import dev.wingmate.mobile.theme.rounded
 
@@ -266,7 +265,7 @@ internal class ConnectionHome(
             list.addView(details)
             row.setOnClickListener {
                 connections.cancelConnection()
-                TransitionManager.beginDelayedTransition(list, AutoTransition().setDuration(180))
+                Motion.beginLayoutTransition(list)
                 opened?.removeAllViews()
                 opened = null
                 if (selected == host) {
@@ -276,10 +275,7 @@ internal class ConnectionHome(
                 selected = host
                 connections.select(host) { message, resolved ->
                     if (selected != host || results !== list) return@select
-                    TransitionManager.beginDelayedTransition(
-                        list,
-                        AutoTransition().setDuration(180),
-                    )
+                    Motion.beginLayoutTransition(list, details)
                     opened = details
                     when {
                         message != null -> details.addView(ui.text(message, 14f, ui.muted))
