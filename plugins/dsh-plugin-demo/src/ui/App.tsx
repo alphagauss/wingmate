@@ -3,6 +3,7 @@ import { statisticsPath } from '../types.ts';
 import type { Statistics } from '../types.ts';
 import { StatisticsIcon } from './controls.tsx';
 import type { ButtonComponent } from './controls.tsx';
+import { ContentReveal, LayoutFlow, useMotionVisibility } from './motion.tsx';
 import { useCachedScroll, useCachedState } from './view-cache.ts';
 
 export function App({
@@ -12,6 +13,7 @@ export function App({
   openDetails?: () => void;
   Button: ButtonComponent;
 }) {
+  useMotionVisibility();
   const scrollRef = useCachedScroll<HTMLDivElement>('page.scrollTop');
   const [text, setText] = useCachedState(
     'editor.text',
@@ -55,8 +57,8 @@ export function App({
   }
 
   return (
-    <div ref={scrollRef} className="plugin-demo-shell">
-      <section className="plugin-demo">
+    <div ref={scrollRef} className="plugin-demo-shell" data-scroll-viewport>
+      <LayoutFlow className="plugin-demo" resetOnWidthChange>
         <header className="plugin-demo-header">
           <div className="plugin-demo-title">
             <span className="plugin-demo-app-icon">
@@ -98,11 +100,13 @@ export function App({
             </Button>
           </div>
         </form>
-        {error && (
-          <p className="plugin-demo-error" role="alert">
-            {error}
-          </p>
-        )}
+        <ContentReveal open={Boolean(error)}>
+          {error && (
+            <p className="plugin-demo-error" role="alert">
+              {error}
+            </p>
+          )}
+        </ContentReveal>
         <section
           className="plugin-demo-results"
           aria-label="统计结果"
@@ -155,7 +159,7 @@ export function App({
         <p className="plugin-demo-note">
           字符按 Unicode 码点计数，空文本为零行。
         </p>
-      </section>
+      </LayoutFlow>
     </div>
   );
 }

@@ -11,6 +11,12 @@
     var(--dsw-alias-bg-layer-1, #fff)
   );
   --demo-subtle: var(--dsw-alias-bg-module-platform, #f5f6f7);
+  --wm-duration-feedback: var(--ds-transition-duration-fast, 100ms);
+  --wm-duration-control: 160ms;
+  --wm-duration-surface: var(--ds-transition-duration, 200ms);
+  --wm-duration-exit: 120ms;
+  --wm-ease-standard: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  --wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
   color: var(--demo-text);
   font-family: inherit;
   font-size: 14px;
@@ -96,10 +102,8 @@
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
   transition:
-    border-color var(--ds-transition-duration, 150ms)
-    var(--ds-ease-in-out, ease-out),
-    box-shadow var(--ds-transition-duration, 150ms)
-    var(--ds-ease-in-out, ease-out);
+    border-color var(--wm-duration-feedback) var(--wm-ease-standard),
+    box-shadow var(--wm-duration-feedback) var(--wm-ease-standard);
 }
 .plugin-demo-editor:focus-within {
   border-color: var(--dsw-alias-state-business-primary, #4d6bfe);
@@ -233,8 +237,8 @@
   font: inherit;
   cursor: pointer;
   transition:
-    background-color 150ms ease-out,
-    opacity 150ms ease-out;
+    background-color var(--wm-duration-feedback) var(--wm-ease-standard),
+    opacity var(--wm-duration-feedback) var(--wm-ease-standard);
 }
 .plugin-demo-button[data-size="sm"] {
   height: 28px;
@@ -329,6 +333,23 @@
   .plugin-demo-button[data-size="sm"] {
     min-height: 36px;
   }
+}
+.wm-layout-scope {
+  position: relative;
+}
+.wm-reveal-shell {
+  position: relative;
+  min-width: 0;
+}
+.wm-reveal-shell[data-state="closed"] {
+  overflow: hidden;
+}
+.wm-reveal-viewport {
+  pointer-events: none;
+}
+.wm-reveal-content {
+  pointer-events: auto;
+  display: flow-root;
 }
 @media (prefers-reduced-motion: reduce) {
   .plugin-demo-editor,
