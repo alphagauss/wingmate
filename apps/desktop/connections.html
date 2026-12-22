@@ -3,6 +3,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>远程连接</title>
+  <link rel="stylesheet" href="./_wingmate/motion.css">
   <style>
   :root {
     color-scheme: light dark;
@@ -115,13 +116,13 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     dialog[open] {
-      animation: panel-in 165ms cubic-bezier(0.2, 0.75, 0.3, 1);
+      animation: panel-in var(--wm-duration-surface) var(--wm-ease-emphasized);
     }
   }
   @keyframes panel-in {
     from {
-      opacity: 0.9;
-      transform: translateY(-5px) scale(0.985);
+      opacity: 0;
+      transform: translateY(-4px);
     }
   }
   header,
@@ -158,6 +159,10 @@
     padding: 0 10px;
     background: var(--hover);
     cursor: pointer;
+    transition:
+      background-color var(--wm-duration-feedback) var(--wm-ease-standard),
+      color var(--wm-duration-feedback) var(--wm-ease-standard),
+      opacity var(--wm-duration-feedback) var(--wm-ease-standard);
   }
   button:hover {
     background: var(--press);
@@ -206,25 +211,11 @@
     flex: none;
     background: var(--accent);
   }
-  [role="tab"][data-activity="running"]::after {
-    animation: activity-pulse 1.6s ease-in-out infinite;
-  }
   [role="tab"][data-activity="ready"]::after {
     background: var(--success);
   }
   [role="tab"][data-activity="error"]::after {
     background: var(--error);
-  }
-  @keyframes activity-pulse {
-    0%,
-    100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-    50% {
-      opacity: 0.4;
-      transform: scale(0.82);
-    }
   }
   [role="tab"]:hover {
     background: var(--hover);
@@ -252,6 +243,7 @@
     padding: 4px 8px;
     background: var(--surface);
     color: var(--ink);
+    transition: border-color var(--wm-duration-feedback) var(--wm-ease-standard);
   }
   input:focus,
   select:focus {
@@ -342,16 +334,7 @@
     transform: rotate(180deg);
   }
   .lan-host-arrow {
-    transition: transform 0.16s ease;
-  }
-  .lan-fold:not([hidden]) {
-    display: grid;
-    grid-template-rows: 1fr;
-    animation: lan-expand 0.18s ease-out;
-  }
-  .lan-fold > div {
-    min-height: 0;
-    overflow: hidden;
+    transition: transform var(--wm-duration-control) var(--wm-ease-emphasized);
   }
   .lan-auth {
     margin: 2px 4px 8px;
@@ -368,12 +351,6 @@
   .lan-auth .input-error {
     margin-top: 5px;
   }
-  @keyframes lan-expand {
-    from {
-      grid-template-rows: 0fr;
-      opacity: 0.6;
-    }
-  }
   #lan-password-form {
     margin-top: 9px;
   }
@@ -384,15 +361,6 @@
   #lan-password-row label {
     flex: none;
     margin: 0;
-  }
-  #lan-password-row .password-field:not([hidden]) {
-    animation: show-password-field 0.18s ease-out;
-  }
-  @keyframes show-password-field {
-    from {
-      opacity: 0;
-      transform: translateX(-4px);
-    }
   }
   #lan-password-note {
     margin-top: 5px;
@@ -412,10 +380,9 @@
     margin: 8px 0;
   }
   @media (prefers-reduced-motion: reduce) {
-    .lan-fold:not([hidden]),
-    #lan-password-row .password-field:not([hidden]) {
-      animation: none;
-    }
+    button,
+    input,
+    select,
     .lan-host-arrow {
       transition: none;
     }
@@ -991,10 +958,9 @@
   }
   .progress-card[data-state="ready"] .progress-check {
     display: block;
-    animation: ready-pop 240ms cubic-bezier(0.2, 0.9, 0.3, 1);
   }
   .progress-spinner {
-    animation: progress-spin 1.15s linear infinite;
+    animation: progress-spin 1s linear infinite;
   }
   .spinner-track {
     stroke: var(--progress-track);
@@ -1004,9 +970,8 @@
     stroke: currentColor;
     stroke-width: 2;
     stroke-linecap: round;
-    stroke-dasharray: 28 44;
+    stroke-dasharray: 16 44;
     stroke-dashoffset: 0;
-    animation: progress-arc 1.5s ease-in-out infinite;
   }
   .progress-percent {
     flex: none;
@@ -1026,46 +991,27 @@
   }
   .progress-track {
     position: relative;
-    height: 5px;
+    height: 4px;
     border-radius: 999px;
     overflow: hidden;
     background: var(--progress-track);
   }
   .progress-bar {
-    position: relative;
-    height: 100%;
-    width: 0%;
-    border-radius: inherit;
-    overflow: hidden;
-    background: linear-gradient(90deg, var(--accent), var(--progress-fill-end));
-    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-  .progress-sheen {
     position: absolute;
     inset: 0;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      rgb(255 255 255 / 42%) 50%,
-      transparent 100%
-    );
-    transform: translateX(-100%);
-    animation: progress-shimmer 1.8s ease-in-out infinite;
+    width: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transform: scaleX(0);
+    transform-origin: left center;
+    transition: transform var(--wm-duration-feedback) linear;
   }
   .progress-card[data-state="indeterminate"] .progress-bar {
-    width: 44%;
-    background: linear-gradient(
-      90deg,
-      transparent 0%,
-      color-mix(in srgb, var(--accent) 45%, transparent) 18%,
-      var(--accent) 52%,
-      var(--progress-fill-end) 80%,
-      transparent 100%
-    );
+    width: 38%;
+    transform: none;
     transition: none;
-    animation: progress-glide 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    animation: progress-glide 1.25s var(--wm-ease-standard) infinite;
   }
-  .progress-card[data-state="indeterminate"] .progress-sheen,
   .progress-card[data-state="ready"] .progress-track {
     display: none;
   }
@@ -1118,8 +1064,8 @@
     flex: none;
     background: var(--progress-track);
     transition:
-      background-color 180ms ease,
-      box-shadow 180ms ease;
+      background-color var(--wm-duration-feedback) var(--wm-ease-standard),
+      box-shadow var(--wm-duration-feedback) var(--wm-ease-standard);
   }
   .progress-steps li[data-status="done"] {
     color: var(--ink);
@@ -1134,7 +1080,6 @@
   .progress-steps li[data-status="active"] .step-dot {
     background: var(--accent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-    animation: activity-pulse 1.6s ease-in-out infinite;
   }
   .ready-actions {
     display: flex;
@@ -1151,53 +1096,24 @@
       transform: rotate(360deg);
     }
   }
-  @keyframes progress-arc {
-    0% {
-      stroke-dasharray: 8 44;
-      stroke-dashoffset: 0;
-    }
-    50% {
-      stroke-dasharray: 30 44;
-      stroke-dashoffset: -10;
-    }
-    100% {
-      stroke-dasharray: 8 44;
-      stroke-dashoffset: -44;
-    }
-  }
   @keyframes progress-glide {
     0% {
       transform: translateX(-110%);
     }
     100% {
-      transform: translateX(250%);
+      transform: translateX(290%);
     }
   }
-  @keyframes progress-shimmer {
-    0% {
-      transform: translateX(-120%);
-    }
-    100% {
-      transform: translateX(180%);
-    }
-  }
-  @keyframes ready-pop {
-    from {
-      opacity: 0;
-      transform: scale(0.72);
-    }
-    to {
-      opacity: 1;
-      transform: scale(1);
-    }
+  html[data-wm-motion-hidden] .progress-spinner,
+  html[data-wm-motion-hidden]
+    .progress-card[data-state="indeterminate"]
+    .progress-bar,
+  [hidden] .progress-spinner,
+  [hidden] .progress-card[data-state="indeterminate"] .progress-bar {
+    animation-play-state: paused !important;
   }
   @media (prefers-reduced-motion: reduce) {
-    [role="tab"][data-activity="running"]::after,
-    .progress-spinner,
-    .spinner-arc,
-    .progress-sheen,
-    .progress-check,
-    .progress-steps li[data-status="active"] .step-dot {
+    .progress-spinner {
       animation: none;
     }
     .progress-card[data-state="indeterminate"] .progress-bar {
@@ -1205,7 +1121,8 @@
       transform: translateX(80%);
       animation: none;
     }
-    .progress-bar {
+    .progress-bar,
+    .step-dot {
       transition: none;
     }
   }
@@ -1443,31 +1360,29 @@
     display: none;
   }
   @media (prefers-reduced-motion: no-preference) {
-    .transport-section:not([hidden]),
-    .picker-list:not([hidden]),
-    .transport-feedback:not([hidden], [data-tone="progress"]) {
-      animation: transport-in 140ms ease-out;
+    .picker-list:not([hidden]) {
+      animation: popover-in var(--wm-duration-control) var(--wm-ease-emphasized);
     }
     #methods button {
       transition:
-        background-color 140ms ease,
-        color 140ms ease;
+        background-color var(--wm-duration-feedback) var(--wm-ease-standard),
+        color var(--wm-duration-feedback) var(--wm-ease-standard);
     }
     .picker-chevron {
-      transition: transform 140ms ease;
+      transition: transform var(--wm-duration-control) var(--wm-ease-emphasized);
     }
   }
-  @keyframes transport-in {
+  @keyframes popover-in {
     from {
       opacity: 0;
-      transform: translateY(3px);
+      transform: translateY(-4px);
     }
   }
   #tunnel-status {
     overflow-wrap: anywhere;
   }
   </style>
-  <dialog aria-labelledby="heading">
+  <dialog aria-labelledby="heading" data-scroll-viewport>
     <header>
       <h1 id="heading">远程连接</h1>
       <button id="close" type="button" aria-label="关闭" title="关闭">
@@ -1581,41 +1496,43 @@
           <div id="lan-hosts"></div>
         </section>
         <template id="lan-login-template">
-          <div class="lan-fold"
-            ><div
-              ><div class="lan-auth">
-                <form class="pair-required" autocomplete="off" hidden>
-                  <p class="pair-hint muted" hidden></p>
-                  <label class="pair-label" for="host-invitation"
-                    >此入口的配对链接</label
-                  >
-                  <div class="row"
-                    ><input
-                      id="host-invitation"
-                      name="invitation"
-                      type="text"
-                      required
-                      autocomplete="off"
-                    ><button type="submit" class="primary">配对</button></div
-                  >
-                  <p class="input-error" role="alert"></p>
-                </form>
-                <form class="lan-login" autocomplete="off">
-                  <label for="host-password">局域网密码</label>
-                  <div class="row"
-                    ><div class="password-field"
+          <div class="lan-fold wm-reveal-shell"
+            ><div class="wm-reveal-viewport"
+              ><div class="wm-reveal-content"
+                ><div class="lan-auth">
+                  <form class="pair-required" autocomplete="off" hidden>
+                    <p class="pair-hint muted" hidden></p>
+                    <label class="pair-label" for="host-invitation"
+                      >此入口的配对链接</label
+                    >
+                    <div class="row"
                       ><input
-                        id="host-password"
-                        type="password"
+                        id="host-invitation"
+                        name="invitation"
+                        type="text"
                         required
-                        maxlength="256"
                         autocomplete="off"
-                      ></div
-                    ><button class="primary" type="submit">连接</button></div
-                  >
-                  <p class="input-error" role="alert"></p>
-                </form>
-              </div></div
+                      ><button type="submit" class="primary">配对</button></div
+                    >
+                    <p class="input-error" role="alert"></p>
+                  </form>
+                  <form class="lan-login" autocomplete="off">
+                    <label for="host-password">局域网密码</label>
+                    <div class="row"
+                      ><div class="password-field"
+                        ><input
+                          id="host-password"
+                          type="password"
+                          required
+                          maxlength="256"
+                          autocomplete="off"
+                        ></div
+                      ><button class="primary" type="submit">连接</button></div
+                    >
+                    <p class="input-error" role="alert"></p>
+                  </form>
+                </div></div
+              ></div
             ></div
           >
         </template>
@@ -1662,7 +1579,7 @@
             aria-valuemin="0"
             aria-valuemax="100"
           >
-            <div class="progress-bar"><div class="progress-sheen"></div></div>
+            <div class="progress-bar"></div>
           </div>
           <div class="progress-meta">
             <span class="progress-bytes install-bytes muted"></span>

@@ -1,3 +1,9 @@
+import {
+  animateSurfaceExit,
+  attachLayoutFlow,
+  createContentReveal,
+  installMotionVisibility,
+} from './_wingmate/motion.js';
 import { mountPicker } from './picker.js';
 import {
   createProgressCard,
@@ -47,6 +53,31 @@ function report(error) {
   message.textContent = String(error);
 }
 
+const releaseMotionVisibility = installMotionVisibility();
+const layoutCleanups = [
+  '#web-connection',
+  '#lan-hosts',
+  '#ssh-connection',
+  '#wsl-connection',
+  '#share',
+  '#tunnel',
+  '#lan-password-row',
+  '.share-actions',
+  '#tunnel-actions',
+  ...document.querySelectorAll('.transport-actions'),
+]
+  .map((target) =>
+    typeof target === 'string' ? document.querySelector(target) : target,
+  )
+  .filter(Boolean)
+  .map((element) => attachLayoutFlow(element));
+
+const disposeMotion = () => {
+  for (const cleanup of layoutCleanups) cleanup();
+  releaseMotionVisibility();
+};
+window.addEventListener('pagehide', disposeMotion, { once: true });
+
 let closing = false;
 let transports;
 async function close() {
@@ -56,18 +87,11 @@ async function close() {
   shareCountdownTimer = undefined;
   clearInterval(tunnelCountdownTimer);
   tunnelCountdownTimer = undefined;
-  const animation = matchMedia('(prefers-reduced-motion: reduce)').matches
-    ? null
-    : panel.animate(
-        [
-          { opacity: 1 },
-          { opacity: 0, transform: 'translateY(-5px) scale(0.985)' },
-        ],
-        { duration: 120, easing: 'ease-in', fill: 'forwards' },
-      );
+  const animation = animateSurfaceExit(panel, { offsetY: -4 });
   try {
     await animation?.finished;
     await invoke('close_connections');
+    disposeMotion();
   } catch (error) {
     animation?.cancel();
     closing = false;
@@ -347,11 +371,34 @@ let connectionBusy = false;
 let selectedHost;
 let activeLogin;
 
-function clearLogin() {
+let activeLoginReveal;
+const exitingLogins = new Set();
+
+function flushExitingLogins() {
+  for (const entry of exitingLogins) {
+    entry.reveal.destroy();
+    entry.node.remove();
+  }
+  exitingLogins.clear();
+}
+
+function clearLogin(animate = false) {
   selectedHost?.setAttribute('aria-expanded', 'false');
   selectedHost = undefined;
-  activeLogin?.remove();
+  const node = activeLogin;
+  const reveal = activeLoginReveal;
   activeLogin = undefined;
+  activeLoginReveal = undefined;
+  if (!animate) flushExitingLogins();
+  if (!node) return;
+  if (animate && reveal) {
+    const entry = { node, reveal };
+    exitingLogins.add(entry);
+    reveal.setOpen(false);
+    return;
+  }
+  reveal?.destroy();
+  node.remove();
 }
 
 async function connectRemote(
@@ -391,6 +438,29 @@ async function connectRemote(
         row.setAttribute('aria-expanded', 'true');
         row.after(item);
       } else manualAuth.append(item);
+      const revealViewport = item.querySelector('.wm-reveal-viewport');
+      const revealContent = item.querySelector('.wm-reveal-content');
+      if (revealViewport && revealContent) {
+        const reveal = createContentReveal(
+          item,
+          revealViewport,
+          revealContent,
+          {
+            initialOpen: false,
+            onSettled(isOpen) {
+              if (!isOpen) {
+                for (const entry of exitingLogins) {
+                  if (entry.node === item) exitingLogins.delete(entry);
+                }
+                reveal.destroy();
+                item.remove();
+              }
+            },
+          },
+        );
+        activeLoginReveal = reveal;
+        reveal.setOpen(true);
+      }
       if (allowInvitation) {
         const pairing = item.querySelector('.pair-required');
         const invitation = pairing.elements.invitation;
@@ -591,7 +661,7 @@ window.wingmateLanHost = (id, host) => {
   row.addEventListener('click', () => {
     if (connectionBusy) return;
     const toggle = row === selectedHost;
-    clearLogin();
+    clearLogin(toggle);
     if (!toggle)
       connectRemote(
         host.origin,

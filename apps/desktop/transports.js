@@ -377,7 +377,7 @@ export function renderProgressCard(card, state) {
       Math.floor((state.completed * 100) / state.total),
     );
     percentEl.textContent = `${percent}%`;
-    barEl.style.width = `${percent}%`;
+    barEl.style.transform = `scaleX(${percent / 100})`;
     trackEl.setAttribute('aria-valuenow', String(percent));
     trackEl.setAttribute('aria-valuetext', `${percent}%`);
     bytesEl.textContent = formatBytes(
@@ -386,7 +386,7 @@ export function renderProgressCard(card, state) {
       state.bytesPerSecond,
     );
   } else {
-    percentEl.textContent = barEl.style.width = '';
+    percentEl.textContent = barEl.style.transform = '';
     trackEl.removeAttribute('aria-valuenow');
     trackEl.removeAttribute('aria-valuetext');
     bytesEl.textContent = state.bytesText ?? '';
