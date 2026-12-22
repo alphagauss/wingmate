@@ -34,15 +34,19 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
 
 - 先按目标 DSH 版本找最接近的官方界面。设置项对照设置页，插件详情对照内置插件详情；从对应发布 tag 的 [UI/UX 指引](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/.agents/skills/dsh-client-ui-ux/SKILL.md)和[组件目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/packages/client/ui-primitives/README.zh.md#component-catalog)确认可用接口。链接以本模板当前版本为例，升级时切换到目标 tag。
 - DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
-- 动效只用于明确的操作反馈、状态提示或空间关系，复用宿主时长与缓动 token（`--ds-transition-duration*`、`--ds-ease-in-out`）。列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。自定义过渡应能说明它表达的状态变化，并在 `prefers-reduced-motion: reduce` 下直接提交最终布局与静态反馈。
-- 持续动画以及展开、折叠、切换等过渡优先复用已绘制内容，在稳定外壳上仅过渡 `transform`、`opacity`（或有界裁剪揭示），保持内部文字、图形与内容尺寸稳定；注意仅使用这些属性、CSS 动画或现成封装本身并不自动保证低开销。
-- 布局提交与视觉过渡分离。展开/折叠、面板或详情切换在状态边界一次提交真实尺寸，不对容器逐帧过渡 `height`、`width`、`max-height`、`flex-grow`、`padding`、`margin` 等会触发重排和整块重绘的布局属性，也不缩放文字或克隆昂贵内容树来模拟过渡（动画很短或列表已虚拟化均不能豁免）。涉及长内容的揭示过渡时，将范围限制在当前可见滚动视口内；过渡期间滚动导致边界失效时立即结束动画并呈现完整内容。
+- 动效优先复用 DSH 宿主组件与 Token，统一语义档位与曲线（独立网页入口使用一致回退值）：
+  - 微反馈：`var(--ds-transition-duration-fast, 100ms)` + `var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1))`（按钮、边框、悬停、透明度）。
+  - 控件与布局补位：`--wm-duration-control: 160ms` + `--wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1)`（箭头旋转、滑块、折叠裁剪揭示、横纵向平滑补位）。
+  - 浮层与抽屉：进入 `var(--ds-transition-duration, 200ms)`、退出 `--wm-duration-exit: 120ms`。居中弹窗对齐 DSH `Modal` 纯 `opacity` 淡入；锚定浮层可用轻方向位移加 `opacity`；抽屉在稳定外壳上仅过渡 `transform` / `opacity`。
+  - 持续加载：宿主内优先使用 `StateDot`；非宿主旋转指示统一 `1s linear infinite`、不定进度统一 `1.25s var(--ds-ease-in-out) infinite`、骨架呼吸统一 `2s cubic-bezier(0.36, 0, 0.64, 1) infinite`，同一加载态不叠加多动画。
+- 列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、视图缓存恢复、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。
+- 布局提交与视觉过渡分离。展开/折叠采用有界裁剪揭示（外框一次提交目标高度，内层视口与内容反向 `translate`，退出立即 `inert` + `aria-hidden`），周围卡片与工具条采用横纵向布局坐标差值合成层 `translate` 补位（屏外截断至可见视口边缘），不对容器逐帧过渡 `height`、`width`、`max-height`、`grid-template-rows`、`flex-grow`、`padding`、`margin`，也不缩放文字或克隆昂贵内容树模拟过渡（进度条确定态改用 `transform: scaleX()`）。
 - 避免布局变化或动画帧重复驱动内容工作：不在 `ResizeObserver`、尺寸测量或动画帧中反复触发解析、高亮、列表测量、数据请求或持久化；必要测量在布局边界收敛，保留内容实例、滚动位置与焦点，不用重挂载抵消布局或动画问题。
-- 将必要的重绘限制在局部。小范围悬停或聚焦配色反馈可以重绘，但不应牵连整棵内容树或整张 WebView。遮罩、渐变、阴影、模糊（如 `backdrop-filter`）与图层尺寸必须有界，不随不可见或长内容无限增长；禁止全局添加 `will-change` 或无依据强制提升合成层，仅在实测证明有收益时局部使用并在动画结束后及时释放。
-- 隐藏、折叠或不可见后不只设置 `opacity: 0`，还应停止无用的展示订阅、轮询、计时器与持续动画（如 `infinite` 关键帧、呼吸骨架、旋转指示器），释放展示资源，并确保隐藏内容不继续参与点击或键盘导航，装饰副本不重复可访问文本或干扰选区。
-- 动画须可取消，快速反向切换从当前视觉状态接续，不叠加旧动画；结束、取消或卸载时清理临时样式、图层、监听和帧任务。明确列出需要过渡的 CSS 属性，禁止使用 `transition: all`、Document View Transition、`flushSync`、全局平滑滚动或以逐帧 React 状态驱动动画。
+- 将必要的重绘限制在局部。遮罩、渐变、阴影、模糊（如 `backdrop-filter`）与图层尺寸必须有界；禁止全局添加 `will-change` 或无依据强制提升合成层，仅在实测证明有收益时局部使用并在动画结束后及时释放。
+- 隐藏、折叠或切入后台（`document.hidden`）后不只设置 `opacity: 0`，还应暂停 `infinite` 持续动画并停止无用的展示订阅、轮询与计时器，确保隐藏内容不参与点击或键盘导航，装饰副本不重复可访问文本或干扰选区。
+- 动画须可取消，快速反向切换从当前视觉状态接续，不叠加旧动画；结束、取消、滚动/缩放边界失效或卸载时清理临时样式、图层、监听和帧任务。在 `prefers-reduced-motion: reduce` 下直接提交最终布局与静态反馈。禁止使用 `transition: all`、Document View Transition、`flushSync`、全局平滑滚动或以逐帧 React 状态驱动动画。
 - 响应式与触控以 `390px` 视口宽度为窄屏基线，避免横向溢出、截断主操作或过度挤压正文；设置行、卡片头部与底部栏在窄屏允许自然折行。悬停态置于 `@media (hover: hover)`；`@media (pointer: coarse)` 下输入框与文本域字号不低于 `16px` 并保留易点的触控目标尺寸；全页视图兼顾桌面顶栏（`--dsh-frame-top-clearance`）与移动端底部安全区（`env(safe-area-inset-bottom)`）。
-- 对照实际 DSH 页面检查本次改动涉及的深浅主题、窄窗口（含 `390px` 基线）、键盘焦点、快速反向切换及减少动态效果；涉及动画时分别观察首次显示和用户操作后的变化。涉及持续动画或复杂区域过渡的性能改动，确需取证时检查实际渲染路径（主线程、样式重算、布局、Paint 与进程 GPU 占用，零 Paint 不等于零 GPU 成本），未实测不宣称性能提升。
+- 对照实际 DSH 页面检查本次改动涉及的深浅主题、窄窗口（含 `390px` 基线）、键盘焦点、快速反向切换、隐藏/后台恢复及减少动态效果；涉及动画时分别观察首次显示和用户操作后的变化。涉及持续动画或复杂区域过渡的性能改动，确需取证时检查实际渲染路径（主线程、样式重算、布局、Paint 与进程 GPU 占用，零 Paint 不等于零 GPU 成本），未实测不宣称性能提升。
 
 ## Wingmate 开发调试
 
