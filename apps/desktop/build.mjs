@@ -8,7 +8,6 @@ const assets = [
   ['../launcher/index.html', 'index.html'],
   ['../launcher/home.js', '_wingmate/home.js'],
   ['../launcher/shell.css', '_wingmate/shell.css'],
-  ['../../packages/motion/core.js', '_wingmate/motion.js'],
   ['../../packages/motion/core.js', '_wingmate/motion/core.js'],
   ['../../packages/motion/motion.css', '_wingmate/motion.css'],
   ['../../packages/errors/core.js', '_wingmate/errors/core.js'],

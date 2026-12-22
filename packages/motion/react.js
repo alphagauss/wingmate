@@ -5,6 +5,7 @@ import {
   Motion,
   attachLayoutFlow,
   installMotionVisibility,
+  readScrollViewportBottom,
 } from './core.js';
 
 export function createMotionComponents(react) {
@@ -190,11 +191,7 @@ export function createMotionComponents(react) {
             const height = content.getBoundingClientRect().height;
             const width = shell.getBoundingClientRect().width;
             const toHeight = this.props.open ? height : 0;
-            const scroll = shell.closest('[data-scroll-viewport]');
-            const bottom = Math.min(
-              window.innerHeight,
-              scroll?.getBoundingClientRect().bottom ?? window.innerHeight,
-            );
+            const bottom = readScrollViewportBottom(shell);
             const visibleHeight = Math.min(
               Math.max(snapshot.contentHeight, height),
               Math.max(0, bottom - shell.getBoundingClientRect().top),

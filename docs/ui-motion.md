@@ -15,17 +15,20 @@ Web（桌面、启动/网关页、插件）与 Android 原生端共用同一套�
 | 语义档位 | 时长 | 缓动曲线 | Web Token / 回退 | Android 常量 | 适用场景 |
 | --- | --- | --- | --- | --- | --- |
 | 微反馈 `feedback` | `100ms` | 标准对称 `cubic-bezier(0.4, 0, 0.2, 1)` | `var(--ds-transition-duration-fast, 100ms)` + `var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1))` | `100L` + `STANDARD` | 按钮/输入框/菜单项配色与边框反馈、悬浮按钮按压、加载遮罩淡出 |
+| 锚定浮层 `popover` | 进入 `120ms`<br>退出 `100ms` | 进入快速落位 `cubic-bezier(0.2, 0.9, 0.3, 1)`<br>退出 `ease-in` | `--wm-duration-popover: 120ms` / `--wm-duration-popover-exit: 100ms` + `--wm-ease-popover` | `120L` / `100L` + `POPOVER` | 标题栏下拉面板（如远程连接浮窗）、下拉选择列表、菜单、角落错误浮窗 |
 | 控件与布局 `control` | `160ms` | 强调快启缓收 `cubic-bezier(0.16, 1, 0.3, 1)` | `--wm-duration-control: 160ms` + `--wm-ease-emphasized` | `160L` + `EMPHASIZED` | 箭头旋转、分段滑块、折叠裁剪揭示、横纵向布局平滑补位 |
-| 浮层与抽屉 `surface` | 进入 `200ms`<br>退出 `120ms` | 进入强调曲线<br>退出 `ease-in` | `var(--ds-transition-duration, 200ms)` / `--wm-duration-exit: 120ms` | `200L`（全屏页侧滑与手势回弹 `240L`，按剩余比例缩放且下限 `100L`） | 弹窗、锚定浮层、侧栏/抽屉滑移、Android 全屏设置浮层 |
+| 大型浮层与抽屉 `surface` | 进入 `200ms`<br>退出 `120ms` | 进入强调曲线<br>退出 `ease-in` | `var(--ds-transition-duration, 200ms)` / `--wm-duration-exit: 120ms` | `200L`（全屏页侧滑与手势回弹 `240L`，按剩余比例缩放且下限 `100L`） | 居中模态弹窗、侧栏/抽屉滑移、Android 全屏设置浮层 |
 | 持续加载 `ongoing` | 旋转 `1s`<br>不定进度 `1.25s`<br>骨架 `2s` | `linear` / `--ds-ease-in-out` / `cubic-bezier(0.36, 0, 0.64, 1)` | 宿主内优先 DSH `StateDot`（`1.5s`） | 系统 `ProgressBar` | 同一加载态只保留单一清晰指示，不叠加扫光、呼吸点与描边弧并发 |
 
 ## 典型交互形态
 
 - **居中模态弹窗**：对齐 DSH `Modal`，使用 `200ms` 纯 `opacity` 淡入，不缩放、不位移、不弹跳。
-- **锚定浮层**：如标题栏下拉的远程连接面板，进入使用 `200ms` 轻方向位移（`translateY(-4px) -> 0`）加 `opacity` 并配强调曲线，退出使用 `120ms` 反向收起。
+- **锚定浮层**：如标题栏下拉的远程连接面板、下拉选择列表与角落错误浮窗，不套用大面积模态/抽屉的 `200ms` `surface` 档位和长尾曲线；统一使用 `popover` 档位（进入 `120ms` + `--wm-ease-popover`，退出 `100ms` + `ease-in`）。
+  - 同步挂载的页内小浮层可从 `opacity: 0` 加轻方向位移（`translateY(-4px) -> 0`）快速出现。
+  - 点击后才创建独立子 WebView 或经历异步挂载的锚定浮窗（如桌面远程连接面板），冷启动本身已消耗感知响应时间，入场须以高初始不透明度（如 `opacity: 0.9 -> 1`）配合轻位移/微缩放（`translateY(-4px) scale(0.985) -> none`）立即呈现并快速落位，**禁止从 `opacity: 0` 淡入**；首帧应优先展示壳体，不等待非关键脚本模块加载，也不在首帧对隐藏区域同步执行布局测量。
 - **抽屉与侧栏**：在稳定外壳上仅过渡 `transform` 与 `opacity`，进入与收起使用 `200ms` 强调曲线，不逐帧改变内容区宽度。
 - **折叠展开与横纵向平滑补位**：
-  - 遵循布局提交与视觉过渡分离。Web 与插件在状态边界一次提交真实尺寸：展开/折叠内容采用**有界裁剪揭示**（外框一次提交目标高度，内层视口与内容做反向合成层 `translate` 揭示，退出立即设置 `inert` 与 `aria-hidden` 并暂留最后一帧直至结束）；周围卡片、横向工具栏/按钮组与纵向列表采用**横纵向坐标补位**（通过不含动画的布局偏移计算 `dx`、`dy`，仅在合成层做 `translate` 衔接，屏外位移截断至可见滚动视口边缘）。
+  - 遵循布局提交与视觉过渡分离。Web 与插件在状态边界一次提交真实尺寸：展开/折叠内容采用**有界裁剪揭示**（外框一次提交目标高度，内层视口与内容做反向合成层 `translate` 揭示，退出立即设置 `inert` 与 `aria-hidden` 并暂留最后一帧直至结束）；周围卡片、横向工具栏/按钮组与纵向列表采用**横纵向坐标补位**（通过不含动画的布局偏移计算 `dx`、`dy`，仅在合成层做 `translate` 衔接，屏外位移截断至可见滚动视口边缘；当收缩补位会导致 `translate` 临时超出作用域底边或右边时，动画会话期间对该作用域施加临时 `overflow-y: clip` / `overflow-x: clip` 并在结束后自动还原，防止外层 `overflow: auto` 容器闪现滚动条）。
   - Android 原生端通过统一辅助方法触发局部布局过渡（先调用 `TransitionManager.endTransitions` 避免叠加，使用 `ChangeBounds` 配合可选 `Fade` 与 `EMPHASIZED` 插值器、`160ms`）。
 - **列表增删重排**：DSH 宿主内优先使用 `AnimatedRows`。首次加载、视图状态缓存恢复、后台刷新、轮询与高频实时数据推送直接呈现结果，不重播入场或重排动画。
 - **进度条**：确定进度通过 `transform: scaleX()` 在合成层更新，不对 `width` 做逐帧过渡；不定进度使用单条平滑滑块，不叠加额外高亮扫光。

@@ -1,11 +1,11 @@
 import { normalizeError } from './_wingmate/errors/core.js';
 import { createInlineErrorNotice } from './_wingmate/errors/dom.js';
 import {
-  animateSurfaceExit,
+  animatePopoverExit,
   attachLayoutFlow,
   createContentReveal,
   installMotionVisibility,
-} from './_wingmate/motion.js';
+} from './_wingmate/motion/core.js';
 import { mountPicker } from './picker.js';
 import {
   createProgressCard,
@@ -54,7 +54,7 @@ document.documentElement.style.setProperty(
   '--anchor-right',
   `${anchor.right}px`,
 );
-panel.showModal();
+if (!panel.open) panel.showModal();
 
 function syncMainError(error, title, source = '远程连接', identity) {
   const problem = normalizeError(error);
@@ -107,7 +107,7 @@ function report(
 }
 
 const releaseMotionVisibility = installMotionVisibility();
-const layoutCleanups = [
+const layoutTargets = [
   '#web-connection',
   '#lan-hosts',
   '#ssh-connection',
@@ -122,12 +122,26 @@ const layoutCleanups = [
   .map((target) =>
     typeof target === 'string' ? document.querySelector(target) : target,
   )
-  .filter(Boolean)
-  .map((element) => attachLayoutFlow(element));
+  .filter(Boolean);
+
+let layoutCleanups = [];
+let layoutDisposed = false;
+// 延后到首帧之后再批量挂载布局补位，避免弹出首帧出现连续的写-读强制同步回流。
+const layoutAttachFrame = requestAnimationFrame(() => {
+  if (layoutDisposed) return;
+  for (const element of layoutTargets) {
+    element.classList.add('wm-layout-scope');
+  }
+  layoutCleanups = layoutTargets.map((element) => attachLayoutFlow(element));
+});
 
 const disposeMotion = () => {
+  if (layoutDisposed) return;
+  layoutDisposed = true;
+  cancelAnimationFrame(layoutAttachFrame);
   inlineError.destroy();
   for (const cleanup of layoutCleanups) cleanup();
+  layoutCleanups = [];
   releaseMotionVisibility();
 };
 window.addEventListener('pagehide', disposeMotion, { once: true });
@@ -141,7 +155,7 @@ async function close() {
   shareCountdownTimer = undefined;
   clearInterval(tunnelCountdownTimer);
   tunnelCountdownTimer = undefined;
-  const animation = animateSurfaceExit(panel, { offsetY: -4 });
+  const animation = animatePopoverExit(panel, { offsetY: -4, scale: 0.985 });
   try {
     await animation?.finished;
     await invoke('close_connections');

@@ -4,12 +4,10 @@
  */
 
 import {
-  animateSurfaceExit,
+  animatePopoverEnter,
+  animatePopoverExit,
   attachLayoutFlow,
   createContentReveal,
-  prefersReducedMotion,
-  readMotionDurationMs,
-  readMotionEasing,
 } from '../motion/core.js';
 import {
   copyErrorText,
@@ -58,35 +56,25 @@ function restoreFocusTarget(target, avoidRoot) {
   }
 }
 
-function animateEnter(element, offsetY = -4) {
-  if (
-    !element ||
-    document.hidden ||
-    prefersReducedMotion() ||
-    typeof element.animate !== 'function'
-  ) {
-    return null;
-  }
-  const duration = readMotionDurationMs(
-    '--ds-transition-duration',
-    200,
-    element,
-  );
-  if (duration <= 0) return null;
-  return element.animate(
-    [
-      { opacity: 0, transform: `translateY(${offsetY}px)` },
-      { opacity: 1, transform: 'none' },
-    ],
-    {
-      duration,
-      easing: readMotionEasing(
-        '--wm-ease-emphasized',
-        'cubic-bezier(0.16, 1, 0.3, 1)',
-        element,
-      ),
-    },
-  );
+function createRevealBox(child, initialOpen = false) {
+  const shell = document.createElement('div');
+  shell.className = 'wm-reveal-shell';
+  const viewport = document.createElement('div');
+  viewport.className = 'wm-reveal-viewport';
+  const content = document.createElement('div');
+  content.className = 'wm-reveal-content';
+  content.append(child);
+  viewport.append(content);
+  shell.append(viewport);
+  const controller = createContentReveal(shell, viewport, content, {
+    initialOpen,
+  });
+  return {
+    element: shell,
+    setOpen: controller.setOpen,
+    isOpen: controller.isOpen,
+    destroy: controller.destroy,
+  };
 }
 
 function createErrorCard(report, historical, callbacks) {
@@ -160,7 +148,7 @@ function createErrorCard(report, historical, callbacks) {
   diagnosticPre.className = 'wm-error-diagnostic';
   detailsBox.append(diagnosticPre);
 
-  const reveal = createContentReveal(detailsBox, { open: false });
+  const reveal = createRevealBox(detailsBox, false);
 
   section.append(heading, reveal.element);
 
@@ -459,7 +447,7 @@ export function mountErrorHost(options = {}) {
     aside.inert = false;
     placeMount();
     disposeLayout = attachLayoutFlow(list);
-    animateEnter(aside, -4);
+    animatePopoverEnter(aside, { offsetY: -4 });
     if (!container && typeof MutationObserver === 'function') {
       dialogObserver = new MutationObserver((mutations) => {
         const relevant = mutations.some((mutation) => {
@@ -526,7 +514,7 @@ export function mountErrorHost(options = {}) {
     aside.dataset.closing = 'true';
     aside.setAttribute('aria-hidden', 'true');
     aside.inert = true;
-    const animation = animateSurfaceExit(aside, { offsetY: -4 });
+    const animation = animatePopoverExit(aside, { offsetY: -4 });
     if (!animation) {
       detachImmediate();
       return;
@@ -659,7 +647,7 @@ export function mountErrorHost(options = {}) {
       if (!entry) {
         entry = createErrorCard(report, history, callbacks);
         cards.set(report.id, entry);
-        animateEnter(entry.element, -4);
+        animatePopoverEnter(entry.element, { offsetY: -4 });
       } else {
         entry.update(report, history);
       }
@@ -818,10 +806,10 @@ export function createInlineErrorNotice(container, options = {}) {
   const detailsPre = document.createElement('pre');
   detailsPre.className = 'wm-error-diagnostic';
   detailsBox.append(detailsPre);
-  const detailsReveal = createContentReveal(detailsBox, { open: false });
+  const detailsReveal = createRevealBox(detailsBox, false);
 
   box.append(row, detailsReveal.element);
-  const outerReveal = createContentReveal(box, { open: false });
+  const outerReveal = createRevealBox(box, false);
   container.append(outerReveal.element);
 
   const center = options.center ?? null;
@@ -900,7 +888,7 @@ export function createInlineErrorNotice(container, options = {}) {
     copyBtn.hidden = Boolean(center && current.identity) || !hasDetails;
     detailsPre.textContent = copyableError(current);
     detailsOpen = false;
-    detailsReveal.setOpen(false);
+    detailsReveal.setOpen(false, { instant: true });
     detailsBtn.textContent = '详情';
     detailsBtn.setAttribute('aria-expanded', 'false');
     outerReveal.setOpen(true);

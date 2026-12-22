@@ -3,6 +3,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>远程连接</title>
+  <script>
+  (() => {
+    const config = window.wingmateConnections;
+    if (!config) return;
+    const root = document.documentElement;
+    if (config.theme) root.dataset.theme = config.theme;
+    if (config.anchor) {
+      root.style.setProperty('--anchor-top', `${config.anchor.top}px`);
+      root.style.setProperty('--anchor-right', `${config.anchor.right}px`);
+    }
+  })();
+  </script>
   <link rel="stylesheet" href="./_wingmate/motion.css">
   <link rel="stylesheet" href="./_wingmate/errors/errors.css">
   <style>
@@ -117,13 +129,14 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     dialog[open] {
-      animation: panel-in var(--wm-duration-surface) var(--wm-ease-emphasized);
+      animation: panel-in var(--wm-duration-popover, 120ms)
+        var(--wm-ease-popover, cubic-bezier(0.2, 0.9, 0.3, 1));
     }
   }
   @keyframes panel-in {
     from {
-      opacity: 0;
-      transform: translateY(-4px);
+      opacity: 0.9;
+      transform: translateY(-4px) scale(0.985);
     }
   }
   header,
@@ -1362,7 +1375,8 @@
   }
   @media (prefers-reduced-motion: no-preference) {
     .picker-list:not([hidden]) {
-      animation: popover-in var(--wm-duration-control) var(--wm-ease-emphasized);
+      animation: popover-in var(--wm-duration-popover, 120ms)
+        var(--wm-ease-popover, cubic-bezier(0.2, 0.9, 0.3, 1));
     }
     #methods button {
       transition:
@@ -1975,5 +1989,15 @@
     <p id="message" role="status"></p>
     <div id="error-notice" style="margin-top:8px"></div>
   </dialog>
+  <script>
+  (() => {
+    if (window.wingmateConnections?.supportsWsl) {
+      const wslMethod = document.getElementById('wsl-method');
+      if (wslMethod) wslMethod.hidden = false;
+    }
+    const panel = document.querySelector('dialog');
+    if (panel && !panel.open) panel.showModal();
+  })();
+  </script>
   <script type="module" src="./connections.js"></script>
 </html>

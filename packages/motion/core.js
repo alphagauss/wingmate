@@ -4,6 +4,8 @@ export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
 export const MOTION_DURATIONS = Object.freeze({
   feedback: 100,
+  popover: 120,
+  'popover-exit': 100,
   control: 160,
   surface: 200,
   exit: 120,
@@ -11,6 +13,7 @@ export const MOTION_DURATIONS = Object.freeze({
 
 export const MOTION_EASINGS = Object.freeze({
   standard: 'cubic-bezier(0.4, 0, 0.2, 1)',
+  popover: 'cubic-bezier(0.2, 0.9, 0.3, 1)',
   emphasized: 'cubic-bezier(0.16, 1, 0.3, 1)',
   exit: 'ease-in',
 });
@@ -100,6 +103,26 @@ export function installMotionVisibility(doc = globalThis.document) {
       visibilityRegistry.delete(doc);
     }
   };
+}
+
+/** 读取最近滚动容器的内视口底边（不含下边框），避免边界 0.5px 误差触发滚动条。 */
+export function readScrollViewportBottom(element, win = globalThis.window) {
+  const viewportHeight = win?.innerHeight ?? 0;
+  const scroll = element?.closest?.('[data-scroll-viewport]');
+  const scrollRect = scroll?.getBoundingClientRect?.();
+  if (!scrollRect) return viewportHeight;
+  const clientHeight =
+    typeof scroll.clientHeight === 'number'
+      ? scroll.clientHeight
+      : scrollRect.height;
+  const clientTop = typeof scroll.clientTop === 'number' ? scroll.clientTop : 0;
+  return Math.min(viewportHeight, scrollRect.top + clientTop + clientHeight);
+}
+
+function buildSurfaceTransform(offsetY, scale) {
+  return scale !== 1
+    ? `translateY(${offsetY}px) scale(${scale})`
+    : `translateY(${offsetY}px)`;
 }
 
 /** 同一会话的动画同步结束；减动效、页面隐藏、取消或卸载时自动清理临时样式与监听。 */
@@ -241,7 +264,9 @@ export class LayoutMotion {
   measure() {
     const boxes = new Map();
     const root = this.root;
-    if (!root) return boxes;
+    if (!root || (root.getClientRects && !root.getClientRects().length)) {
+      return boxes;
+    }
     for (const element of this.elements) {
       if (!element.getClientRects || !element.getClientRects().length) continue;
       let left = 0;
@@ -343,6 +368,7 @@ export class LayoutMotion {
       const toY = Math.max(edge, Math.min(bottom, newTop)) - newTop;
       changes.push({
         element,
+        box,
         surface,
         fromX: old.left + x - box.left,
         fromY,
@@ -354,7 +380,9 @@ export class LayoutMotion {
 
     this.motion?.finish();
     this.boxes = next;
-    this.width = root.clientWidth;
+    const rootWidth = root.clientWidth;
+    const rootHeight = root.clientHeight;
+    this.width = rootWidth;
 
     const motion = new Motion(
       () => {
@@ -365,6 +393,8 @@ export class LayoutMotion {
     );
     this.motion = motion;
 
+    let clipsY = false;
+    let clipsX = false;
     for (const item of changes) {
       if (
         Math.abs(item.fromX) >= 0.5 ||
@@ -374,6 +404,22 @@ export class LayoutMotion {
           { translate: `${item.fromX}px ${item.fromY}px` },
           { translate: `0px ${item.toY}px` },
         ]);
+        const maxY = Math.max(item.fromY, item.toY);
+        if (
+          maxY > 0.5 &&
+          Number.isFinite(rootHeight) &&
+          item.box.top + item.box.height + maxY > rootHeight - 0.5
+        ) {
+          clipsY = true;
+        }
+        const maxX = Math.max(item.fromX, 0);
+        if (
+          maxX > 0.5 &&
+          Number.isFinite(rootWidth) &&
+          item.box.left + item.box.width + maxX > rootWidth - 0.5
+        ) {
+          clipsX = true;
+        }
       }
       if (
         item.surface &&
@@ -387,6 +433,12 @@ export class LayoutMotion {
           { scale: '1 1' },
         ]);
       }
+    }
+    // 收缩补位时 translate 临时伸出作用域边界会撑大外层 overflow: auto 容器，
+    // 仅在确实有动画播放时施加临时 overflow-*: clip（不建立滚动容器），结束后自动还原。
+    if (motion.animations.length > 0) {
+      if (clipsY) motion.style(root, 'overflow-y', 'clip');
+      if (clipsX) motion.style(root, 'overflow-x', 'clip');
     }
     motion.start();
   };
@@ -528,11 +580,7 @@ export function createContentReveal(shell, viewport, content, options = {}) {
     const height = content.getBoundingClientRect().height;
     const width = shell.getBoundingClientRect().width;
     const toHeight = targetOpen ? height : 0;
-    const scroll = shell.closest('[data-scroll-viewport]');
-    const bottom = Math.min(
-      window.innerHeight,
-      scroll?.getBoundingClientRect().bottom ?? window.innerHeight,
-    );
+    const bottom = readScrollViewportBottom(shell);
     const visibleHeight = Math.min(
       Math.max(prevContentHeight, height),
       Math.max(0, bottom - shell.getBoundingClientRect().top),
@@ -603,18 +651,61 @@ export function createContentReveal(shell, viewport, content, options = {}) {
   };
 }
 
-/** 锚定浮层退出动效，统一使用 exit 档位与减动效收敛。 */
+/** 锚定浮层进入动效，使用快速落位的 popover 档位与减动效收敛。 */
+export function animatePopoverEnter(
+  element,
+  {
+    offsetY = -4,
+    scale = 1,
+    fromOpacity = 0,
+    preset = 'popover',
+    easing = 'popover',
+  } = {},
+) {
+  if (
+    !element ||
+    globalThis.document?.hidden ||
+    typeof element.animate !== 'function'
+  ) {
+    return null;
+  }
+  const duration = readMotionDurationMs(preset);
+  if (duration <= 0) return null;
+  return element.animate(
+    [
+      {
+        opacity: fromOpacity,
+        transform: buildSurfaceTransform(offsetY, scale),
+      },
+      { opacity: 1, transform: 'none' },
+    ],
+    {
+      duration,
+      easing: readMotionEasing(easing),
+    },
+  );
+}
+
+/** 锚定浮层退出动效，统一使用 popover-exit 档位与减动效收敛。 */
+export function animatePopoverExit(
+  element,
+  { offsetY = -4, scale = 1, preset = 'popover-exit', easing = 'exit' } = {},
+) {
+  return animateSurfaceExit(element, { offsetY, scale, preset, easing });
+}
+
+/** 浮层退出动效，统一使用 exit 档位与减动效收敛。 */
 export function animateSurfaceExit(
   element,
-  { offsetY = -4, preset = 'exit', easing = 'exit' } = {},
+  { offsetY = -4, scale = 1, preset = 'exit', easing = 'exit' } = {},
 ) {
   if (!element || typeof element.animate !== 'function') return null;
   const duration = readMotionDurationMs(preset);
   if (duration <= 0) return null;
   return element.animate(
     [
-      { opacity: 1, transform: 'translateY(0)' },
-      { opacity: 0, transform: `translateY(${offsetY}px)` },
+      { opacity: 1, transform: 'none' },
+      { opacity: 0, transform: buildSurfaceTransform(offsetY, scale) },
     ],
     {
       duration,

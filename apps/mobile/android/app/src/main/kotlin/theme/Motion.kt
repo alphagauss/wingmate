@@ -16,12 +16,15 @@ import android.view.animation.PathInterpolator
 /** Wingmate Android 原生界面统一动效基线： 对齐 docs/ui-motion.md 的语义时长、缓动曲线、局部横纵向平滑补位及系统减动效适配。 */
 internal object Motion {
     const val FEEDBACK_MS: Long = 100L
+    const val POPOVER_MS: Long = 120L
+    const val POPOVER_EXIT_MS: Long = 100L
     const val CONTROL_MS: Long = 160L
     const val SURFACE_MS: Long = 200L
     const val PAGE_SLIDE_MS: Long = 240L
     const val MIN_GESTURE_MS: Long = 100L
 
     val standard: Interpolator = PathInterpolator(0.4f, 0f, 0.2f, 1f)
+    val popover: Interpolator = PathInterpolator(0.2f, 0.9f, 0.3f, 1f)
     val emphasized: Interpolator = PathInterpolator(0.16f, 1f, 0.3f, 1f)
 
     fun animationsEnabled(context: Context): Boolean =

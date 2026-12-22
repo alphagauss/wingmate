@@ -10,11 +10,19 @@ import React, {
 
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-export type MotionPreset = 'feedback' | 'control' | 'surface' | 'exit';
-export type MotionEasing = 'standard' | 'emphasized' | 'exit';
+export type MotionPreset =
+  | 'feedback'
+  | 'popover'
+  | 'popover-exit'
+  | 'control'
+  | 'surface'
+  | 'exit';
+export type MotionEasing = 'standard' | 'popover' | 'emphasized' | 'exit';
 
 const MOTION_DURATIONS: Record<MotionPreset, number> = {
   feedback: 100,
+  popover: 120,
+  'popover-exit': 100,
   control: 160,
   surface: 200,
   exit: 120,
@@ -22,6 +30,7 @@ const MOTION_DURATIONS: Record<MotionPreset, number> = {
 
 const MOTION_EASINGS: Record<MotionEasing, string> = {
   standard: 'cubic-bezier(0.4, 0, 0.2, 1)',
+  popover: 'cubic-bezier(0.2, 0.9, 0.3, 1)',
   emphasized: 'cubic-bezier(0.16, 1, 0.3, 1)',
   exit: 'ease-in',
 };
@@ -163,6 +172,10 @@ export class Motion {
     this.restores.push(restore);
   }
 
+  get hasAnimations(): boolean {
+    return this.animations.length > 0;
+  }
+
   start() {
     if (!this.animations.length) {
       this.finish();
@@ -251,7 +264,9 @@ class LayoutMotion {
   private measure(): Map<HTMLElement, Box> {
     const boxes = new Map<HTMLElement, Box>();
     const root = this.root;
-    if (!root) return boxes;
+    if (!root || (root.getClientRects && !root.getClientRects().length)) {
+      return boxes;
+    }
     for (const element of this.elements) {
       if (!element.getClientRects().length) continue;
       let left = 0;
@@ -329,6 +344,7 @@ class LayoutMotion {
     );
     const changes: Array<{
       element: HTMLElement;
+      box: Box;
       fromX: number;
       fromY: number;
       toY: number;
@@ -348,6 +364,7 @@ class LayoutMotion {
       const edge = top - Math.max(old.height, box.height);
       changes.push({
         element,
+        box,
         fromX: old.left + x - box.left,
         fromY: Math.max(edge, Math.min(bottom, oldTop)) - newTop,
         toY: Math.max(edge, Math.min(bottom, newTop)) - newTop,
@@ -355,18 +372,42 @@ class LayoutMotion {
     }
     this.motion?.finish();
     this.boxes = next;
-    this.width = root.clientWidth;
+    const rootWidth = root.clientWidth;
+    const rootHeight = root.clientHeight;
+    this.width = rootWidth;
     const motion = new Motion(() => {
       this.motion = null;
     });
     this.motion = motion;
-    for (const { element, fromX, fromY, toY } of changes) {
+    let clipsY = false;
+    let clipsX = false;
+    for (const { element, box, fromX, fromY, toY } of changes) {
       if (Math.abs(fromX) >= 0.5 || Math.abs(fromY - toY) >= 0.5) {
         motion.animate(element, [
           { translate: `${fromX}px ${fromY}px` },
           { translate: `0px ${toY}px` },
         ]);
+        const maxY = Math.max(fromY, toY);
+        if (
+          maxY > 0.5 &&
+          Number.isFinite(rootHeight) &&
+          box.top + box.height + maxY > rootHeight - 0.5
+        ) {
+          clipsY = true;
+        }
+        const maxX = Math.max(fromX, 0);
+        if (
+          maxX > 0.5 &&
+          Number.isFinite(rootWidth) &&
+          box.left + box.width + maxX > rootWidth - 0.5
+        ) {
+          clipsX = true;
+        }
       }
+    }
+    if (motion.hasAnimations) {
+      if (clipsY) motion.style(root, 'overflow-y', 'clip');
+      if (clipsX) motion.style(root, 'overflow-x', 'clip');
     }
     motion.start();
   };
@@ -547,10 +588,15 @@ export class ContentReveal extends Component<
     const width = shell.getBoundingClientRect().width;
     const toHeight = this.props.open ? height : 0;
     const scroll = shell.closest<HTMLElement>('[data-scroll-viewport]');
-    const bottom = Math.min(
-      window.innerHeight,
-      scroll?.getBoundingClientRect().bottom ?? window.innerHeight,
-    );
+    const scrollRect = scroll?.getBoundingClientRect();
+    const scrollBottom = scrollRect
+      ? scrollRect.top +
+        (typeof scroll?.clientTop === 'number' ? scroll.clientTop : 0) +
+        (typeof scroll?.clientHeight === 'number'
+          ? scroll.clientHeight
+          : scrollRect.height)
+      : window.innerHeight;
+    const bottom = Math.min(window.innerHeight, scrollBottom);
     const visibleHeight = Math.min(
       Math.max(snapshot.contentHeight, height),
       Math.max(0, bottom - shell.getBoundingClientRect().top),

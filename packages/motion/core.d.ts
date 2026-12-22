@@ -1,7 +1,13 @@
 export declare const REDUCED_MOTION_QUERY: '(prefers-reduced-motion: reduce)';
 
-export type MotionPreset = 'feedback' | 'control' | 'surface' | 'exit';
-export type MotionEasing = 'standard' | 'emphasized' | 'exit';
+export type MotionPreset =
+  | 'feedback'
+  | 'popover'
+  | 'popover-exit'
+  | 'control'
+  | 'surface'
+  | 'exit';
+export type MotionEasing = 'standard' | 'popover' | 'emphasized' | 'exit';
 
 export declare const MOTION_DURATIONS: Readonly<Record<MotionPreset, number>>;
 export declare const MOTION_EASINGS: Readonly<Record<MotionEasing, string>>;
@@ -26,6 +32,11 @@ export declare function readMotionEasing(
 ): string;
 
 export declare function installMotionVisibility(doc?: Document): () => void;
+
+export declare function readScrollViewportBottom(
+  element: Element | null | undefined,
+  win?: Window,
+): number;
 
 export declare class Motion {
   constructor(
@@ -94,7 +105,33 @@ export declare function createContentReveal(
   options?: ContentRevealOptions,
 ): ContentRevealController;
 
+export declare function animatePopoverEnter(
+  element: HTMLElement,
+  options?: {
+    offsetY?: number;
+    scale?: number;
+    fromOpacity?: number;
+    preset?: MotionPreset;
+    easing?: MotionEasing;
+  },
+): Animation | null;
+
+export declare function animatePopoverExit(
+  element: HTMLElement,
+  options?: {
+    offsetY?: number;
+    scale?: number;
+    preset?: MotionPreset;
+    easing?: MotionEasing;
+  },
+): Animation | null;
+
 export declare function animateSurfaceExit(
   element: HTMLElement,
-  options?: { offsetY?: number; preset?: MotionPreset; easing?: MotionEasing },
+  options?: {
+    offsetY?: number;
+    scale?: number;
+    preset?: MotionPreset;
+    easing?: MotionEasing;
+  },
 ): Animation | null;

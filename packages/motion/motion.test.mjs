@@ -5,6 +5,8 @@ import {
   MOTION_DURATIONS,
   MOTION_EASINGS,
   Motion,
+  animatePopoverEnter,
+  animatePopoverExit,
   installMotionVisibility,
   parseCssDurationMs,
   parseScaleValues,
@@ -106,9 +108,18 @@ test('readMotionDurationMs and readMotionEasing honor tokens and reduced motion'
 
   assert.equal(readMotionDurationMs('control', win, doc), 180);
   assert.equal(
+    readMotionDurationMs('popover', win, doc),
+    MOTION_DURATIONS.popover,
+  );
+  assert.equal(
+    readMotionDurationMs('popover-exit', win, doc),
+    MOTION_DURATIONS['popover-exit'],
+  );
+  assert.equal(
     readMotionDurationMs('surface', win, doc),
     MOTION_DURATIONS.surface,
   );
+  assert.equal(readMotionEasing('popover', win, doc), MOTION_EASINGS.popover);
   assert.equal(
     readMotionEasing('emphasized', win, doc),
     MOTION_EASINGS.emphasized,
@@ -248,4 +259,119 @@ test('LayoutMotion computes horizontal and vertical deltas with offset coordinat
     width: 80,
     height: 32,
   });
+
+  // 隐藏容器跳过测量，避免首帧对不可见区域无谓遍历
+  layout.root = {
+    contains: () => true,
+    getClientRects: () => [],
+  };
+  assert.equal(layout.measure().size, 0);
+});
+
+test('LayoutMotion temporarily clips overflow during shrink translation and restores on finish', () => {
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  const prevGetComputedStyle = globalThis.getComputedStyle;
+  try {
+    const doc = createFakeDocument(false);
+    const mq = createFakeMediaQuery(false);
+    globalThis.document = doc;
+    globalThis.window = {
+      innerHeight: 600,
+      matchMedia: () => mq,
+      getComputedStyle: () => ({
+        translate: 'none',
+        scale: 'none',
+        getPropertyValue: () => '',
+      }),
+    };
+    globalThis.getComputedStyle = globalThis.window.getComputedStyle;
+
+    const rootStyle = createFakeStyle();
+    let rootHeight = 280;
+    let childTop = 180;
+    const animations = [];
+    const child = {
+      offsetLeft: 0,
+      get offsetTop() {
+        return childTop;
+      },
+      offsetWidth: 320,
+      offsetHeight: 80,
+      getClientRects: () => [{}],
+      querySelector: () => null,
+      animate(_frames, _opts) {
+        const anim = { onfinish: null, oncancel: null, cancel() {} };
+        animations.push(anim);
+        return anim;
+      },
+    };
+    const root = {
+      style: rootStyle,
+      clientWidth: 320,
+      get clientHeight() {
+        return rootHeight;
+      },
+      contains: (node) => node === child,
+      getClientRects: () => [{}],
+      getBoundingClientRect: () => ({ top: 40, bottom: 40 + rootHeight }),
+      closest: () => null,
+    };
+    child.offsetParent = root;
+
+    const layout = new LayoutMotion({ resetOnWidthChange: false });
+    layout.root = root;
+    layout.elements.add(child);
+    layout.boxes = layout.measure();
+    layout.width = root.clientWidth;
+
+    // 模拟下拉列表收起：容器缩矮 100px，下方块上移 100px，补位时临时向下 translate +100px
+    rootHeight = 180;
+    childTop = 80;
+    layout.update();
+
+    assert.equal(animations.length, 1);
+    assert.equal(rootStyle.getPropertyValue('overflow-y'), 'clip');
+    assert.equal(rootStyle.getPropertyValue('overflow-x'), '');
+
+    animations[0].onfinish();
+    assert.equal(rootStyle.getPropertyValue('overflow-y'), '');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+    globalThis.getComputedStyle = prevGetComputedStyle;
+  }
+});
+
+test('animatePopoverEnter and animatePopoverExit use popover presets and scale options', () => {
+  const calls = [];
+  const fakeElement = {
+    animate(frames, opts) {
+      calls.push({ frames, opts });
+      return { finished: Promise.resolve(), cancel() {} };
+    },
+  };
+
+  animatePopoverEnter(fakeElement, {
+    offsetY: -4,
+    scale: 0.985,
+    fromOpacity: 0.9,
+  });
+  animatePopoverExit(fakeElement, { offsetY: -4, scale: 0.985 });
+
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].frames, [
+    { opacity: 0.9, transform: 'translateY(-4px) scale(0.985)' },
+    { opacity: 1, transform: 'none' },
+  ]);
+  assert.equal(calls[0].opts.duration, MOTION_DURATIONS.popover);
+  assert.equal(calls[0].opts.easing, MOTION_EASINGS.popover);
+
+  assert.deepEqual(calls[1].frames, [
+    { opacity: 1, transform: 'none' },
+    { opacity: 0, transform: 'translateY(-4px) scale(0.985)' },
+  ]);
+  assert.equal(calls[1].opts.duration, MOTION_DURATIONS['popover-exit']);
+  assert.equal(calls[1].opts.easing, MOTION_EASINGS.exit);
+  assert.equal(calls[1].opts.fill, 'forwards');
 });

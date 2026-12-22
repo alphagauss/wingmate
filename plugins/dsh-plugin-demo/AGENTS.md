@@ -36,8 +36,9 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
 - DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
 - 动效优先复用 DSH 宿主组件与 Token，统一语义档位与曲线（独立网页入口使用一致回退值）：
   - 微反馈：`var(--ds-transition-duration-fast, 100ms)` + `var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1))`（按钮、边框、悬停、透明度）。
+  - 锚定浮层：进入 `--wm-duration-popover: 120ms` + `--wm-ease-popover: cubic-bezier(0.2, 0.9, 0.3, 1)`，退出 `--wm-duration-popover-exit: 100ms` + `ease-in`（下拉菜单、标题栏浮窗、角落错误浮窗；异步拉起的独立浮窗保持高初始不透明度快速落位，不从 `opacity: 0` 慢淡入）。
   - 控件与布局补位：`--wm-duration-control: 160ms` + `--wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1)`（箭头旋转、滑块、折叠裁剪揭示、横纵向平滑补位）。
-  - 浮层与抽屉：进入 `var(--ds-transition-duration, 200ms)`、退出 `--wm-duration-exit: 120ms`。居中弹窗对齐 DSH `Modal` 纯 `opacity` 淡入；锚定浮层可用轻方向位移加 `opacity`；抽屉在稳定外壳上仅过渡 `transform` / `opacity`。
+  - 大型浮层与抽屉：进入 `var(--ds-transition-duration, 200ms)`、退出 `--wm-duration-exit: 120ms`。居中弹窗对齐 DSH `Modal` 纯 `opacity` 淡入；抽屉在稳定外壳上仅过渡 `transform` / `opacity`。
   - 持续加载：宿主内优先使用 `StateDot`；非宿主旋转指示统一 `1s linear infinite`、不定进度统一 `1.25s var(--ds-ease-in-out) infinite`、骨架呼吸统一 `2s cubic-bezier(0.36, 0, 0.64, 1) infinite`，同一加载态不叠加多动画。
 - 列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、视图缓存恢复、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。
 - 布局提交与视觉过渡分离。展开/折叠采用有界裁剪揭示（外框一次提交目标高度，内层视口与内容反向 `translate`，退出立即 `inert` + `aria-hidden`），周围卡片与工具条采用横纵向布局坐标差值合成层 `translate` 补位（屏外截断至可见视口边缘），不对容器逐帧过渡 `height`、`width`、`max-height`、`grid-template-rows`、`flex-grow`、`padding`、`margin`，也不缩放文字或克隆昂贵内容树模拟过渡（进度条确定态改用 `transform: scaleX()`）。

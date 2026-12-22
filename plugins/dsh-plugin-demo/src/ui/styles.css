@@ -12,11 +12,15 @@
   );
   --demo-subtle: var(--dsw-alias-bg-module-platform, #f5f6f7);
   --wm-duration-feedback: var(--ds-transition-duration-fast, 100ms);
+  --wm-duration-popover: 120ms;
+  --wm-duration-popover-exit: 100ms;
   --wm-duration-control: 160ms;
   --wm-duration-surface: var(--ds-transition-duration, 200ms);
   --wm-duration-exit: 120ms;
   --wm-ease-standard: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  --wm-ease-popover: cubic-bezier(0.2, 0.9, 0.3, 1);
   --wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --wm-ease-exit: ease-in;
   color: var(--demo-text);
   font-family: inherit;
   font-size: 14px;
