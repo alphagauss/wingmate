@@ -241,5 +241,13 @@
   "ssh.install": "설치 후 연결",
   "ssh.downloading": "패키지 다운로드 중 · %1$s / %2$s",
   "ssh.transferring": "패키지 전송 중 · %1$s / %2$s",
-  "ssh.publishing": "호스트에서 Wingmate 확인 및 설치 중"
+  "ssh.publishing": "호스트에서 Wingmate 확인 및 설치 중",
+  "errors.title": "최근 오류",
+  "errors.empty": "최근 오류 없음",
+  "errors.details": "세부 정보",
+  "errors.copy": "복사",
+  "errors.copied": "복사됨",
+  "errors.ignore": "무시",
+  "errors.clear": "지우기",
+  "errors.repeatCount": "%1$d회 반복"
 }

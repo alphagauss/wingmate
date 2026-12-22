@@ -6,11 +6,13 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import androidx.appcompat.widget.AppCompatImageButton
 import dev.wingmate.mobile.R
 import dev.wingmate.mobile.i18n.ConnectionStrings
+import dev.wingmate.mobile.theme.ErrorCenter
 import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
 import kotlin.math.abs
@@ -19,6 +21,7 @@ internal fun FrameLayout.addManagementButton(
     preferences: SharedPreferences,
     openManagement: () -> Unit,
 ) {
+    val container = FrameLayout(context)
     val button =
         AppCompatImageButton(context).apply {
             val inset = context.dp(5)
@@ -37,21 +40,62 @@ internal fun FrameLayout.addManagementButton(
             contentDescription = ConnectionStrings(context)["settings.title"]
             setOnClickListener { openManagement() }
         }
+    val badgeDot =
+        View(context).apply {
+            background =
+                GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#EC1313"))
+                    setStroke(context.dp(1), Color.WHITE)
+                }
+            visibility = if (ErrorCenter.count() > 0) View.VISIBLE else View.GONE
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
     val touchSize = context.dp(48)
-    addView(button, FrameLayout.LayoutParams(touchSize, touchSize, Gravity.TOP or Gravity.LEFT))
+    container.addView(button, FrameLayout.LayoutParams(-1, -1))
+    val dotSize = context.dp(10)
+    container.addView(
+        badgeDot,
+        FrameLayout.LayoutParams(dotSize, dotSize, Gravity.TOP or Gravity.END).apply {
+            topMargin = context.dp(5)
+            marginEnd = context.dp(5)
+        },
+    )
+    addView(container, FrameLayout.LayoutParams(touchSize, touchSize, Gravity.TOP or Gravity.LEFT))
+    val syncErrorBadge = {
+        badgeDot.post {
+            badgeDot.visibility = if (ErrorCenter.count() > 0) View.VISIBLE else View.GONE
+        }
+        Unit
+    }
+    var unobserveErrors: (() -> Unit)? = null
+    container.addOnAttachStateChangeListener(
+        object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                unobserveErrors?.invoke()
+                unobserveErrors = ErrorCenter.observe(syncErrorBadge)
+                syncErrorBadge()
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                unobserveErrors?.invoke()
+                unobserveErrors = null
+            }
+        },
+    )
     fun highlight(active: Boolean) {
         val targetAlpha = if (active) 1f else .66f
         val scale = if (active) 1.08f else 1f
-        button.animate().cancel()
+        container.animate().cancel()
         if (!Motion.animationsEnabled(context)) {
             button.alpha = targetAlpha
-            button.scaleX = scale
-            button.scaleY = scale
+            container.scaleX = scale
+            container.scaleY = scale
             return
         }
-        button
+        button.alpha = targetAlpha
+        container
             .animate()
-            .alpha(targetAlpha)
             .scaleX(scale)
             .scaleY(scale)
             .setDuration(Motion.FEEDBACK_MS)
@@ -64,16 +108,16 @@ internal fun FrameLayout.addManagementButton(
     var xFraction = preferences.getFloat("management_x", 1f)
     var yFraction = preferences.getFloat("management_y", .46f)
 
-    fun horizontalInset() = minOf(margin, (width - button.width).coerceAtLeast(0) / 2)
-    fun verticalInset() = minOf(margin, (height - button.height).coerceAtLeast(0) / 2)
-    fun horizontalTravel() = (width - button.width - 2 * horizontalInset()).coerceAtLeast(0)
-    fun verticalTravel() = (height - button.height - 2 * verticalInset()).coerceAtLeast(0)
+    fun horizontalInset() = minOf(margin, (width - container.width).coerceAtLeast(0) / 2)
+    fun verticalInset() = minOf(margin, (height - container.height).coerceAtLeast(0) / 2)
+    fun horizontalTravel() = (width - container.width - 2 * horizontalInset()).coerceAtLeast(0)
+    fun verticalTravel() = (height - container.height - 2 * verticalInset()).coerceAtLeast(0)
     fun placeButton() {
-        button.x = horizontalInset() + xFraction * horizontalTravel()
-        button.y = verticalInset() + yFraction * verticalTravel()
+        container.x = horizontalInset() + xFraction * horizontalTravel()
+        container.y = verticalInset() + yFraction * verticalTravel()
     }
     addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeButton() }
-    button.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeButton() }
+    container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeButton() }
 
     var tracking = false
     var dragging = false
@@ -88,8 +132,8 @@ internal fun FrameLayout.addManagementButton(
                 dragging = false
                 downX = event.rawX
                 downY = event.rawY
-                startX = button.x
-                startY = button.y
+                startX = container.x
+                startY = container.y
                 button.isPressed = true
                 highlight(true)
             }
@@ -102,8 +146,8 @@ internal fun FrameLayout.addManagementButton(
                         button.isPressed = false
                         val left = horizontalInset().toFloat()
                         val top = verticalInset().toFloat()
-                        button.x = (startX + dx).coerceIn(left, left + horizontalTravel())
-                        button.y = (startY + dy).coerceIn(top, top + verticalTravel())
+                        container.x = (startX + dx).coerceIn(left, left + horizontalTravel())
+                        container.y = (startY + dy).coerceIn(top, top + verticalTravel())
                     }
                 }
             MotionEvent.ACTION_UP ->
@@ -114,8 +158,8 @@ internal fun FrameLayout.addManagementButton(
                     if (dragging) {
                         val travelX = horizontalTravel()
                         val travelY = verticalTravel()
-                        if (travelX > 0) xFraction = (button.x - horizontalInset()) / travelX
-                        if (travelY > 0) yFraction = (button.y - verticalInset()) / travelY
+                        if (travelX > 0) xFraction = (container.x - horizontalInset()) / travelX
+                        if (travelY > 0) yFraction = (container.y - verticalInset()) / travelY
                         preferences
                             .edit()
                             .putFloat("management_x", xFraction)

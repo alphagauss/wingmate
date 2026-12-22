@@ -3,7 +3,6 @@ package dev.wingmate.mobile.settings
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.widget.doAfterTextChanged
@@ -14,7 +13,10 @@ import dev.wingmate.mobile.remote.ConnectionFlow
 import dev.wingmate.mobile.remote.RemoteHostSettings
 import dev.wingmate.mobile.remote.SshWorkbench
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.ErrorCenter
 import dev.wingmate.mobile.theme.dp
+import dev.wingmate.mobile.theme.showErrorDetailDialog
+import dev.wingmate.mobile.theme.showErrorSnackbar
 
 internal class AppSettings(
     private val activity: AppCompatActivity,
@@ -52,6 +54,8 @@ internal class AppSettings(
     private var searchQuery = ""
     private var fromSearch = false
 
+    private var unobserveErrors: (() -> Unit)? = null
+
     init {
         phone?.observe { if (page == Page.HOME || page == Page.PHONE) refresh() }
         localEngine?.observe {
@@ -64,9 +68,20 @@ internal class AppSettings(
         }
         overlay.addOnAttachStateChangeListener(
             object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewAttachedToWindow(v: View) {
+                    unobserveErrors?.invoke()
+                    unobserveErrors = ErrorCenter.observe {
+                        overlay.post {
+                            if (page == Page.HOME || page == Page.ERRORS) refresh()
+                        }
+                    }
+                }
 
-                override fun onViewDetachedFromWindow(v: View) = remote.stop()
+                override fun onViewDetachedFromWindow(v: View) {
+                    unobserveErrors?.invoke()
+                    unobserveErrors = null
+                    remote.stop()
+                }
             },
         )
     }
@@ -74,6 +89,10 @@ internal class AppSettings(
     fun open() = open(Page.HOME)
 
     fun openRemote() = open(Page.REMOTE)
+
+    fun openErrors() {
+        if (!overlay.showing) open(Page.ERRORS) else if (!overlay.closing) navigate(Page.ERRORS)
+    }
 
     fun showHostSelection() = show(Page.REMOTE)
 
@@ -166,9 +185,28 @@ internal class AppSettings(
 
     private fun render(direction: Int = 0) {
         remote.stop()
-        val scan = if (page == Page.HOME) ui.scanButton(labels["scan.scanQr"], ::scan) else null
+        val actionView: View? =
+            when (page) {
+                Page.HOME -> ui.scanButton(labels["scan.scanQr"], ::scan)
+                Page.ERRORS ->
+                    if (ErrorCenter.count() > 0) {
+                        ui.text(labels["errors.clear"], 14f, ui.danger, bold = true).apply {
+                            setPadding(
+                                activity.dp(10),
+                                activity.dp(8),
+                                activity.dp(6),
+                                activity.dp(8),
+                            )
+                            setOnClickListener {
+                                ErrorCenter.clear()
+                                back()
+                            }
+                        }
+                    } else null
+                else -> null
+            }
         overlay.setPage(
-            ui.page(labels[page.title], labels["settings.back"], { back() }, scan) {
+            ui.page(labels[page.title], labels["settings.back"], { back() }, actionView) {
                 when (page) {
                     Page.HOME -> home(this)
                     Page.SEARCH -> search(this)
@@ -176,6 +214,7 @@ internal class AppSettings(
                     Page.NOTIFICATIONS -> general.notifications(ui, this)
                     Page.PERMISSIONS -> general.permissions(ui, this)
                     Page.DIAGNOSTICS -> general.diagnostics(ui, this, remote.currentName)
+                    Page.ERRORS -> renderErrors(this)
                     Page.ABOUT ->
                         general.about(ui, this) { section ->
                             appUpdate.attach(ui, section) {
@@ -195,10 +234,49 @@ internal class AppSettings(
     private fun scan() {
         flow.scan(
             { notice ->
-                if (notice != null) Toast.makeText(activity, notice, Toast.LENGTH_SHORT).show()
+                if (notice != null) {
+                    showErrorSnackbar(root, notice, labels["scan.scanQr"]) { record ->
+                        showErrorDetailDialog(activity, record) { refresh() }
+                    }
+                }
             },
         )
     }
+
+    private fun renderErrors(body: LinearLayout) =
+        with(ui) {
+            val items = ErrorCenter.records()
+            if (items.isEmpty()) {
+                body.section { addView(row(labels["errors.empty"])) }
+                return@with
+            }
+            body.section {
+                items.forEach { record ->
+                    val subtitle =
+                        listOfNotNull(
+                                record.source.takeIf { it.isNotBlank() },
+                                if (record.count > 1)
+                                    labels["errors.repeatCount"].format(record.count)
+                                else null,
+                            )
+                            .joinToString(" · ")
+                            .ifEmpty { null }
+                    addView(
+                        row(
+                            record.title,
+                            subtitle,
+                            value = labels["errors.details"],
+                            action = {
+                                showErrorDetailDialog(activity, record) {
+                                    if (ErrorCenter.count() == 0 && page == Page.ERRORS) back()
+                                    else refresh()
+                                }
+                            },
+                        ),
+                    )
+                }
+            }
+        }
 
     private fun home(body: LinearLayout) =
         with(ui) {
@@ -334,10 +412,20 @@ internal class AppSettings(
             Group(
                 "settings.help",
                 SettingsUi.Tone.HELP,
-                listOf(
-                    item(Page.DIAGNOSTICS, R.drawable.ic_settings_engine),
-                    item(Page.ABOUT, R.drawable.ic_settings_info, general.version),
-                ),
+                buildList {
+                    val errorCount = ErrorCenter.count()
+                    if (errorCount > 0) {
+                        add(
+                            item(
+                                Page.ERRORS,
+                                R.drawable.ic_settings_info,
+                                errorCount.toString(),
+                            ),
+                        )
+                    }
+                    add(item(Page.DIAGNOSTICS, R.drawable.ic_settings_engine))
+                    add(item(Page.ABOUT, R.drawable.ic_settings_info, general.version))
+                },
             ),
         )
     }
@@ -366,6 +454,7 @@ internal class AppSettings(
         NOTIFICATIONS("settings.taskNotifications"),
         PERMISSIONS("settings.permissions"),
         DIAGNOSTICS("settings.diagnostics"),
+        ERRORS("errors.title"),
         ABOUT("settings.about"),
         LOCAL("localAgent.title"),
         PHONE("phone.title"),

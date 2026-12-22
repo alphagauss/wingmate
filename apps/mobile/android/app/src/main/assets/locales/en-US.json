@@ -241,5 +241,13 @@
   "ssh.install": "Install and connect",
   "ssh.downloading": "Downloading package · %1$s / %2$s",
   "ssh.transferring": "Transferring package · %1$s / %2$s",
-  "ssh.publishing": "Verifying and installing Wingmate on the host"
+  "ssh.publishing": "Verifying and installing Wingmate on the host",
+  "errors.title": "Recent errors",
+  "errors.empty": "No recent errors",
+  "errors.details": "Details",
+  "errors.copy": "Copy",
+  "errors.copied": "Copied",
+  "errors.ignore": "Ignore",
+  "errors.clear": "Clear",
+  "errors.repeatCount": "Repeated %1$d times"
 }

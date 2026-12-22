@@ -241,5 +241,13 @@
   "ssh.install": "Установить и подключиться",
   "ssh.downloading": "Загрузка пакета · %1$s / %2$s",
   "ssh.transferring": "Передача пакета · %1$s / %2$s",
-  "ssh.publishing": "Проверка и установка Wingmate на хосте"
+  "ssh.publishing": "Проверка и установка Wingmate на хосте",
+  "errors.title": "Недавние ошибки",
+  "errors.empty": "Ошибок нет",
+  "errors.details": "Подробнее",
+  "errors.copy": "Копировать",
+  "errors.copied": "Скопировано",
+  "errors.ignore": "Скрыть",
+  "errors.clear": "Очистить",
+  "errors.repeatCount": "Повторено %1$d раз(а)"
 }

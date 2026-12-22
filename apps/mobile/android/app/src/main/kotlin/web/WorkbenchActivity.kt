@@ -50,7 +50,10 @@ import dev.wingmate.mobile.settings.AppPreferences
 import dev.wingmate.mobile.settings.AppSettings
 import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.ErrorCenter
 import dev.wingmate.mobile.theme.applyWindowInsets
+import dev.wingmate.mobile.theme.showErrorDetailDialog
+import dev.wingmate.mobile.theme.showErrorSnackbar
 import java.util.UUID
 import org.json.JSONObject
 
@@ -411,12 +414,14 @@ class WorkbenchActivity : AppCompatActivity() {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, destination))
                     } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(
-                                this@WorkbenchActivity,
-                                labels["connection.connectionFailed"],
-                                Toast.LENGTH_SHORT,
-                            )
-                            .show()
+                        showErrorSnackbar(
+                            root,
+                            labels["connection.connectionFailed"],
+                            labels["app.name"],
+                            destination.toString(),
+                        ) { record ->
+                            showErrorDetailDialog(this@WorkbenchActivity, record)
+                        }
                     }
                 }
                 return true
@@ -486,7 +491,14 @@ class WorkbenchActivity : AppCompatActivity() {
 
             private fun failed() {
                 loadFailed = true
-                loading.error(labels["connection.connectionFailed"])
+                val message = labels["connection.connectionFailed"]
+                ErrorCenter.reportNotice(
+                    "workbench:load:$activeOrigin",
+                    message,
+                    labels["app.name"],
+                    activeOrigin,
+                )
+                loading.error(message)
                 routes?.schedule(failure = true)
             }
         }
@@ -640,12 +652,14 @@ class WorkbenchActivity : AppCompatActivity() {
                     .setAction(labels["route.switch"]) {
                         if (live())
                             connections.selectRoute(route.origin, hostId) { message, _ ->
-                                Toast.makeText(
-                                        this,
-                                        message ?: labels["connection.pairRequired"],
-                                        Toast.LENGTH_SHORT,
-                                    )
-                                    .show()
+                                showErrorSnackbar(
+                                    root,
+                                    message ?: labels["connection.pairRequired"],
+                                    labels["route." + route.kind],
+                                    route.origin,
+                                ) { _ ->
+                                    appSettings.openErrors()
+                                }
                             }
                     }
                     .also { it.show() }

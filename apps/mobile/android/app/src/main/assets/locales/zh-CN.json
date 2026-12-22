@@ -241,5 +241,13 @@
   "ssh.install": "安装并连接",
   "ssh.downloading": "正在下载发行包 · %1$s / %2$s",
   "ssh.transferring": "正在传输发行包 · %1$s / %2$s",
-  "ssh.publishing": "正在远端校验并安装 Wingmate"
+  "ssh.publishing": "正在远端校验并安装 Wingmate",
+  "errors.title": "最近错误",
+  "errors.empty": "暂无错误记录",
+  "errors.details": "详情",
+  "errors.copy": "复制",
+  "errors.copied": "已复制",
+  "errors.ignore": "忽略",
+  "errors.clear": "清空",
+  "errors.repeatCount": "重复 %1$d 次"
 }

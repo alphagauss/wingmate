@@ -23,9 +23,13 @@ import dev.wingmate.mobile.remote.lanPasswordView
 import dev.wingmate.mobile.remote.originAuthority
 import dev.wingmate.mobile.settings.LocalEngineSettings
 import dev.wingmate.mobile.theme.ConnectionUi
+import dev.wingmate.mobile.theme.ErrorCenter
+import dev.wingmate.mobile.theme.ErrorRecord
 import dev.wingmate.mobile.theme.Motion
 import dev.wingmate.mobile.theme.dp
+import dev.wingmate.mobile.theme.inlineErrorBanner
 import dev.wingmate.mobile.theme.rounded
+import dev.wingmate.mobile.theme.showErrorDetailDialog
 
 internal class ConnectionHome(
     private val activity: AppCompatActivity,
@@ -43,6 +47,7 @@ internal class ConnectionHome(
         }
     private val labels = ConnectionStrings(activity)
     private var notice: String? = null
+    private var noticeRecord: ErrorRecord? = null
     private var progress: String? = null
     private var discovery: Thread? = null
     private var results: LinearLayout? = null
@@ -113,11 +118,23 @@ internal class ConnectionHome(
         if (progress != null) return
 
         notice?.let { message ->
+            val record =
+                noticeRecord?.takeIf { it.title == message }
+                    ?: ErrorCenter.report(message, labels["app.name"]).also { noticeRecord = it }
             body.addView(
-                ui.text(message, 14f, ui.danger).apply {
-                    gravity = Gravity.CENTER
-                    accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                inlineErrorBanner(
+                    activity,
+                    ui,
+                    message,
+                    labels["errors.details"],
+                ) {
+                    showErrorDetailDialog(activity, record) {
+                        notice = null
+                        noticeRecord = null
+                        render()
+                    }
                 },
+                LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.dp(8) },
             )
         }
         fun action(key: String, icon: Int, run: () -> Unit) {
