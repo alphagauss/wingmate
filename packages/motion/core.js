@@ -1,0 +1,625 @@
+/** Wingmate 统一动效核心：语义 Token 读取、可取消播放会话、横纵向布局平滑补位与有界裁剪揭示。 */
+
+export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+export const MOTION_DURATIONS = Object.freeze({
+  feedback: 100,
+  control: 160,
+  surface: 200,
+  exit: 120,
+});
+
+export const MOTION_EASINGS = Object.freeze({
+  standard: 'cubic-bezier(0.4, 0, 0.2, 1)',
+  emphasized: 'cubic-bezier(0.16, 1, 0.3, 1)',
+  exit: 'ease-in',
+});
+
+export function parseCssDurationMs(raw, fallback) {
+  if (typeof raw !== 'string') return fallback;
+  const match = /^([0-9]*\.?[0-9]+)(ms|s)$/.exec(raw.trim());
+  if (!match) return fallback;
+  return Number(match[1]) * (match[2] === 's' ? 1000 : 1);
+}
+
+export function prefersReducedMotion(win = globalThis.window) {
+  return Boolean(
+    win &&
+      typeof win.matchMedia === 'function' &&
+      win.matchMedia(REDUCED_MOTION_QUERY).matches,
+  );
+}
+
+export function readMotionDurationMs(
+  preset = 'control',
+  win = globalThis.window,
+  doc = globalThis.document,
+) {
+  const fallback = MOTION_DURATIONS[preset] ?? MOTION_DURATIONS.control;
+  if (prefersReducedMotion(win)) return 0;
+  if (
+    !win ||
+    !doc?.documentElement ||
+    typeof win.getComputedStyle !== 'function'
+  )
+    return fallback;
+  const raw = win
+    .getComputedStyle(doc.documentElement)
+    .getPropertyValue(`--wm-duration-${preset}`);
+  return parseCssDurationMs(raw, fallback);
+}
+
+export function readMotionEasing(
+  kind = 'emphasized',
+  win = globalThis.window,
+  doc = globalThis.document,
+) {
+  const fallback = MOTION_EASINGS[kind] ?? MOTION_EASINGS.emphasized;
+  if (
+    !win ||
+    !doc?.documentElement ||
+    typeof win.getComputedStyle !== 'function'
+  )
+    return fallback;
+  const raw = win
+    .getComputedStyle(doc.documentElement)
+    .getPropertyValue(`--wm-ease-${kind}`)
+    .trim();
+  return raw || fallback;
+}
+
+const visibilityRegistry = new WeakMap();
+
+/** 引用计数维护 html[data-wm-motion-hidden]，切入后台时暂停持续循环动画。 */
+export function installMotionVisibility(doc = globalThis.document) {
+  if (!doc?.documentElement) return () => {};
+  let entry = visibilityRegistry.get(doc);
+  if (!entry) {
+    const sync = () => {
+      doc.documentElement.toggleAttribute(
+        'data-wm-motion-hidden',
+        Boolean(doc.hidden),
+      );
+    };
+    entry = { count: 0, sync };
+    doc.addEventListener('visibilitychange', sync);
+    sync();
+    visibilityRegistry.set(doc, entry);
+  }
+  entry.count += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current = visibilityRegistry.get(doc);
+    if (!current) return;
+    current.count -= 1;
+    if (current.count <= 0) {
+      doc.removeEventListener('visibilitychange', current.sync);
+      doc.documentElement.removeAttribute('data-wm-motion-hidden');
+      visibilityRegistry.delete(doc);
+    }
+  };
+}
+
+/** 同一会话的动画同步结束；减动效、页面隐藏、取消或卸载时自动清理临时样式与监听。 */
+export class Motion {
+  constructor(
+    complete = () => {},
+    preset = 'control',
+    easing = 'emphasized',
+    env = {},
+  ) {
+    this.complete = complete;
+    this.win = env.window ?? globalThis.window;
+    this.doc = env.document ?? globalThis.document;
+    this.animations = [];
+    this.restores = [];
+    this.ended = false;
+    this.query =
+      this.win && typeof this.win.matchMedia === 'function'
+        ? this.win.matchMedia(REDUCED_MOTION_QUERY)
+        : null;
+    this.options = {
+      duration: readMotionDurationMs(preset, this.win, this.doc),
+      easing: readMotionEasing(easing, this.win, this.doc),
+      fill: 'both',
+    };
+  }
+
+  animate(element, frames) {
+    if (
+      !this.ended &&
+      this.options.duration > 0 &&
+      element &&
+      typeof element.animate === 'function'
+    ) {
+      this.animations.push(element.animate(frames, this.options));
+    }
+  }
+
+  style(element, property, value) {
+    if (!element?.style) return;
+    const previous = element.style.getPropertyValue(property);
+    const priority = element.style.getPropertyPriority(property);
+    element.style.setProperty(property, value);
+    this.cleanup(() => {
+      if (previous) element.style.setProperty(property, previous, priority);
+      else element.style.removeProperty(property);
+    });
+  }
+
+  cleanup(restore) {
+    this.restores.push(restore);
+  }
+
+  start() {
+    if (!this.animations.length) {
+      this.finish();
+      return;
+    }
+    const reduce = () => {
+      if (this.query?.matches) this.finish();
+    };
+    const hide = () => {
+      if (this.doc?.hidden) this.finish();
+    };
+    this.query?.addEventListener?.('change', reduce);
+    this.doc?.addEventListener?.('visibilitychange', hide);
+    this.cleanup(() => {
+      this.query?.removeEventListener?.('change', reduce);
+      this.doc?.removeEventListener?.('visibilitychange', hide);
+    });
+    for (const animation of this.animations) {
+      animation.oncancel = () => this.finish();
+    }
+    this.animations[0].onfinish = () => this.finish();
+    if (this.query?.matches || this.doc?.hidden) this.finish();
+  }
+
+  finish(notify = true) {
+    if (this.ended) return;
+    this.ended = true;
+    for (const animation of this.animations) {
+      animation.onfinish = null;
+      animation.oncancel = null;
+      animation.cancel();
+    }
+    for (let i = this.restores.length - 1; i >= 0; i -= 1) {
+      this.restores[i]();
+    }
+    this.animations = [];
+    this.restores = [];
+    if (notify) this.complete();
+  }
+}
+
+export function parseTranslateValues(raw) {
+  if (!raw || raw === 'none') return [0, 0];
+  const parts = raw.trim().split(/\s+/);
+  return [Number.parseFloat(parts[0]) || 0, Number.parseFloat(parts[1]) || 0];
+}
+
+export function parseScaleValues(raw) {
+  if (!raw || raw === 'none') return [1, 1];
+  const parts = raw.trim().split(/\s+/);
+  const sx = Number.parseFloat(parts[0]) || 1;
+  const sy = parts.length > 1 ? Number.parseFloat(parts[1]) || 1 : sx;
+  return [sx, sy];
+}
+
+/**
+ * 卡片与横纵向局部排列共享的布局补位引擎：
+ * 布局在状态边界一次提交真实坐标，只以合成层 translate（及可选独立背景层 scale）衔接位置。
+ */
+export class LayoutMotion {
+  constructor(options = {}) {
+    this.resetOnWidthChange = options.resetOnWidthChange ?? true;
+    this.preset = options.preset ?? 'control';
+    this.easing = options.easing ?? 'emphasized';
+    this.elements = new Set();
+    this.boxes = new Map();
+    this.root = null;
+    this.observer = null;
+    this.motion = null;
+    this.frame = null;
+    this.width = 0;
+  }
+
+  register = (element) => {
+    if (!element) return () => {};
+    this.elements.add(element);
+    this.observer?.observe(element, { box: 'border-box' });
+    this.schedule();
+    return () => {
+      this.elements.delete(element);
+      this.observer?.unobserve(element);
+      this.schedule();
+    };
+  };
+
+  measure() {
+    const boxes = new Map();
+    const root = this.root;
+    if (!root) return boxes;
+    for (const element of this.elements) {
+      if (!element.getClientRects || !element.getClientRects().length) continue;
+      let left = 0;
+      let top = 0;
+      // offset 不包含合成层 translate/scale，也不受页面滚动影响。
+      for (
+        let current = element;
+        current && current !== root && root.contains(current);
+        current = current.offsetParent
+      ) {
+        left += current.offsetLeft;
+        top += current.offsetTop;
+      }
+      boxes.set(element, {
+        left,
+        top,
+        width: element.offsetWidth,
+        height: element.offsetHeight,
+      });
+    }
+    return boxes;
+  }
+
+  schedule() {
+    if (this.root && this.frame === null) {
+      this.frame = requestAnimationFrame(() => {
+        this.frame = null;
+        this.update();
+      });
+    }
+  }
+
+  reset = () => {
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.motion?.finish();
+    this.motion = null;
+    this.boxes = this.measure();
+    this.width = this.root?.clientWidth ?? 0;
+  };
+
+  update = () => {
+    const root = this.root;
+    if (!root) return;
+    if (
+      document.hidden ||
+      (this.resetOnWidthChange && this.width !== root.clientWidth)
+    ) {
+      this.reset();
+      return;
+    }
+    const next = this.measure();
+    if (
+      next.size === this.boxes.size &&
+      [...next].every(([element, box]) => {
+        const old = this.boxes.get(element);
+        return (
+          old &&
+          old.left === box.left &&
+          old.top === box.top &&
+          old.width === box.width &&
+          old.height === box.height
+        );
+      })
+    ) {
+      return;
+    }
+
+    const origin = root.getBoundingClientRect();
+    const viewport = root
+      .closest('[data-scroll-viewport]')
+      ?.getBoundingClientRect();
+    const top = Math.max(0, viewport?.top ?? 0);
+    const bottom = Math.min(
+      window.innerHeight,
+      viewport?.bottom ?? window.innerHeight,
+    );
+
+    // 先读取旧动画的实时视觉坐标，再取消会话；新布局已提交，旧坐标仍在 boxes 中。
+    const changes = [];
+    for (const [element, box] of next) {
+      const old = this.boxes.get(element);
+      if (!old) continue;
+      const [x, y] = parseTranslateValues(getComputedStyle(element).translate);
+      const candidate = element.querySelector(':scope > [data-layout-surface]');
+      const surface = candidate?.getClientRects().length ? candidate : null;
+      const [sx, sy] = surface
+        ? parseScaleValues(getComputedStyle(surface).scale)
+        : [1, 1];
+      const oldTop = origin.top + old.top + y;
+      const newTop = origin.top + box.top;
+      const visible =
+        Math.min(oldTop, newTop) < bottom &&
+        Math.max(oldTop + old.height, newTop + box.height) > top;
+      if (!visible) continue;
+
+      const edge = top - Math.max(old.height, box.height);
+      const fromY = Math.max(edge, Math.min(bottom, oldTop)) - newTop;
+      const toY = Math.max(edge, Math.min(bottom, newTop)) - newTop;
+      changes.push({
+        element,
+        surface,
+        fromX: old.left + x - box.left,
+        fromY,
+        toY,
+        scaleX: box.width > 0 ? (old.width * sx) / box.width : 1,
+        scaleY: box.height > 0 ? (old.height * sy) / box.height : 1,
+      });
+    }
+
+    this.motion?.finish();
+    this.boxes = next;
+    this.width = root.clientWidth;
+
+    const motion = new Motion(
+      () => {
+        this.motion = null;
+      },
+      this.preset,
+      this.easing,
+    );
+    this.motion = motion;
+
+    for (const item of changes) {
+      if (
+        Math.abs(item.fromX) >= 0.5 ||
+        Math.abs(item.fromY - item.toY) >= 0.5
+      ) {
+        motion.animate(item.element, [
+          { translate: `${item.fromX}px ${item.fromY}px` },
+          { translate: `0px ${item.toY}px` },
+        ]);
+      }
+      if (
+        item.surface &&
+        Number.isFinite(item.scaleX) &&
+        Number.isFinite(item.scaleY) &&
+        (Math.abs(item.scaleX - 1) >= 0.001 ||
+          Math.abs(item.scaleY - 1) >= 0.001)
+      ) {
+        motion.animate(item.surface, [
+          { scale: `${item.scaleX} ${item.scaleY}` },
+          { scale: '1 1' },
+        ]);
+      }
+    }
+    motion.start();
+  };
+
+  connect(root) {
+    this.root = root;
+    this.reset();
+    if (typeof ResizeObserver === 'function') {
+      this.observer = new ResizeObserver(this.update);
+      this.observer.observe(root);
+      for (const element of this.elements) {
+        this.observer.observe(element, { box: 'border-box' });
+      }
+    }
+    window.addEventListener('scroll', this.reset, true);
+    window.addEventListener('resize', this.reset);
+    document.addEventListener('visibilitychange', this.reset);
+    return () => {
+      this.observer?.disconnect();
+      this.observer = null;
+      window.removeEventListener('scroll', this.reset, true);
+      window.removeEventListener('resize', this.reset);
+      document.removeEventListener('visibilitychange', this.reset);
+      this.reset();
+      this.root = null;
+      this.boxes.clear();
+    };
+  }
+}
+
+/** 自动观察容器的直接子项增删、显隐与排列变化，平滑衔接横纵向补位。 */
+export function attachLayoutFlow(root, options = {}) {
+  if (!root) return () => {};
+  const addedScopeClass = !root.classList.contains('wm-layout-scope');
+  if (addedScopeClass) root.classList.add('wm-layout-scope');
+  const layout = new LayoutMotion({
+    resetOnWidthChange: options.resetOnWidthChange ?? false,
+    preset: options.preset,
+    easing: options.easing,
+  });
+  const registrations = new Map();
+  const sync = () => {
+    const next = new Set(
+      [...root.children].filter(
+        (child) =>
+          child instanceof HTMLElement &&
+          child.getAttribute('aria-hidden') !== 'true',
+      ),
+    );
+    for (const [child, unregister] of registrations) {
+      if (!next.has(child)) {
+        unregister();
+        registrations.delete(child);
+      }
+    }
+    for (const child of next) {
+      if (!registrations.has(child)) {
+        registrations.set(child, layout.register(child));
+      }
+    }
+    layout.schedule();
+  };
+
+  sync();
+  const disconnect = layout.connect(root);
+  const observer =
+    typeof MutationObserver === 'function' ? new MutationObserver(sync) : null;
+  observer?.observe(root, {
+    childList: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'hidden'],
+  });
+  return () => {
+    observer?.disconnect();
+    disconnect();
+    for (const unregister of registrations.values()) unregister();
+    registrations.clear();
+    if (addedScopeClass) root.classList.remove('wm-layout-scope');
+  };
+}
+
+/**
+ * 纯 DOM 有界裁剪揭示控制器：
+ * 外框一次提交真实高度，视口与内容做反向合成层 translate，不逐帧修改 height/grid-template-rows。
+ */
+export function createContentReveal(shell, viewport, content, options = {}) {
+  let open = Boolean(options.initialOpen);
+  let motion = null;
+
+  const applyStaticState = (isOpen) => {
+    shell.dataset.state = isOpen ? 'open' : 'closed';
+    shell.setAttribute('aria-hidden', String(!isOpen));
+    shell.inert = !isOpen;
+    shell.style.height = isOpen ? '' : '0px';
+    if (options.toggleHidden) shell.hidden = !isOpen;
+  };
+
+  applyStaticState(open);
+
+  const setOpen = (nextOpen, { instant = false } = {}) => {
+    const targetOpen = Boolean(nextOpen);
+    if (targetOpen === open && !motion) return;
+    const prevOpen = open;
+    open = targetOpen;
+
+    if (instant || prefersReducedMotion() || document.hidden) {
+      motion?.finish(false);
+      motion = null;
+      applyStaticState(targetOpen);
+      options.onSettled?.(targetOpen);
+      return;
+    }
+
+    if (options.toggleHidden && targetOpen) shell.hidden = false;
+
+    const hasBox = shell.getClientRects && shell.getClientRects().length > 0;
+    const contentRect = content.getBoundingClientRect();
+    const prevHeight = motion
+      ? Math.max(0, viewport.getBoundingClientRect().bottom - contentRect.top)
+      : prevOpen
+        ? shell.getBoundingClientRect().height
+        : 0;
+    const prevContentHeight = contentRect.height;
+
+    motion?.finish(false);
+    motion = null;
+
+    shell.dataset.state = targetOpen ? 'open' : 'closed';
+    shell.setAttribute('aria-hidden', String(!targetOpen));
+    shell.inert = !targetOpen;
+    shell.style.height = targetOpen ? '' : '0px';
+
+    if (!hasBox) {
+      if (!targetOpen && options.toggleHidden) shell.hidden = true;
+      options.onSettled?.(targetOpen);
+      return;
+    }
+
+    const height = content.getBoundingClientRect().height;
+    const width = shell.getBoundingClientRect().width;
+    const toHeight = targetOpen ? height : 0;
+    const scroll = shell.closest('[data-scroll-viewport]');
+    const bottom = Math.min(
+      window.innerHeight,
+      scroll?.getBoundingClientRect().bottom ?? window.innerHeight,
+    );
+    const visibleHeight = Math.min(
+      Math.max(prevContentHeight, height),
+      Math.max(0, bottom - shell.getBoundingClientRect().top),
+    );
+
+    const session = new Motion(
+      () => {
+        motion = null;
+        if (!open && options.toggleHidden) shell.hidden = true;
+        options.onSettled?.(open);
+      },
+      options.preset ?? 'control',
+      options.easing ?? 'emphasized',
+    );
+    motion = session;
+
+    session.style(shell, 'height', `${toHeight}px`);
+    session.style(shell, 'overflow', 'visible');
+    session.style(viewport, 'position', 'absolute');
+    session.style(viewport, 'width', '100%');
+    session.style(viewport, 'overflow', 'hidden');
+
+    const from = Math.min(prevHeight, visibleHeight);
+    const to = Math.min(toHeight, visibleHeight);
+    if (Math.abs(from - to) >= 0.5 && visibleHeight > 0) {
+      session.style(viewport, 'height', `${visibleHeight}px`);
+      session.animate(viewport, [
+        { translate: `0 ${from - visibleHeight}px` },
+        { translate: `0 ${to - visibleHeight}px` },
+      ]);
+      session.animate(content, [
+        { translate: `0 ${visibleHeight - from}px` },
+        { translate: `0 ${visibleHeight - to}px` },
+      ]);
+    }
+
+    const finish = () => session.finish();
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => {
+            if (
+              Math.abs(shell.getBoundingClientRect().width - width) >= 0.5 ||
+              Math.abs(content.getBoundingClientRect().height - height) >= 0.5
+            ) {
+              finish();
+            }
+          })
+        : null;
+    observer?.observe(shell);
+    observer?.observe(content);
+    window.addEventListener('scroll', finish, true);
+    window.addEventListener('resize', finish);
+    session.cleanup(() => {
+      observer?.disconnect();
+      window.removeEventListener('scroll', finish, true);
+      window.removeEventListener('resize', finish);
+    });
+    session.start();
+  };
+
+  return {
+    setOpen,
+    isOpen: () => open,
+    destroy() {
+      motion?.finish(false);
+      motion = null;
+    },
+  };
+}
+
+/** 锚定浮层退出动效，统一使用 exit 档位与减动效收敛。 */
+export function animateSurfaceExit(
+  element,
+  { offsetY = -4, preset = 'exit', easing = 'exit' } = {},
+) {
+  if (!element || typeof element.animate !== 'function') return null;
+  const duration = readMotionDurationMs(preset);
+  if (duration <= 0) return null;
+  return element.animate(
+    [
+      { opacity: 1, transform: 'translateY(0)' },
+      { opacity: 0, transform: `translateY(${offsetY}px)` },
+    ],
+    {
+      duration,
+      easing: readMotionEasing(easing),
+      fill: 'forwards',
+    },
+  );
+}

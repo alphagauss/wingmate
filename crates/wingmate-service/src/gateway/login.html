@@ -84,6 +84,14 @@
       </form>
     </main>
     <script>
+    const syncMotionVisibility = () => {
+      document.documentElement.toggleAttribute(
+        'data-wm-motion-hidden',
+        document.hidden,
+      );
+    };
+    document.addEventListener('visibilitychange', syncMotionVisibility);
+    syncMotionVisibility();
     const form = document.querySelector('form');
     const password = document.getElementById('password');
     const eye = document.getElementById('eye');

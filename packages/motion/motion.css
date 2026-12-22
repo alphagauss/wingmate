@@ -1,0 +1,44 @@
+/* Wingmate 统一动效语义 Token 与隐藏态暂停规则：承接 DSH --ds-* 变量，绝不覆写宿主定义。 */
+
+:root {
+  --wm-duration-feedback: var(--ds-transition-duration-fast, 100ms);
+  --wm-duration-control: 160ms;
+  --wm-duration-surface: var(--ds-transition-duration, 200ms);
+  --wm-duration-exit: 120ms;
+  --wm-ease-standard: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  --wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --wm-ease-exit: ease-in;
+}
+
+.wm-layout-scope {
+  position: relative;
+}
+
+.wm-reveal-shell {
+  position: relative;
+  min-width: 0;
+}
+
+.wm-reveal-shell[data-state="closed"] {
+  overflow: hidden;
+}
+
+.wm-reveal-viewport {
+  pointer-events: none;
+}
+
+.wm-reveal-content {
+  pointer-events: auto;
+  display: flow-root;
+}
+
+html[data-wm-motion-hidden] [data-wm-ongoing-motion],
+[hidden] [data-wm-ongoing-motion] {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-wm-ongoing-motion] {
+    animation: none !important;
+  }
+}

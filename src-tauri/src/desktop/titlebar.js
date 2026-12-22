@@ -148,8 +148,9 @@
       .transport-pill-spinner {
         width: 12px; height: 12px; flex: none;
         color: var(--dsw-alias-brand-primary, light-dark(#4176e6, #8eacff));
-        animation: transport-spin 0.9s linear infinite;
+        animation: transport-spin 1s linear infinite;
       }
+      :host([data-motion-hidden]) .transport-pill-spinner { animation-play-state: paused; }
       @keyframes transport-spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
         :host([data-home-theme="system"]) { --caption-fill: #151517; color: #f9fafb; }
@@ -493,8 +494,13 @@
         attributeFilter: ['data-ds-dark-theme'],
       });
     }
+    const syncMotionVisibility = () => {
+      controls.toggleAttribute('data-motion-hidden', document.hidden);
+    };
     darkQuery.addEventListener('change', updateThemeToggle);
+    document.addEventListener('visibilitychange', syncMotionVisibility);
     syncTheme();
+    syncMotionVisibility();
     document.body.append(controls);
     mounted = true;
     if (home) root.dataset.wingmateHomeTitlebar = homeTheme;
@@ -502,6 +508,7 @@
       mounted = false;
       presentation.disconnect();
       darkQuery.removeEventListener('change', updateThemeToggle);
+      document.removeEventListener('visibilitychange', syncMotionVisibility);
       controls.remove();
       if (layout) {
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter(

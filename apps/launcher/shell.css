@@ -12,6 +12,13 @@
   --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --ds-transition-duration: 0.2s;
   --ds-transition-duration-fast: 0.1s;
+  --wm-duration-feedback: var(--ds-transition-duration-fast, 100ms);
+  --wm-duration-control: 160ms;
+  --wm-duration-surface: var(--ds-transition-duration, 200ms);
+  --wm-duration-exit: 120ms;
+  --wm-ease-standard: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  --wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --wm-ease-exit: ease-in;
   --dsw-radius-xs: 4px;
   --dsw-radius-sm: 8px;
   --dsw-radius-md: 12px;
@@ -426,7 +433,7 @@ html[data-theme="dark"] .wm-brand-logo {
   border-radius: 50%;
   corner-shape: round;
   border: 2px solid var(--dsw-alias-border-l2);
-  animation: wm-spin 0.8s linear infinite;
+  animation: wm-spin 1s linear infinite;
 }
 
 .wm-spinner::after {
@@ -866,7 +873,7 @@ html[data-theme="dark"] .wm-brand-logo {
 .wm-chevron {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
-  transition: transform 160ms var(--ds-ease-in-out);
+  transition: transform var(--wm-duration-control) var(--wm-ease-emphasized);
 }
 
 .wm-disclosure[open] > summary .wm-chevron {
@@ -930,13 +937,12 @@ html[data-theme="dark"] .wm-brand-logo {
 }
 
 .wm-dialog[open] {
-  animation: wm-dialog-in 160ms var(--ds-ease-in-out);
+  animation: wm-dialog-in var(--wm-duration-surface) var(--wm-ease-standard);
 }
 
 @keyframes wm-dialog-in {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.98);
   }
 }
 
@@ -1044,6 +1050,14 @@ html[data-theme="dark"] .wm-brand-logo {
   .wm-password-eye {
     width: 40px;
   }
+}
+
+/* 切入后台或隐藏容器暂停持续动画 */
+html[data-wm-motion-hidden] .wm-spinner,
+html[data-wm-motion-hidden] .wm-progress-fill,
+[hidden] .wm-spinner,
+[hidden] .wm-progress-fill {
+  animation-play-state: paused !important;
 }
 
 /* 减少动态效果完整降级 */

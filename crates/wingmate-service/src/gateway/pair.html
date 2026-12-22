@@ -87,6 +87,14 @@
       const hostPill = document.getElementById('host-pill');
       const hostName = document.getElementById('host-name');
       const hostKind = document.getElementById('host-kind');
+      const syncMotionVisibility = () => {
+        document.documentElement.toggleAttribute(
+          'data-wm-motion-hidden',
+          document.hidden,
+        );
+      };
+      document.addEventListener('visibilitychange', syncMotionVisibility);
+      syncMotionVisibility();
       const pairSpinner = document.getElementById('pair-spinner');
       const message = document.getElementById('message');
       const form = document.getElementById('codeForm');

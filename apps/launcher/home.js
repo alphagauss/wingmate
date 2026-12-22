@@ -1,3 +1,12 @@
+const syncMotionVisibility = () => {
+  document.documentElement.toggleAttribute(
+    'data-wm-motion-hidden',
+    document.hidden,
+  );
+};
+document.addEventListener('visibilitychange', syncMotionVisibility);
+syncMotionVisibility();
+
 const card = document.getElementById('launcher-card');
 const statusBadge = document.getElementById('status-badge');
 const progress = document.getElementById('progress');

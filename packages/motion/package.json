@@ -1,0 +1,20 @@
+{
+  "name": "@wingmate/motion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./core.d.ts",
+      "default": "./core.js"
+    },
+    "./react": {
+      "types": "./react.d.ts",
+      "default": "./react.js"
+    },
+    "./motion.css": "./motion.css"
+  },
+  "scripts": {
+    "test": "node --test motion.test.mjs"
+  }
+}

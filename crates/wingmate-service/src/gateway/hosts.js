@@ -1,3 +1,12 @@
+const syncMotionVisibility = () => {
+  document.documentElement.toggleAttribute(
+    'data-wm-motion-hidden',
+    document.hidden,
+  );
+};
+document.addEventListener('visibilitychange', syncMotionVisibility);
+syncMotionVisibility();
+
 const selectorPath = '/_wingmate/hosts';
 const connectPath = '/_wingmate/host-connect';
 const pendingKey = 'wingmate-host-request';
