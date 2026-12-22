@@ -3,7 +3,15 @@ import { statisticsPath } from '../types.ts';
 import type { Statistics } from '../types.ts';
 import { StatisticsIcon } from './controls.tsx';
 import type { ButtonComponent } from './controls.tsx';
-import { ContentReveal, LayoutFlow, useMotionVisibility } from './motion.tsx';
+import {
+  ErrorHistoryButton,
+  ErrorHost,
+  ErrorNotice,
+  errorOptions,
+  normalizeError,
+  parseResponseError,
+} from './errors.tsx';
+import { LayoutFlow, useMotionVisibility } from './motion.tsx';
 import { useCachedScroll, useCachedState } from './view-cache.ts';
 
 export function App({
@@ -26,7 +34,12 @@ export function App({
       }
     | undefined
   >('editor.result', undefined);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{
+    id: string;
+    title: string;
+    cause: unknown;
+  } | null>(null);
+  const errorSeq = useRef(0);
   const [pending, setPending] = useState(false);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
@@ -37,7 +50,7 @@ export function App({
     const controller = new AbortController();
     request.current = controller;
     setPending(true);
-    setError('');
+    setError(null);
     try {
       const response = await fetch(statisticsPath, {
         method: 'POST',
@@ -45,12 +58,20 @@ export function App({
         body: JSON.stringify({ text }),
         signal: controller.signal,
       });
+      if (!response.ok) {
+        throw await parseResponseError(response, '统计失败');
+      }
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '统计失败');
       setResult({ statistics: data, text });
     } catch (cause) {
-      if (!controller.signal.aborted)
-        setError(cause instanceof Error ? cause.message : '统计失败');
+      if (!controller.signal.aborted) {
+        errorSeq.current += 1;
+        setError({
+          id: `demo:submit:${errorSeq.current}`,
+          title: normalizeError(cause).message,
+          cause,
+        });
+      }
     } finally {
       if (!controller.signal.aborted) setPending(false);
     }
@@ -69,11 +90,14 @@ export function App({
               <p>快速了解一段文本的字数与结构</p>
             </div>
           </div>
-          {openDetails && (
-            <Button variant="outline" size="sm" onClick={openDetails}>
-              插件详情
-            </Button>
-          )}
+          <div className="plugin-demo-header-actions">
+            <ErrorHistoryButton />
+            {openDetails && (
+              <Button variant="outline" size="sm" onClick={openDetails}>
+                插件详情
+              </Button>
+            )}
+          </div>
         </header>
         <form
           className="plugin-demo-editor"
@@ -88,7 +112,10 @@ export function App({
             id="plugin-demo-text"
             value={text}
             maxLength={100_000}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              if (error) setError(null);
+            }}
             rows={8}
             placeholder="在这里输入或粘贴文本…"
             spellCheck={false}
@@ -100,13 +127,14 @@ export function App({
             </Button>
           </div>
         </form>
-        <ContentReveal open={Boolean(error)}>
-          {error && (
-            <p className="plugin-demo-error" role="alert">
-              {error}
-            </p>
-          )}
-        </ContentReveal>
+        <ErrorNotice
+          active={Boolean(error)}
+          identity={error?.id}
+          title={error?.title ?? ''}
+          options={error ? errorOptions(error.cause, '文本统计') : undefined}
+          mode="both"
+          dismissible
+        />
         <section
           className="plugin-demo-results"
           aria-label="统计结果"
@@ -160,6 +188,7 @@ export function App({
           字符按 Unicode 码点计数，空文本为零行。
         </p>
       </LayoutFlow>
+      <ErrorHost />
     </div>
   );
 }

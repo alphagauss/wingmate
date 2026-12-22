@@ -2,6 +2,7 @@ import React from 'react';
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
 import { App } from '../ui/App.tsx';
 import { StatisticsIcon } from '../ui/controls.tsx';
+import { createErrorCenter, ErrorProvider } from '../ui/errors.tsx';
 import styles from '../ui/styles.css';
 import { createViewCache, ViewCacheProvider } from '../ui/view-cache.ts';
 import { pluginName } from '../types.ts';
@@ -29,19 +30,25 @@ type Context = {
 
 export function apply(ctx: Context) {
   const viewCache = createViewCache();
-  ctx.effect?.(() => () => viewCache.clear());
+  const errorCenter = createErrorCenter();
+  ctx.effect?.(() => () => {
+    viewCache.clear();
+    errorCenter.clearErrors();
+  });
 
   function Page() {
     const navigation = ctx.get('pluginNavigation');
     return (
       <ViewCacheProvider cache={viewCache}>
-        <style>{styles}</style>
-        <App
-          Button={Button}
-          openDetails={
-            navigation ? () => navigation.openBundle(name) : undefined
-          }
-        />
+        <ErrorProvider center={errorCenter}>
+          <style>{styles}</style>
+          <App
+            Button={Button}
+            openDetails={
+              navigation ? () => navigation.openBundle(name) : undefined
+            }
+          />
+        </ErrorProvider>
       </ViewCacheProvider>
     );
   }

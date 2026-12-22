@@ -15,6 +15,12 @@ export function analyze(input: unknown) {
   return countText(input.text);
 }
 
+function errorEnvelope(code: string, message: string) {
+  return JSON.stringify({
+    error: { code, message, details: null, fields: [] },
+  });
+}
+
 export async function handleStatistics(
   req: IncomingMessage,
   res: ServerResponse,
@@ -24,7 +30,7 @@ export async function handleStatistics(
   if (req.method !== 'POST') {
     res
       .writeHead(405, { Allow: 'POST' })
-      .end(JSON.stringify({ error: '请使用 POST' }));
+      .end(errorEnvelope('method_not_allowed', '请使用 POST'));
     return;
   }
   try {
@@ -33,7 +39,7 @@ export async function handleStatistics(
     for await (const chunk of req) {
       size += chunk.length;
       if (size > 500_000) {
-        res.writeHead(413).end(JSON.stringify({ error: '请求过大' }));
+        res.writeHead(413).end(errorEnvelope('payload_too_large', '请求过大'));
         return;
       }
       chunks.push(Buffer.from(chunk));
@@ -43,9 +49,10 @@ export async function handleStatistics(
   } catch (error) {
     res.writeHead(400);
     res.end(
-      JSON.stringify({
-        error: error instanceof Error ? error.message : '请求无效',
-      }),
+      errorEnvelope(
+        'validation_error',
+        error instanceof Error ? error.message : '请求无效',
+      ),
     );
   }
 }
