@@ -15,6 +15,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Join, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
+use wingmate_launcher::errors::ErrorInfo;
 
 fn command() -> Command {
     let mut command = Command::new("wsl.exe");
@@ -51,7 +52,7 @@ pub(super) async fn list_wsl(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     instance: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     if !cfg!(windows) {
         return Ok(Vec::new());
@@ -61,11 +62,14 @@ pub(super) async fn list_wsl(
         command().args(["--list", "--quiet"]).output(),
     )
     .await
-    .map_err(|_| "列出 WSL 发行版超时".to_owned())?
-    .map_err(|error| format!("无法运行 WSL：{error}"))?;
+    .map_err(|_| ErrorInfo::new("timeout", "列出 WSL 发行版超时"))?
+    .map_err(|error| ErrorInfo::new("desktop_error", &format!("无法运行 WSL：{error}")))?;
     if !output.status.success() {
         let details = decode(&output.stderr);
-        return Err(format!("无法读取 WSL 发行版。{}", details.trim()));
+        return Err(ErrorInfo::new(
+            "desktop_error",
+            &format!("无法读取 WSL 发行版。{}", details.trim()),
+        ));
     }
     Ok(decode(&output.stdout)
         .lines()
@@ -448,7 +452,7 @@ pub(super) async fn check_wsl_update(
     executable: Option<String>,
     progress_id: Option<u32>,
     instance: Option<String>,
-) -> Result<remote_install::UpdateCheck, String> {
+) -> Result<remote_install::UpdateCheck, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     validate_distro(&distro, executable.as_deref()).map_err(|error| error.to_string())?;
     let (attempt, job) = remote::Attempt::transport(
@@ -494,7 +498,9 @@ pub(super) async fn check_wsl_update(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }
 
 #[tauri::command]
@@ -506,7 +512,7 @@ pub(super) async fn update_wsl(
     approved: remote_install::Offer,
     progress_id: Option<u32>,
     instance: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     validate_distro(&distro, executable.as_deref()).map_err(|error| error.to_string())?;
     let (attempt, job) = remote::Attempt::transport(
@@ -560,7 +566,9 @@ pub(super) async fn update_wsl(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }
 
 #[tauri::command]
@@ -572,7 +580,7 @@ pub(super) async fn connect_wsl(
     approved: Option<remote_install::Offer>,
     progress_id: Option<u32>,
     instance: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let installing = approved.is_some();
     let operation = if installing {
@@ -692,5 +700,7 @@ pub(super) async fn connect_wsl(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }

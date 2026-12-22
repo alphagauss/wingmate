@@ -20,7 +20,10 @@ use tauri::{
     Webview, WebviewBuilder, WebviewUrl, Window,
 };
 use tokio_util::sync::CancellationToken;
-use wingmate_launcher::service::{self, ShareCommand, ShareStatus};
+use wingmate_launcher::{
+    errors::ErrorInfo,
+    service::{self, ShareCommand, ShareStatus},
+};
 
 #[cfg(windows)]
 #[path = "remote_cookie.rs"]
@@ -140,13 +143,13 @@ pub(super) async fn connection_history(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     instance: Option<String>,
-) -> Result<Vec<SavedHost>, String> {
+) -> Result<Vec<SavedHost>, ErrorInfo> {
     authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     tauri::async_runtime::spawn_blocking(move || read_history(&home))
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("无法读取最近连接：{error:#}"))
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
+        .map_err(|error| ErrorInfo::from_error(&error.context("无法读取最近连接"), "desktop_error"))
 }
 
 #[tauri::command]
@@ -155,7 +158,7 @@ pub(super) async fn forget_host(
     desktop: State<'_, Arc<Desktop>>,
     key: String,
     instance: Option<String>,
-) -> Result<Vec<SavedHost>, String> {
+) -> Result<Vec<SavedHost>, ErrorInfo> {
     authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     let updated = tauri::async_runtime::spawn_blocking(move || {
@@ -165,8 +168,8 @@ pub(super) async fn forget_host(
         })
     })
     .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| format!("无法移除主机：{error:#}"))?;
+    .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
+    .map_err(|error| ErrorInfo::from_error(&error.context("无法移除主机"), "desktop_error"))?;
     connection_panel::records_changed(&webview, &desktop);
     Ok(updated)
 }
@@ -177,13 +180,15 @@ pub(super) async fn probe_host_routes(
     desktop: State<'_, Arc<Desktop>>,
     host_id: String,
     instance: Option<String>,
-) -> Result<Vec<routes::RouteProbe>, String> {
+) -> Result<Vec<routes::RouteProbe>, ErrorInfo> {
     authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || read_history(&home))
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("无法读取最近连接：{error:#}"))?
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
+        .map_err(|error| {
+            ErrorInfo::from_error(&error.context("无法读取最近连接"), "desktop_error")
+        })?
         .into_iter()
         .find(|host| host.host_id == host_id);
     let Some(saved) = saved else {
@@ -198,7 +203,7 @@ pub(super) async fn scan_lan(
     desktop: State<'_, Arc<Desktop>>,
     scan: u32,
     instance: Option<String>,
-) -> Result<Option<bool>, String> {
+) -> Result<Option<bool>, ErrorInfo> {
     authorized(&webview, &desktop, instance.as_deref())?;
     let saved = read_history(&desktop.home)
         .unwrap_or_default()
@@ -218,7 +223,7 @@ pub(super) async fn scan_lan(
     });
     let result = tokio::select! {
         _ = cancelled => Ok(None),
-        result = lan::scan(&webview, &desktop, saved, scan, instance.as_deref()) => result.map(Some).map_err(|error| error.to_string()),
+        result = lan::scan(&webview, &desktop, saved, scan, instance.as_deref()) => result.map(Some).map_err(|error| ErrorInfo::from_error(&error, "desktop_error")),
     };
     cancel_scan(&desktop, webview.label(), Some(scan));
     result
@@ -242,7 +247,7 @@ pub(super) fn cancel_lan_scan(
     desktop: State<'_, Arc<Desktop>>,
     scan: u32,
     instance: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     authorized(&webview, &desktop, instance.as_deref())?;
     cancel_scan(&desktop, webview.label(), Some(scan));
     Ok(())
@@ -680,7 +685,7 @@ pub(super) fn transport_status(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     instance: Option<String>,
-) -> Result<Option<TransportSnapshot>, String> {
+) -> Result<Option<TransportSnapshot>, ErrorInfo> {
     authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
     Ok(current_transport_snapshot(&desktop))
 }
@@ -691,7 +696,7 @@ pub(super) async fn enter_ready_transport(
     desktop: State<'_, Arc<Desktop>>,
     job_id: Option<u64>,
     instance: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
     let app = webview.app_handle().clone();
     let desktop = desktop.inner().clone();
@@ -745,7 +750,7 @@ pub(super) async fn enter_ready_transport(
         }
         Err(error) => {
             job.finish_failed(error.clone(), error == "连接已取消");
-            Err(error)
+            Err(ErrorInfo::from(error))
         }
     }
 }
@@ -757,7 +762,7 @@ pub(super) fn cancel_transport_connection(
     id: Option<u32>,
     job_id: Option<u64>,
     instance: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     authorized_transport_observer(&webview, &desktop, instance.as_deref())?;
     cancel_transport(webview.app_handle(), &desktop, webview.label(), id, job_id);
     Ok(())
@@ -1696,7 +1701,7 @@ pub(super) async fn connect_remote(
     expected_host_id: Option<String>,
     mode: Option<WebChoice>,
     instance: Option<String>,
-) -> Result<ConnectionReply, String> {
+) -> Result<ConnectionReply, ErrorInfo> {
     let attempt = Attempt::start(&webview, &desktop, instance.as_deref())?;
     let manual = mode == Some(WebChoice::Manual);
     let mut candidates = if manual {
@@ -2047,13 +2052,15 @@ pub(super) async fn open_workbench(
 pub(super) fn return_local(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-) -> Result<(), String> {
-    let source = webview.url().map_err(|error| error.to_string())?;
+) -> Result<(), ErrorInfo> {
+    let source = webview
+        .url()
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?;
     let local = connection_panel::local_entry(&webview, &desktop).is_ok();
     let main = webview
         .app_handle()
         .get_webview(&desktop.window_label)
-        .ok_or("主窗口已关闭")?;
+        .ok_or_else(|| ErrorInfo::new("conflict", "主窗口已关闭"))?;
     let remote = {
         let mut current = desktop.connection.lock().unwrap();
         if !local
@@ -2062,7 +2069,7 @@ pub(super) fn return_local(
                     && remote.origin == source.origin().ascii_serialization()
             })
         {
-            return Err("此页面不能退出远程工作台".into());
+            return Err(ErrorInfo::new("forbidden", "此页面不能退出远程工作台"));
         }
         let Some(remote) = current.remote.take() else {
             return Ok(());
@@ -2089,7 +2096,7 @@ pub(super) async fn local_share(
     desktop: State<'_, Arc<Desktop>>,
     command: ShareCommand,
     instance: Option<String>,
-) -> Result<LocalShareStatus, String> {
+) -> Result<LocalShareStatus, ErrorInfo> {
     if connection_panel::local_panel(&webview, &desktop).is_err() {
         if matches!(
             command,
@@ -2097,7 +2104,10 @@ pub(super) async fn local_share(
                 | ShareCommand::LanPasswordReveal
                 | ShareCommand::LanPasswordDisable
         ) {
-            return Err("请在本机连接浮窗的「局域网」管理密码".into());
+            return Err(ErrorInfo::new(
+                "forbidden",
+                "请在本机连接浮窗的「局域网」管理密码",
+            ));
         }
         connection_panel::workspace_source(
             &webview,
@@ -2125,8 +2135,8 @@ pub(super) async fn local_share(
         })
     })
     .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| format!("{error:#}"))
+    .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
+    .map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
 }
 
 #[cfg(test)]

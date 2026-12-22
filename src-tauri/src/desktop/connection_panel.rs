@@ -6,6 +6,7 @@ use std::sync::{
 use tauri::{
     webview::WebviewBuilder, AppHandle, Manager, PhysicalPosition, State, Webview, WebviewUrl,
 };
+use wingmate_launcher::errors::{safe_text, ErrorInfo};
 
 const PREFIX: &str = "wingmate-connections-";
 
@@ -299,18 +300,68 @@ pub(super) async fn open_connections(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     anchor: Option<Anchor>,
-) -> Result<(), String> {
-    open(&webview, &desktop, anchor)
+) -> Result<(), ErrorInfo> {
+    open(&webview, &desktop, anchor).map_err(ErrorInfo::from)
 }
 
 #[tauri::command]
 pub(super) fn close_connections(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     let panel = local_panel(&webview, &desktop)?;
-    close_panel(&panel, &desktop).map_err(|error| error.to_string())?;
+    close_panel(&panel, &desktop)
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?;
     restore_workbench_focus(webview.app_handle(), &desktop);
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct MainErrorReport {
+    title: String,
+    source: Option<String>,
+    identity: Option<String>,
+    details: Option<String>,
+    code: Option<String>,
+    #[serde(default = "default_overlay")]
+    overlay: bool,
+}
+
+fn default_overlay() -> bool {
+    true
+}
+
+#[tauri::command]
+pub(super) fn report_main_error(
+    webview: Webview,
+    desktop: State<'_, Arc<Desktop>>,
+    report: MainErrorReport,
+) -> Result<(), ErrorInfo> {
+    let _panel = local_panel(&webview, &desktop)?;
+    let Some(main) = webview.app_handle().get_webview(&desktop.window_label) else {
+        return Ok(());
+    };
+    if local_entry(&main, &desktop).is_err() {
+        return Ok(());
+    }
+    let title = safe_text(&report.title)
+        .lines()
+        .next()
+        .unwrap_or("操作失败")
+        .chars()
+        .take(500)
+        .collect::<String>();
+    let payload = serde_json::json!({
+        "title": title,
+        "source": report.source.as_deref().map(safe_text).filter(|value| !value.is_empty()),
+        "identity": report.identity.as_deref().map(|value| value.chars().take(160).collect::<String>()).filter(|value| !value.is_empty()),
+        "details": report.details.as_deref().map(safe_text).filter(|value| !value.is_empty()),
+        "code": report.code.as_deref().map(|value| value.chars().take(64).collect::<String>()).filter(|value| !value.is_empty()),
+        "overlay": report.overlay,
+    });
+    let _ = main.eval(format!(
+        "window.dispatchEvent(new CustomEvent('wingmate:error-report', {{ detail: {payload} }}));"
+    ));
     Ok(())
 }
 
@@ -318,33 +369,36 @@ pub(super) fn close_connections(
 pub(super) fn open_tunnel_settings(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     let panel = local_panel(&webview, &desktop)?;
     let main = webview
         .app_handle()
         .get_webview(&desktop.window_label)
-        .ok_or("主窗口已关闭")?;
+        .ok_or_else(|| ErrorInfo::new("conflict", "主窗口已关闭"))?;
     let origin = desktop
         .connection
         .lock()
         .unwrap()
         .workspace()
         .map(|workspace| workspace.origin.clone())
-        .ok_or("请先启动本机 DSH，再配置具名隧道")?;
+        .ok_or_else(|| ErrorInfo::new("conflict", "请先启动本机 DSH，再配置具名隧道"))?;
     if main
         .url()
-        .map_err(|error| error.to_string())?
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
         .origin()
         .ascii_serialization()
         != origin
     {
-        return Err("请先打开本机工作台，再配置具名隧道".into());
+        return Err(ErrorInfo::new(
+            "conflict",
+            "请先打开本机工作台，再配置具名隧道",
+        ));
     }
     super::remote::return_local(main.clone(), desktop.clone())?;
     main.eval(format!(
         "if (location.origin === {} && window.__WINGMATE_BACKEND__) window.dispatchEvent(new Event('wingmate:tunnel-settings'));",
         serde_json::json!(origin)
-    )).map_err(|error| error.to_string())?;
+    )).map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?;
     let _ = close_panel(&panel, &desktop);
     Ok(())
 }

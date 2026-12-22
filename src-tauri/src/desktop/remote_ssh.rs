@@ -19,6 +19,7 @@ use std::{
 };
 use tauri::{Manager, State, Webview};
 use tokio_util::sync::CancellationToken;
+use wingmate_launcher::errors::ErrorInfo;
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -625,7 +626,7 @@ pub(super) async fn check_ssh_update(
     desktop: State<'_, Arc<Desktop>>,
     request: ConnectRequest,
     instance: Option<String>,
-) -> Result<CheckReply, String> {
+) -> Result<CheckReply, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let (target, credential) =
         resolve_target(&desktop, request.target, request.profile_id.as_deref()).await?;
@@ -694,7 +695,9 @@ pub(super) async fn check_ssh_update(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }
 
 #[tauri::command]
@@ -703,7 +706,7 @@ pub(super) async fn update_ssh(
     desktop: State<'_, Arc<Desktop>>,
     request: ConnectRequest,
     instance: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let offer = request.approved.ok_or("请先检查更新并确认版本")?;
     let (mut target, credential) =
@@ -802,7 +805,9 @@ pub(super) async fn update_ssh(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }
 
 #[tauri::command]
@@ -811,7 +816,7 @@ pub(super) async fn connect_ssh(
     desktop: State<'_, Arc<Desktop>>,
     request: ConnectRequest,
     instance: Option<String>,
-) -> Result<Reply, String> {
+) -> Result<Reply, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let (target, credential) =
         resolve_target(&desktop, request.target, request.profile_id.as_deref()).await?;
@@ -964,7 +969,9 @@ pub(super) async fn connect_ssh(
         };
         let _ = reply_tx.send(reply);
     });
-    reply_rx.await.map_err(|_| "连接已取消".to_owned())?
+    Ok(reply_rx
+        .await
+        .map_err(|_| ErrorInfo::new("cancelled", "连接已取消"))??)
 }
 
 #[cfg(test)]

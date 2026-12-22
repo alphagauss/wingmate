@@ -2,7 +2,10 @@ use super::Desktop;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, Url, Webview, WebviewWindow};
 use tokio::sync::{Mutex, MutexGuard};
-use wingmate_launcher::integration::{dsh_command as cli, login_startup as startup};
+use wingmate_launcher::{
+    errors::ErrorInfo,
+    integration::{dsh_command as cli, login_startup as startup},
+};
 
 const DEFAULT_PICKER_TITLE: &str = "选择工作区目录";
 
@@ -17,7 +20,7 @@ pub(super) async fn pick_workspace_directory(
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     title: Option<String>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     desktop
         .connection
@@ -51,7 +54,7 @@ pub(super) async fn pick_workspace_directory(
         .map(|path| {
             path.into_os_string()
                 .into_string()
-                .map_err(|_| "所选目录路径包含无法识别的字符".to_owned())
+                .map_err(|_| ErrorInfo::new("invalid_path", "所选目录路径包含无法识别的字符"))
         })
         .transpose()
 }
@@ -153,7 +156,7 @@ pub(super) fn open_dsh_home(
     webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     let path = desktop
         .connection
@@ -163,8 +166,10 @@ pub(super) fn open_dsh_home(
         .dsh_home
         .clone()
         .filter(|path| path.is_absolute() && path.is_dir())
-        .ok_or("DSH 数据目录不存在或不可用")?;
-    open::that(path).map_err(|error| format!("无法打开 DSH 数据目录：{error}"))
+        .ok_or_else(|| ErrorInfo::new("not_found", "DSH 数据目录不存在或不可用"))?;
+    open::that(path).map_err(|error| {
+        ErrorInfo::new("desktop_error", &format!("无法打开 DSH 数据目录：{error}"))
+    })
 }
 
 #[tauri::command]
@@ -173,14 +178,14 @@ pub(super) fn login_startup(
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     enabled: Option<bool>,
-) -> Result<startup::Status, String> {
+) -> Result<startup::Status, ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     desktop
         .connection
         .lock()
         .unwrap()
         .connected_workspace(&url, &instance)?;
-    startup::configure(enabled).map_err(|error| format!("无法访问登录启动项：{error:#}"))
+    startup::configure(enabled).map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
 }
 
 #[tauri::command]
@@ -189,7 +194,7 @@ pub(super) async fn dsh_command(
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     enabled: Option<bool>,
-) -> Result<cli::Status, String> {
+) -> Result<cli::Status, ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     let state = desktop
         .connection
@@ -200,8 +205,8 @@ pub(super) async fn dsh_command(
     let home = desktop.home.clone();
     tauri::async_runtime::spawn_blocking(move || cli::configure(&home, Some(state), enabled))
         .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| format!("无法配置终端命令：{error:#}"))
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?
+        .map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
 }
 
 pub(super) fn authorize(app: &AppHandle, origin: &str) -> tauri::Result<()> {

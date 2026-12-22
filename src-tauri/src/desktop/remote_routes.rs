@@ -81,7 +81,7 @@ impl Monitor {
 pub(in crate::desktop) fn remote_network_changed(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     connection_panel::local_entry(&webview, &desktop)?;
     if let Some(remote) = desktop.connection.lock().unwrap().remote.as_mut() {
         let monitor = &mut remote.monitor;
@@ -519,20 +519,23 @@ pub(in crate::desktop) async fn switch_remote_route(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     expected: String,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     connection_panel::local_entry(&webview, &desktop)?;
     let (view, host, route) = {
         let current = desktop.connection.lock().unwrap();
-        let remote = current.remote.as_ref().ok_or("远程工作台已关闭")?;
+        let remote = current
+            .remote
+            .as_ref()
+            .ok_or_else(|| ErrorInfo::new("conflict", "远程工作台已关闭"))?;
         let route = remote
             .monitor
             .offer
             .clone()
             .filter(|route| route.origin == expected)
-            .ok_or("可切换的入口已变化")?;
+            .ok_or_else(|| ErrorInfo::new("conflict", "可切换的入口已变化"))?;
         (remote.view.clone(), remote.host_id.clone(), route)
     };
-    switch(&view, &route, &host, true, false).await
+    Ok(switch(&view, &route, &host, true, false).await?)
 }
 
 // A failed route subscription alone cannot establish that the active workbench was lost.

@@ -17,6 +17,7 @@ mod runtime;
 pub mod service;
 mod toolchains;
 pub use runtime::{directory, REVISION as RUNTIME_REVISION};
+pub use wingmate_service::errors;
 pub const IS_DEV: bool = !cfg!(any(feature = "bundled-runtime", feature = "release-client"));
 
 #[cfg(feature = "desktop")]

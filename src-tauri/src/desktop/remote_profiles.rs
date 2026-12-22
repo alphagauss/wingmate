@@ -146,15 +146,17 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| format!("无法处理连接记录：{error:#}"))
 }
 
+use wingmate_launcher::errors::ErrorInfo;
+
 #[tauri::command]
 pub(super) async fn transport_profiles(
     webview: Webview,
     desktop: State<'_, Arc<Desktop>>,
     instance: Option<String>,
-) -> Result<Profiles, String> {
+) -> Result<Profiles, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
-    blocking(move || Profiles::read(&home)).await
+    Ok(blocking(move || Profiles::read(&home)).await?)
 }
 
 #[tauri::command]
@@ -165,9 +167,11 @@ pub(super) async fn save_ssh_profile(
     label: String,
     mut target: Target,
     instance: Option<String>,
-) -> Result<Profiles, String> {
+) -> Result<Profiles, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
-    target.validate().map_err(|error| error.to_string())?;
+    target
+        .validate()
+        .map_err(|error| ErrorInfo::new("validation_error", &error.to_string()))?;
     let home = desktop.home.clone();
     let updated = blocking(move || {
         let label = label.trim().to_owned();
@@ -214,7 +218,7 @@ pub(super) async fn delete_ssh_profile(
     desktop: State<'_, Arc<Desktop>>,
     id: String,
     instance: Option<String>,
-) -> Result<Profiles, String> {
+) -> Result<Profiles, ErrorInfo> {
     remote::authorized(&webview, &desktop, instance.as_deref())?;
     let home = desktop.home.clone();
     let updated = blocking(move || {

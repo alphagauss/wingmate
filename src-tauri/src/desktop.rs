@@ -26,6 +26,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 use wingmate_launcher::{
+    errors::ErrorInfo,
     service::{self, HostStatus, RestartTarget, Snapshot, StartupStage},
     RUNTIME_REVISION,
 };
@@ -528,25 +529,29 @@ fn home_backend(
     action: String,
     expected: Option<RestartTarget>,
     blocked: Option<service::ToolchainBusy>,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     if !desktop
         .main_url(&webview)
         .is_ok_and(|url| desktop.page.is_home(&url))
     {
-        return Err("此操作只能在 Wingmate 首页执行".into());
+        return Err(ErrorInfo::new(
+            "forbidden",
+            "此操作只能在 Wingmate 首页执行",
+        ));
     }
     let mut current = desktop.connection.lock().unwrap();
     if current.busy || current.exit_pending {
-        return Err("后台操作正在进行".into());
+        return Err(ErrorInfo::new("conflict", "后台操作正在进行"));
     }
     let app = webview.app_handle();
     let operation = match action.as_str() {
         "start" => Operation::Start,
         "force-toolchain" => {
-            let target = expected.ok_or("缺少待更新后台的身份")?;
+            let target = expected
+                .ok_or_else(|| ErrorInfo::new("invalid_request", "缺少待更新后台的身份"))?;
             let blocked = blocked
                 .filter(|blocked| desktop.page.confirms_toolchain(&target, blocked))
-                .ok_or("占用进程已变化，请重新确认")?;
+                .ok_or_else(|| ErrorInfo::new("conflict", "占用进程已变化，请重新确认"))?;
             Operation::Update(Some(target), Some(blocked))
         }
         "retry-reopen" if matches!(current.view, View::ReopenFailed) => {
@@ -554,7 +559,7 @@ fn home_backend(
         }
         "continue" | "restart" | "update-desktop" => {
             let View::UpdateAvailable(target) = &current.view else {
-                return Err("没有待切换的后台，请重新连接".into());
+                return Err(ErrorInfo::new("conflict", "没有待切换的后台，请重新连接"));
             };
             match action.as_str() {
                 "continue" => Operation::Continue(target.clone()),
@@ -562,10 +567,10 @@ fn home_backend(
                     Operation::Update(expected, None)
                 }
                 "update-desktop" if target.is_none() => Operation::Update(None, None),
-                _ => return Err("待更新组件已变化，请重新确认".into()),
+                _ => return Err(ErrorInfo::new("conflict", "待更新组件已变化，请重新确认")),
             }
         }
-        _ => return Err("未知的后台操作".into()),
+        _ => return Err(ErrorInfo::new("invalid_request", "未知的后台操作")),
     };
     current.begin_operation();
     drop(current);
@@ -579,7 +584,7 @@ fn manage_backend(
     desktop: tauri::State<'_, Arc<Desktop>>,
     action: String,
     instance: String,
-) -> Result<(), String> {
+) -> Result<(), ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     let mut current = desktop.connection.lock().unwrap();
     let state = current.connected_workspace(&url, &instance)?;
@@ -592,17 +597,22 @@ fn manage_backend(
                 && !current.service_update
                 && state.runtime_revision == desktop.runtime_revision
             {
-                return Err("没有待切换的后台组件".into());
+                return Err(ErrorInfo::new("conflict", "没有待切换的后台组件"));
             }
             Operation::Update(
-                Some(current.last.clone().ok_or("后台实例不可用，请重新连接")?),
+                Some(
+                    current
+                        .last
+                        .clone()
+                        .ok_or_else(|| ErrorInfo::new("conflict", "后台实例不可用，请重新连接"))?,
+                ),
                 None,
             )
         }
-        _ => return Err("未知的后台操作".into()),
+        _ => return Err(ErrorInfo::new("invalid_request", "未知的后台操作")),
     };
     if !current.begin_operation() {
-        return Err("后台操作正在进行".into());
+        return Err(ErrorInfo::new("conflict", "后台操作正在进行"));
     }
     drop(current);
     desktop
@@ -623,6 +633,7 @@ macro_rules! desktop_commands {
             titlebar::window_chrome,
             connection_panel::open_connections,
             connection_panel::close_connections,
+            connection_panel::report_main_error,
             remote::connect_remote,
             remote::routes::remote_network_changed,
             remote::routes::switch_remote_route,

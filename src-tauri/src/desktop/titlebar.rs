@@ -303,6 +303,8 @@ pub(super) enum Theme {
     Dark,
 }
 
+use wingmate_launcher::errors::ErrorInfo;
+
 #[tauri::command]
 pub(super) fn window_chrome(
     webview: Webview,
@@ -310,8 +312,10 @@ pub(super) fn window_chrome(
     action: Action,
     instance: Option<String>,
     navigation: u32,
-) -> Result<bool, String> {
-    let url = webview.url().map_err(|error| error.to_string())?;
+) -> Result<bool, ErrorInfo> {
+    let url = webview
+        .url()
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))?;
     if !WEB_TITLEBAR
         || webview.label() != desktop.window_label
         || !desktop.connection.lock().unwrap().titlebar.allows(
@@ -320,7 +324,10 @@ pub(super) fn window_chrome(
             navigation,
         )
     {
-        return Err("此页面不能操作 Wingmate 主窗口".into());
+        return Err(ErrorInfo::new(
+            "forbidden",
+            "此页面不能操作 Wingmate 主窗口",
+        ));
     }
     let window = webview.window();
     let result: tauri::Result<()> = match action {
@@ -340,7 +347,7 @@ pub(super) fn window_chrome(
                 }
                 Ok(maximized)
             };
-            return ready().map_err(|error| error.to_string());
+            return ready().map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()));
         }
         Action::Fallback => {
             desktop.connection.lock().unwrap().titlebar.ready = false;
@@ -377,7 +384,7 @@ pub(super) fn window_chrome(
             return window
                 .start_dragging()
                 .map(|()| false)
-                .map_err(|error| error.to_string());
+                .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()));
         }
         Action::Minimize => window.minimize(),
         Action::ToggleMaximize if window.is_maximized().unwrap_or(false) => window.unmaximize(),
@@ -386,12 +393,12 @@ pub(super) fn window_chrome(
             return window
                 .close()
                 .map(|()| false)
-                .map_err(|error| error.to_string())
+                .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))
         }
     };
     result
         .and_then(|()| window.is_maximized())
-        .map_err(|error| error.to_string())
+        .map_err(|error| ErrorInfo::new("desktop_error", &error.to_string()))
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]

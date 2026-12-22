@@ -3,7 +3,7 @@ mod password;
 mod proxy;
 mod routes;
 
-use crate::{engine, host, network, tunnel};
+use crate::{engine, errors::ErrorInfo, host, network, tunnel};
 use anyhow::{Context, Result};
 use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, Limited};
 use hyper::{
@@ -1972,10 +1972,9 @@ impl Gateway {
                 "devices": status.devices,
                 "current_device_id": current,
             })),
-            Ok(Err(error)) => content(
+            Ok(Err(error)) => error_response(
                 StatusCode::CONFLICT,
-                "text/plain; charset=utf-8",
-                Bytes::from(error.to_string()),
+                ErrorInfo::from_error(&error, "conflict"),
             ),
             Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "无法管理分享"),
         }
@@ -2140,10 +2139,9 @@ impl Gateway {
         .await;
         match result {
             Ok(Ok(())) => response(StatusCode::ACCEPTED, ""),
-            Ok(Err(error)) => content(
+            Ok(Err(error)) => error_response(
                 StatusCode::CONFLICT,
-                "text/plain; charset=utf-8",
-                Bytes::from(error.to_string()),
+                ErrorInfo::from_error(&error, "conflict"),
             ),
             Err(_) => response(StatusCode::INTERNAL_SERVER_ERROR, "主机更新未启动"),
         }
@@ -2664,7 +2662,15 @@ fn json(value: serde_json::Value) -> Response<Body> {
     )
 }
 
+fn error_response(status: StatusCode, info: ErrorInfo) -> Response<Body> {
+    let body = serde_json::to_vec(&info.envelope()).expect("ErrorEnvelope must serialize");
+    content(status, "application/json; charset=utf-8", Bytes::from(body))
+}
+
 fn response(status: StatusCode, text: &'static str) -> Response<Body> {
+    if status.is_client_error() || status.is_server_error() {
+        return error_response(status, ErrorInfo::from_status(status.as_u16(), text));
+    }
     content(
         status,
         "text/plain; charset=utf-8",
@@ -2832,6 +2838,42 @@ mod tests {
         assert!(loaded.sessions.is_empty());
         let reloaded = Auth::load(home.path())?;
         assert!(reloaded.device_keys.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn error_responses_use_structured_json_envelope() -> Result<()> {
+        let unauthorized = response(StatusCode::UNAUTHORIZED, "");
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            unauthorized.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json; charset=utf-8"
+        );
+        let body = unauthorized.into_body().collect().await?.to_bytes();
+        let envelope: crate::errors::ErrorEnvelope = serde_json::from_slice(&body)?;
+        assert_eq!(envelope.error.code, "unauthorized");
+        assert_eq!(envelope.error.message, "配对会话已失效");
+        assert!(envelope.error.fields.is_empty());
+
+        let conflict = error_response(
+            StatusCode::CONFLICT,
+            ErrorInfo::new("conflict", "操作冲突\nBearer super-secret"),
+        );
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let body = conflict.into_body().collect().await?.to_bytes();
+        let envelope: crate::errors::ErrorEnvelope = serde_json::from_slice(&body)?;
+        assert_eq!(envelope.error.code, "conflict");
+        assert_eq!(envelope.error.message, "操作冲突");
+        assert!(!envelope
+            .error
+            .details
+            .as_deref()
+            .unwrap_or("")
+            .contains("super-secret"));
+
+        let empty = response(StatusCode::NO_CONTENT, "");
+        assert_eq!(empty.status(), StatusCode::NO_CONTENT);
+        assert!(empty.into_body().collect().await?.to_bytes().is_empty());
         Ok(())
     }
 }
