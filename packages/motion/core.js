@@ -105,18 +105,77 @@ export function installMotionVisibility(doc = globalThis.document) {
   };
 }
 
-/** 读取最近滚动容器的内视口底边（不含下边框），避免边界 0.5px 误差触发滚动条。 */
-export function readScrollViewportBottom(element, win = globalThis.window) {
+function isScrollableOverflow(value) {
+  return value === 'auto' || value === 'scroll' || value === 'overlay';
+}
+
+/** 查找最近滚动容器：优先显式标记的 [data-scroll-viewport]，否则向上查找实际滚动祖先。 */
+export function findScrollContainer(element, win = globalThis.window) {
+  if (!element) return null;
+  const marked = element.closest?.('[data-scroll-viewport]');
+  if (marked) return marked;
+  if (!win || typeof win.getComputedStyle !== 'function') return null;
+  let current = element.parentElement;
+  while (current && current !== element.ownerDocument?.documentElement) {
+    const style = win.getComputedStyle(current);
+    if (
+      isScrollableOverflow(style.overflowY) ||
+      isScrollableOverflow(style.overflowX)
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function readScrollViewportBounds(element, win = globalThis.window) {
+  const viewportWidth = win?.innerWidth ?? 0;
   const viewportHeight = win?.innerHeight ?? 0;
-  const scroll = element?.closest?.('[data-scroll-viewport]');
+  const scroll = findScrollContainer(element, win);
   const scrollRect = scroll?.getBoundingClientRect?.();
-  if (!scrollRect) return viewportHeight;
+  if (!scrollRect) {
+    return {
+      top: 0,
+      bottom: viewportHeight,
+      left: 0,
+      right: viewportWidth,
+    };
+  }
+  const clientTop = typeof scroll.clientTop === 'number' ? scroll.clientTop : 0;
+  const clientLeft =
+    typeof scroll.clientLeft === 'number' ? scroll.clientLeft : 0;
   const clientHeight =
     typeof scroll.clientHeight === 'number'
       ? scroll.clientHeight
       : scrollRect.height;
-  const clientTop = typeof scroll.clientTop === 'number' ? scroll.clientTop : 0;
-  return Math.min(viewportHeight, scrollRect.top + clientTop + clientHeight);
+  const clientWidth =
+    typeof scroll.clientWidth === 'number'
+      ? scroll.clientWidth
+      : scrollRect.width;
+  return {
+    top: Math.max(0, scrollRect.top + clientTop),
+    bottom: Math.min(viewportHeight, scrollRect.top + clientTop + clientHeight),
+    left: Math.max(0, scrollRect.left + clientLeft),
+    right: Math.min(viewportWidth, scrollRect.left + clientLeft + clientWidth),
+  };
+}
+
+function isAncestorScrollTarget(target, element) {
+  if (!target || !element) return false;
+  if (target === globalThis.window || target === globalThis.document) {
+    return true;
+  }
+  return (
+    target !== element &&
+    typeof target.contains === 'function' &&
+    target.contains(element)
+  );
+}
+
+/** 读取最近滚动容器的内视口底边（不含下边框），避免边界 0.5px 误差触发滚动条。 */
+export function readScrollViewportBottom(element, win = globalThis.window) {
+  return readScrollViewportBounds(element, win).bottom;
 }
 
 function buildSurfaceTransform(offsetY, scale) {
@@ -336,14 +395,8 @@ export class LayoutMotion {
     }
 
     const origin = root.getBoundingClientRect();
-    const viewport = root
-      .closest('[data-scroll-viewport]')
-      ?.getBoundingClientRect();
-    const top = Math.max(0, viewport?.top ?? 0);
-    const bottom = Math.min(
-      window.innerHeight,
-      viewport?.bottom ?? window.innerHeight,
-    );
+    const bounds = readScrollViewportBounds(root);
+    const { top, bottom, right } = bounds;
 
     // 先读取旧动画的实时视觉坐标，再取消会话；新布局已提交，旧坐标仍在 boxes 中。
     const changes = [];
@@ -405,18 +458,24 @@ export class LayoutMotion {
           { translate: `0px ${item.toY}px` },
         ]);
         const maxY = Math.max(item.fromY, item.toY);
+        const visualBottom = origin.top + item.box.top + item.box.height + maxY;
         if (
           maxY > 0.5 &&
           Number.isFinite(rootHeight) &&
-          item.box.top + item.box.height + maxY > rootHeight - 0.5
+          item.box.top + item.box.height + maxY > rootHeight - 0.5 &&
+          Number.isFinite(bottom) &&
+          visualBottom > bottom - 0.5
         ) {
           clipsY = true;
         }
         const maxX = Math.max(item.fromX, 0);
+        const visualRight = origin.left + item.box.left + item.box.width + maxX;
         if (
           maxX > 0.5 &&
           Number.isFinite(rootWidth) &&
-          item.box.left + item.box.width + maxX > rootWidth - 0.5
+          item.box.left + item.box.width + maxX > rootWidth - 0.5 &&
+          Number.isFinite(right) &&
+          visualRight > right - 0.5
         ) {
           clipsX = true;
         }
@@ -443,6 +502,10 @@ export class LayoutMotion {
     motion.start();
   };
 
+  onScroll = (event) => {
+    if (isAncestorScrollTarget(event?.target, this.root)) this.reset();
+  };
+
   connect(root) {
     this.root = root;
     this.reset();
@@ -453,13 +516,13 @@ export class LayoutMotion {
         this.observer.observe(element, { box: 'border-box' });
       }
     }
-    window.addEventListener('scroll', this.reset, true);
+    window.addEventListener('scroll', this.onScroll, true);
     window.addEventListener('resize', this.reset);
     document.addEventListener('visibilitychange', this.reset);
     return () => {
       this.observer?.disconnect();
       this.observer = null;
-      window.removeEventListener('scroll', this.reset, true);
+      window.removeEventListener('scroll', this.onScroll, true);
       window.removeEventListener('resize', this.reset);
       document.removeEventListener('visibilitychange', this.reset);
       this.reset();
@@ -506,11 +569,7 @@ export function attachLayoutFlow(root, options = {}) {
   const disconnect = layout.connect(root);
   const observer =
     typeof MutationObserver === 'function' ? new MutationObserver(sync) : null;
-  observer?.observe(root, {
-    childList: true,
-    attributes: true,
-    attributeFilter: ['class', 'style', 'hidden'],
-  });
+  observer?.observe(root, { childList: true });
   return () => {
     observer?.disconnect();
     disconnect();
@@ -618,6 +677,9 @@ export function createContentReveal(shell, viewport, content, options = {}) {
     }
 
     const finish = () => session.finish();
+    const onScroll = (event) => {
+      if (isAncestorScrollTarget(event?.target, shell)) finish();
+    };
     const observer =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
@@ -631,11 +693,11 @@ export function createContentReveal(shell, viewport, content, options = {}) {
         : null;
     observer?.observe(shell);
     observer?.observe(content);
-    window.addEventListener('scroll', finish, true);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', finish);
     session.cleanup(() => {
       observer?.disconnect();
-      window.removeEventListener('scroll', finish, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', finish);
     });
     session.start();

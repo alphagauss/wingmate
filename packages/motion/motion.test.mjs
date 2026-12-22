@@ -268,7 +268,7 @@ test('LayoutMotion computes horizontal and vertical deltas with offset coordinat
   assert.equal(layout.measure().size, 0);
 });
 
-test('LayoutMotion temporarily clips overflow during shrink translation and restores on finish', () => {
+test('LayoutMotion clips only when overflowing scroll container and ignores unrelated scroll events', () => {
   const prevWindow = globalThis.window;
   const prevDocument = globalThis.document;
   const prevGetComputedStyle = globalThis.getComputedStyle;
@@ -277,11 +277,14 @@ test('LayoutMotion temporarily clips overflow during shrink translation and rest
     const mq = createFakeMediaQuery(false);
     globalThis.document = doc;
     globalThis.window = {
+      innerWidth: 1024,
       innerHeight: 600,
       matchMedia: () => mq,
       getComputedStyle: () => ({
         translate: 'none',
         scale: 'none',
+        overflowY: 'visible',
+        overflowX: 'visible',
         getPropertyValue: () => '',
       }),
     };
@@ -290,6 +293,7 @@ test('LayoutMotion temporarily clips overflow during shrink translation and rest
     const rootStyle = createFakeStyle();
     let rootHeight = 280;
     let childTop = 180;
+    let scrollHeight = 560;
     const animations = [];
     const child = {
       offsetLeft: 0,
@@ -301,10 +305,34 @@ test('LayoutMotion temporarily clips overflow during shrink translation and rest
       getClientRects: () => [{}],
       querySelector: () => null,
       animate(_frames, _opts) {
-        const anim = { onfinish: null, oncancel: null, cancel() {} };
+        const anim = {
+          cancelled: false,
+          onfinish: null,
+          oncancel: null,
+          cancel() {
+            this.cancelled = true;
+          },
+        };
         animations.push(anim);
         return anim;
       },
+    };
+    const scrollViewport = {
+      clientTop: 0,
+      clientLeft: 0,
+      clientWidth: 360,
+      get clientHeight() {
+        return scrollHeight;
+      },
+      getBoundingClientRect: () => ({
+        top: 40,
+        left: 0,
+        bottom: 40 + scrollHeight,
+        right: 360,
+        width: 360,
+        height: scrollHeight,
+      }),
+      contains: (node) => node === root || node === child,
     };
     const root = {
       style: rootStyle,
@@ -314,8 +342,14 @@ test('LayoutMotion temporarily clips overflow during shrink translation and rest
       },
       contains: (node) => node === child,
       getClientRects: () => [{}],
-      getBoundingClientRect: () => ({ top: 40, bottom: 40 + rootHeight }),
-      closest: () => null,
+      getBoundingClientRect: () => ({
+        top: 40,
+        left: 0,
+        bottom: 40 + rootHeight,
+        right: 320,
+      }),
+      closest: (selector) =>
+        selector === '[data-scroll-viewport]' ? scrollViewport : null,
     };
     child.offsetParent = root;
 
@@ -325,16 +359,35 @@ test('LayoutMotion temporarily clips overflow during shrink translation and rest
     layout.boxes = layout.measure();
     layout.width = root.clientWidth;
 
-    // 模拟下拉列表收起：容器缩矮 100px，下方块上移 100px，补位时临时向下 translate +100px
+    // 1. 滚动容器内尚有充足空白（560px > 260px），收缩补位不应裁剪卡片
     rootHeight = 180;
     childTop = 80;
     layout.update();
-
     assert.equal(animations.length, 1);
+    assert.equal(rootStyle.getPropertyValue('overflow-y'), '');
+
+    // 无关元素滚动不应打断当前动画
+    layout.onScroll({ target: { contains: () => false } });
+    assert.equal(animations[0].cancelled, false);
+
+    // 祖先滚动容器滚动时应立即收尾
+    layout.onScroll({ target: scrollViewport });
+    assert.equal(animations[0].cancelled, true);
+
+    // 2. 自适应高度浮窗紧包内容（scrollHeight = 190px < 视觉底边 260px），应临时施加 overflow-y: clip
+    rootHeight = 280;
+    childTop = 180;
+    layout.boxes = layout.measure();
+    rootHeight = 180;
+    childTop = 80;
+    scrollHeight = 190;
+    layout.update();
+
+    assert.equal(animations.length, 2);
     assert.equal(rootStyle.getPropertyValue('overflow-y'), 'clip');
     assert.equal(rootStyle.getPropertyValue('overflow-x'), '');
 
-    animations[0].onfinish();
+    animations[1].onfinish();
     assert.equal(rootStyle.getPropertyValue('overflow-y'), '');
   } finally {
     globalThis.window = prevWindow;

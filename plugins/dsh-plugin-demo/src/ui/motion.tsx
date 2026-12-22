@@ -228,6 +228,69 @@ export class Motion {
 
 type Box = { left: number; top: number; width: number; height: number };
 
+function isScrollableOverflow(value: string): boolean {
+  return value === 'auto' || value === 'scroll' || value === 'overlay';
+}
+
+function findScrollContainer(element: Element | null): HTMLElement | null {
+  if (!element) return null;
+  const marked = element.closest<HTMLElement>('[data-scroll-viewport]');
+  if (marked) return marked;
+  if (typeof window === 'undefined' || typeof getComputedStyle !== 'function') {
+    return null;
+  }
+  let current = element.parentElement;
+  while (current && current !== element.ownerDocument?.documentElement) {
+    const style = getComputedStyle(current);
+    if (
+      isScrollableOverflow(style.overflowY) ||
+      isScrollableOverflow(style.overflowX)
+    ) {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function readScrollViewportBounds(element: Element | null) {
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 0;
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const scroll = findScrollContainer(element);
+  const scrollRect = scroll?.getBoundingClientRect();
+  if (!scroll || !scrollRect) {
+    return { top: 0, bottom: viewportHeight, left: 0, right: viewportWidth };
+  }
+  const clientTop = typeof scroll.clientTop === 'number' ? scroll.clientTop : 0;
+  const clientLeft =
+    typeof scroll.clientLeft === 'number' ? scroll.clientLeft : 0;
+  const clientHeight =
+    typeof scroll.clientHeight === 'number'
+      ? scroll.clientHeight
+      : scrollRect.height;
+  const clientWidth =
+    typeof scroll.clientWidth === 'number'
+      ? scroll.clientWidth
+      : scrollRect.width;
+  return {
+    top: Math.max(0, scrollRect.top + clientTop),
+    bottom: Math.min(viewportHeight, scrollRect.top + clientTop + clientHeight),
+    left: Math.max(0, scrollRect.left + clientLeft),
+    right: Math.min(viewportWidth, scrollRect.left + clientLeft + clientWidth),
+  };
+}
+
+function isAncestorScrollTarget(
+  target: EventTarget | null,
+  element: Element | null,
+): boolean {
+  if (!target || !element) return false;
+  if (target === window || target === document) return true;
+  return (
+    target instanceof Node && target !== element && target.contains(element)
+  );
+}
+
 function parsePair(raw: string, fallback: number): [number, number] {
   if (!raw || raw === 'none') return [fallback, fallback];
   const parts = raw.trim().split(/\s+/);
@@ -334,14 +397,7 @@ class LayoutMotion {
       return;
     }
     const origin = root.getBoundingClientRect();
-    const viewport = root
-      .closest<HTMLElement>('[data-scroll-viewport]')
-      ?.getBoundingClientRect();
-    const top = Math.max(0, viewport?.top ?? 0);
-    const bottom = Math.min(
-      window.innerHeight,
-      viewport?.bottom ?? window.innerHeight,
-    );
+    const { top, bottom, right } = readScrollViewportBounds(root);
     const changes: Array<{
       element: HTMLElement;
       box: Box;
@@ -388,18 +444,24 @@ class LayoutMotion {
           { translate: `0px ${toY}px` },
         ]);
         const maxY = Math.max(fromY, toY);
+        const visualBottom = origin.top + box.top + box.height + maxY;
         if (
           maxY > 0.5 &&
           Number.isFinite(rootHeight) &&
-          box.top + box.height + maxY > rootHeight - 0.5
+          box.top + box.height + maxY > rootHeight - 0.5 &&
+          Number.isFinite(bottom) &&
+          visualBottom > bottom - 0.5
         ) {
           clipsY = true;
         }
         const maxX = Math.max(fromX, 0);
+        const visualRight = origin.left + box.left + box.width + maxX;
         if (
           maxX > 0.5 &&
           Number.isFinite(rootWidth) &&
-          box.left + box.width + maxX > rootWidth - 0.5
+          box.left + box.width + maxX > rootWidth - 0.5 &&
+          Number.isFinite(right) &&
+          visualRight > right - 0.5
         ) {
           clipsX = true;
         }
@@ -412,6 +474,10 @@ class LayoutMotion {
     motion.start();
   };
 
+  private onScroll = (event: Event) => {
+    if (isAncestorScrollTarget(event.target, this.root)) this.reset();
+  };
+
   connect(root: HTMLElement) {
     this.root = root;
     this.reset();
@@ -422,13 +488,13 @@ class LayoutMotion {
         this.observer.observe(element, { box: 'border-box' });
       }
     }
-    window.addEventListener('scroll', this.reset, true);
+    window.addEventListener('scroll', this.onScroll, true);
     window.addEventListener('resize', this.reset);
     document.addEventListener('visibilitychange', this.reset);
     return () => {
       this.observer?.disconnect();
       this.observer = null;
-      window.removeEventListener('scroll', this.reset, true);
+      window.removeEventListener('scroll', this.onScroll, true);
       window.removeEventListener('resize', this.reset);
       document.removeEventListener('visibilitychange', this.reset);
       this.reset();
@@ -482,11 +548,7 @@ export function LayoutFlow({
       typeof MutationObserver === 'function'
         ? new MutationObserver(sync)
         : null;
-    observer?.observe(element, {
-      childList: true,
-      attributes: true,
-      attributeFilter: ['class', 'style', 'hidden'],
-    });
+    observer?.observe(element, { childList: true });
     return () => {
       observer?.disconnect();
       disconnect();
@@ -587,16 +649,7 @@ export class ContentReveal extends Component<
     const height = content.getBoundingClientRect().height;
     const width = shell.getBoundingClientRect().width;
     const toHeight = this.props.open ? height : 0;
-    const scroll = shell.closest<HTMLElement>('[data-scroll-viewport]');
-    const scrollRect = scroll?.getBoundingClientRect();
-    const scrollBottom = scrollRect
-      ? scrollRect.top +
-        (typeof scroll?.clientTop === 'number' ? scroll.clientTop : 0) +
-        (typeof scroll?.clientHeight === 'number'
-          ? scroll.clientHeight
-          : scrollRect.height)
-      : window.innerHeight;
-    const bottom = Math.min(window.innerHeight, scrollBottom);
+    const bottom = readScrollViewportBounds(shell).bottom;
     const visibleHeight = Math.min(
       Math.max(snapshot.contentHeight, height),
       Math.max(0, bottom - shell.getBoundingClientRect().top),
@@ -627,6 +680,9 @@ export class ContentReveal extends Component<
       ]);
     }
     const finish = () => motion.finish();
+    const onScroll = (event: Event) => {
+      if (isAncestorScrollTarget(event.target, shell)) finish();
+    };
     const observer =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver(() => {
@@ -640,11 +696,11 @@ export class ContentReveal extends Component<
         : null;
     observer?.observe(shell);
     observer?.observe(content);
-    window.addEventListener('scroll', finish, true);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', finish);
     motion.cleanup(() => {
       observer?.disconnect();
-      window.removeEventListener('scroll', finish, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', finish);
     });
     motion.start();

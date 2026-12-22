@@ -226,6 +226,19 @@ export function createMotionComponents(react) {
             }
 
             const finish = () => motion.finish();
+            const onScroll = (event) => {
+              const target = event?.target;
+              if (
+                target === window ||
+                target === document ||
+                (target &&
+                  target !== shell &&
+                  typeof target.contains === 'function' &&
+                  target.contains(shell))
+              ) {
+                finish();
+              }
+            };
             const observer =
               typeof ResizeObserver === 'function'
                 ? new ResizeObserver(() => {
@@ -242,11 +255,11 @@ export function createMotionComponents(react) {
                 : null;
             observer?.observe(shell);
             observer?.observe(content);
-            window.addEventListener('scroll', finish, true);
+            window.addEventListener('scroll', onScroll, true);
             window.addEventListener('resize', finish);
             motion.cleanup(() => {
               observer?.disconnect();
-              window.removeEventListener('scroll', finish, true);
+              window.removeEventListener('scroll', onScroll, true);
               window.removeEventListener('resize', finish);
             });
             motion.start();

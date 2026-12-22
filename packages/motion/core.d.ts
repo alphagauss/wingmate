@@ -33,6 +33,11 @@ export declare function readMotionEasing(
 
 export declare function installMotionVisibility(doc?: Document): () => void;
 
+export declare function findScrollContainer(
+  element: Element | null | undefined,
+  win?: Window,
+): HTMLElement | null;
+
 export declare function readScrollViewportBottom(
   element: Element | null | undefined,
   win?: Window,

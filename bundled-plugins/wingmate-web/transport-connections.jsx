@@ -42,6 +42,7 @@ const progressEvent = 'wingmate:transport-progress';
 const stateEvent = 'wingmate:transport-state';
 const recordsEvent = 'wingmate:connection-records';
 const sshProfilesCacheKey = 'connections.sshProfiles';
+const wslStateCacheKey = 'connections.wslState';
 let sequence = 0;
 
 function address({ username, host, port }) {
@@ -1962,62 +1963,90 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
   }
 
   function WslConnections({ bridge, onBusy, busy: parentBusy = false }) {
-    const [distros, setDistros] = useState([]);
-    const [stored, setStored] = useState(null);
-    const [distro, setDistro] = useState('');
-    const [executable, setExecutable] = useState('');
-    const [status, setStatus] = useState('');
+    const cached = viewCache.get(wslStateCacheKey);
+    const [distros, setDistros] = useState(() => cached?.distros ?? []);
+    const [stored, setStored] = useState(() => cached?.stored ?? null);
+    const [distro, setDistro] = useState(() => cached?.distro ?? '');
+    const [executable, setExecutable] = useState(
+      () => cached?.executable ?? '',
+    );
+    const [status, setStatus] = useState(() =>
+      cached
+        ? !cached.distros.length
+          ? '请先在 Windows 中安装 WSL 发行版'
+          : ''
+        : '正在读取 WSL 发行版…',
+    );
     const [error, setError] = useState('');
-    const [loading, setLoading] = useState(true);
+    const [loading, setLoading] = useState(() => !cached);
+    const [refreshToken, setRefreshToken] = useState(0);
     const [confirmation, setConfirmation] = useState(null);
     const [updateCheck, setUpdateCheck] = useState(null);
+    const distroRef = useRef(distro);
+    distroRef.current = distro;
+    const executableRef = useRef(executable);
+    executableRef.current = executable;
     const connection = useConnection(bridge, onBusy);
     const busy = Boolean(connection.progress || loading || parentBusy);
 
     useEffect(() => {
-      if (!loading) return;
       let current = true;
-      setError('');
-      setStatus('正在读取 WSL 发行版…');
+      const isManualRefresh = refreshToken > 0;
+      const hasCached = Boolean(viewCache.get(wslStateCacheKey));
+      if (isManualRefresh || !hasCached) {
+        setError('');
+        setLoading(true);
+        setStatus('正在读取 WSL 发行版…');
+      }
       Promise.all([bridge.listWsl(), bridge.transportProfiles()])
         .then(([items, { wsl }]) => {
           if (!current) return;
+          const prevDistro = distroRef.current;
           const preferred = items.includes(wsl?.distro)
             ? wsl.distro
             : (items[0] ?? '');
-          const next = distro
-            ? items.includes(distro)
-              ? distro
+          const next = prevDistro
+            ? items.includes(prevDistro)
+              ? prevDistro
               : ''
             : preferred;
+          const nextExecutable =
+            next !== prevDistro
+              ? next === wsl?.distro
+                ? (wsl.executable ?? '')
+                : ''
+              : executableRef.current;
+          viewCache.set(wslStateCacheKey, {
+            distros: items,
+            stored: wsl,
+            distro: next,
+            executable: nextExecutable,
+          });
           setDistros(items);
           setStored(wsl);
           setDistro(next);
-          if (next !== distro) {
-            setExecutable(next === wsl?.distro ? (wsl.executable ?? '') : '');
-          }
+          if (next !== prevDistro) setExecutable(nextExecutable);
+          setError('');
           setStatus(
             !items.length
               ? '请先在 Windows 中安装 WSL 发行版'
-              : distro && !next
+              : prevDistro && !next
                 ? '所选发行版已不可用，请重新选择'
                 : '',
           );
+          setLoading(false);
         })
         .catch((reason) => {
-          if (current) {
-            setError(errorMessageOf(reason));
-            setStatus('');
-            setDistros([]);
-          }
-        })
-        .finally(() => {
-          if (current) setLoading(false);
+          if (!current) return;
+          setError(errorMessageOf(reason));
+          setStatus('');
+          if (isManualRefresh || !hasCached) setDistros([]);
+          setLoading(false);
         });
       return () => {
         current = false;
       };
-    }, [bridge, loading, distro]);
+    }, [bridge, refreshToken]);
 
     async function connectWsl(approved) {
       if (busy || !distro) return;
@@ -2106,10 +2135,16 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
                   setConfirmation(null);
                   setUpdateCheck(null);
                   connection.reset();
+                  const nextExecutable =
+                    name === stored?.distro ? (stored.executable ?? '') : '';
                   setDistro(name);
-                  setExecutable(
-                    name === stored?.distro ? (stored.executable ?? '') : '',
-                  );
+                  setExecutable(nextExecutable);
+                  viewCache.set(wslStateCacheKey, {
+                    distros,
+                    stored,
+                    distro: name,
+                    executable: nextExecutable,
+                  });
                 }}
               />
             </div>
@@ -2122,7 +2157,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
               setConfirmation(null);
               setUpdateCheck(null);
               connection.reset();
-              setLoading(true);
+              setRefreshToken((token) => token + 1);
             }}
           >
             刷新发行版
