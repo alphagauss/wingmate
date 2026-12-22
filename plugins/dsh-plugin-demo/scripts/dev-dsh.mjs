@@ -57,7 +57,7 @@ async function publish() {
     headers: { 'Content-Type': 'application/json', Cookie: cookie },
     body: JSON.stringify({
       action: 'preview',
-      directory: join(root, '.dev/dsh'),
+      directory: root,
     }),
     signal: controller.signal,
   });
@@ -84,7 +84,7 @@ async function rebuild() {
     do {
       pending = false;
       try {
-        await buildPlugin(true);
+        await buildPlugin();
         await publish();
       } catch (error) {
         if (!controller.signal.aborted) console.error(error.message);

@@ -65,8 +65,8 @@ type DevtoolsCache = {
 };
 
 const outcomes: Record<string, string> = {
-  applied: '已安装并应用',
-  'restart-required': '已安装，重启 DSH 后生效',
+  applied: '已应用',
+  'restart-required': '需要重启 DSH，请检查操作结果',
   failed: '安装或加载失败',
   overridden: '已保存，但被其他配置覆盖',
   cancelled: '安装已取消',
@@ -75,7 +75,6 @@ const stages: Record<string, string> = {
   prepare: '检查项目',
   dependencies: '准备依赖',
   build: '编译',
-  pack: '打包',
   install: '安装',
 };
 
@@ -398,7 +397,7 @@ export function apply(ctx: Context) {
           </AnimatedRows>
         )}
         <p className="wingmate-devtools-hint">
-          源码修改不会自动替换已安装版本；移除并卸载会从当前环境卸载插件，但保留源码目录
+          插件直接加载源码目录中的编译产物，请保留该目录和运行依赖。移除并卸载会保留源码。
         </p>
         {busy && (
           <div className="wingmate-devtools-progress" role="status">
@@ -454,20 +453,16 @@ export function apply(ctx: Context) {
                       tone={
                         report.value.error
                           ? 'danger'
-                          : report.value.unchanged
-                            ? 'neutral'
-                            : report.value.result?.application === 'applied'
-                              ? 'success'
-                              : 'warning'
+                          : report.value.result?.application === 'applied'
+                            ? 'success'
+                            : 'warning'
                       }
                     >
                       {report.value.error
                         ? (stages[report.value.stage] || report.value.stage) +
                           '失败'
-                        : report.value.unchanged
-                          ? '内容未变化，无需更新'
-                          : outcomes[report.value.result?.application || ''] ||
-                            '请检查安装结果'}
+                        : outcomes[report.value.result?.application || ''] ||
+                          '请检查安装结果'}
                     </Tag>
                     <Button
                       size="sm"

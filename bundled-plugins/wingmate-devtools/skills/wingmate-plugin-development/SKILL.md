@@ -19,9 +19,9 @@ UI 写 TSX，算法和业务写 TS。ui、core、server 分别负责共用界面
 
 ## 开发与更新
 
-在项目目录执行 pnpm install --frozen-lockfile 准备依赖。修改依赖时同步更新本项目锁文件。pnpm dev 调试独立网页；pnpm build 生成正式产物；pnpm start 只运行成品。pnpm dev:dsh 只用于已启动的 Wingmate 开发后台，自动监听并使用 .dev/dsh 中的独立产物；不要将它指向日常使用环境。无需为了修改业务插件而重新编译 Wingmate。
+在项目目录执行 pnpm install --frozen-lockfile 准备依赖。修改依赖时同步更新本项目锁文件。pnpm dev 调试独立网页；pnpm build 生成正式产物；pnpm start 只运行成品。pnpm dev:dsh 只用于已启动的 Wingmate 开发后台，自动监听并写入同一个 dist 目录；不要将它指向日常使用环境。无需为了修改业务插件而重新编译 Wingmate。
 
-在当前 Wingmate 内，使用 wingmate_plugin 的 register 关联绝对源码目录，build 按包名构建并调用官方安装服务（构建时传入 `WINGMATE_BUILD_TARGET=dsh`，双模式插件可仅构建 DSH 相关产物以提速并减小归档体积）。list 查看关联，forget 只移除关联。普通插件启停或卸载继续使用 plugin_manager。界面中的“编译并更新”和工具执行同一逻辑；不要直接覆盖已安装文件。
+在当前 Wingmate 内，使用 wingmate_plugin 的 register 关联绝对源码目录，build 按包名构建，通过官方管理器链接项目根目录或重载已有链接，请保留项目和运行依赖。Wingmate 仅在安装依赖时传入 `WINGMATE_SKIP_PREPARE=1`，用于跳过 prepare 中的重复编译。模板的 build 同时生成 DSH 插件和独立网页版。list 查看关联，forget 只移除关联。普通插件启停或卸载继续使用 plugin_manager。界面中的“编译并更新”和工具执行同一逻辑；不要直接覆盖已安装文件。
 
 缺少开发辅助工具时，可以在工作区构建并打包，然后通过官方 plugin_manager 的 install_bundle 安装生成的 tgz；首次自举不依赖辅助插件已经安装。外部智能体可通过指向目标环境的 dsh plugin CLI 安装相同产物。不要手写 Profile 清单，也不要默认安装到另一个用户环境。
 

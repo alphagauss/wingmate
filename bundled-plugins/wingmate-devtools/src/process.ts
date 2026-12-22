@@ -15,8 +15,8 @@ export type Runner = (
   log: (chunk: string, stream?: 'stdout' | 'stderr') => void,
 ) => Promise<string>;
 
-export function packageCommand(name: 'npm' | 'pnpm'): Invocation {
-  const entry = name === 'npm' ? 'npm/bin/npm-cli.js' : 'pnpm/bin/pnpm.mjs';
+export function pnpmCommand(): Invocation {
+  const entry = 'pnpm/bin/pnpm.mjs';
   for (const bin of [
     dirname(process.execPath),
     ...(process.env.PATH || '').split(delimiter),
@@ -29,7 +29,7 @@ export function packageCommand(name: 'npm' | 'pnpm'): Invocation {
       if (existsSync(path)) return { command: process.execPath, args: [path] };
     }
   }
-  throw new Error('未找到 ' + name + '，请检查 Wingmate 随包工具或开发机安装');
+  throw new Error('未找到 pnpm，请检查 Wingmate 随包工具或开发机安装');
 }
 
 export const runCommand: Runner = async (

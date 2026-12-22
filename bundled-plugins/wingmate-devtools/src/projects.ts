@@ -6,12 +6,11 @@ import {
   rename,
   stat,
   writeFile,
-  mkdtemp,
   rm,
 } from 'node:fs/promises';
-import { basename, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { packageCommand, runCommand } from './process.ts';
+import { pnpmCommand, runCommand } from './process.ts';
 import type { Invocation, Runner } from './process.ts';
 
 export type Project = { name: string; directory: string };
@@ -55,8 +54,6 @@ export type BuildResult = {
   log: string;
   result?: Application;
   error?: string;
-  archive?: string;
-  unchanged?: boolean;
 };
 export type UninstallResult = {
   name: string;
@@ -206,6 +203,33 @@ export function createProjects({
     }
   }
 
+  async function applyLink(
+    name: string,
+    directory: string,
+    signal: AbortSignal,
+    preview = false,
+  ) {
+    const current = await findIndependentBundle(name);
+    const enabled = preview || (current?.enabled ?? true);
+    const linked =
+      current?.source?.startsWith('link:') &&
+      current.installed !== false &&
+      current.availability !== 'missing' &&
+      (await realpath(current.source.slice(5)).catch(() => undefined)) ===
+        directory;
+    signal.throwIfAborted();
+    if (linked) {
+      if (current?.error)
+        return { application: 'failed', error: current.error };
+      return manager.setBundleEnabled(name, enabled);
+    }
+    if (current && current.installed !== false) {
+      const removed = await manager.removeBundle(name);
+      if (removed.application !== 'applied') return removed;
+    }
+    return install('link:' + directory, enabled, signal);
+  }
+
   async function build(
     name: string,
     caller: AbortSignal,
@@ -230,7 +254,6 @@ export function createProjects({
           .at(-1) || '',
       );
     };
-    let temporary: string | undefined;
     try {
       const project = (await read()).find((item) => item.name === name);
       if (!project) throw new Error('请先关联插件源码目录');
@@ -238,11 +261,7 @@ export function createProjects({
       if (before.name !== name)
         throw new Error('源码包名已变化，请重新关联目录');
       await findIndependentBundle(before.name);
-      const pnpm = packageManager ?? packageCommand('pnpm');
-      const pnpmForBuild: Invocation = {
-        ...pnpm,
-        env: { ...pnpm.env, WINGMATE_BUILD_TARGET: 'dsh' },
-      };
+      const pnpm = packageManager ?? pnpmCommand();
       report.stage = 'dependencies';
       const locked = await stat(join(project.directory, 'pnpm-lock.yaml')).then(
         () => true,
@@ -266,7 +285,7 @@ export function createProjects({
             '\n',
         );
         await runner(
-          pnpmForBuild,
+          { ...pnpm, env: { ...pnpm.env, WINGMATE_SKIP_PREPARE: '1' } },
           ['install', ...(locked ? ['--frozen-lockfile'] : [])],
           project.directory,
           signal,
@@ -283,99 +302,19 @@ export function createProjects({
       }
       report.stage = 'build';
       log('\n编译插件：pnpm run build\n');
-      await runner(
-        pnpmForBuild,
-        ['run', 'build'],
-        project.directory,
-        signal,
-        log,
-      );
+      await runner(pnpm, ['run', 'build'], project.directory, signal, log);
       signal.throwIfAborted();
       const after = await readManifest(project.directory);
       if (after.name !== name || after.version !== before.version)
         throw new Error('构建期间包名或版本发生变化，请重新执行');
-      report.stage = 'pack';
-      log('\n打包插件：npm pack --ignore-scripts\n');
-      await mkdir(join(storage, 'packages'), { recursive: true });
-      temporary = await mkdtemp(join(storage, 'packages', '.pack-'));
-      let packOutput = '';
-      const output = await runner(
-        packageCommand('npm'),
-        ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary],
-        project.directory,
-        signal,
-        (chunk, stream) => {
-          if (stream === 'stderr') log(chunk);
-          else packOutput = (packOutput + chunk).slice(-32_768);
-        },
-      ).catch((error) => {
-        if (packOutput) log(packOutput);
-        throw error;
-      });
-      const packed = JSON.parse(output) as {
-        name: string;
-        version: string;
-        filename: string;
-      }[];
-      if (
-        packed.length !== 1 ||
-        packed[0].name !== name ||
-        packed[0].version !== before.version ||
-        basename(packed[0].filename) !== packed[0].filename
-      )
-        throw new Error('打包结果与项目声明不一致');
-      log('打包完成：' + packed[0].filename + '\n');
-      const source = join(temporary, packed[0].filename);
-      const hash = createHash('sha256')
-        .update(await readFile(source))
-        .digest('hex');
-      const archive = join(storage, 'packages', hash + '.tgz');
-      signal.throwIfAborted();
       report.stage = 'install';
-      const installed = await findIndependentBundle(name);
-      report.archive = archive;
-      let unchanged = false;
-      if (
-        installed?.installed === true &&
-        installed.availability === 'profile' &&
-        !installed.error &&
-        installed.source?.startsWith('file:') &&
-        isAbsolute(installed.source.slice(5))
-      ) {
-        const [currentPath, archivePath] = await Promise.all([
-          realpath(installed.source.slice(5)).catch(() => undefined),
-          realpath(archive).catch(() => undefined),
-        ]);
-        if (currentPath && currentPath === archivePath) {
-          // Check before moving: replacing the saved archive would hide corruption.
-          const content = await readFile(currentPath).catch(() => undefined);
-          unchanged =
-            content !== undefined &&
-            createHash('sha256').update(content).digest('hex') === hash;
-        }
-      }
-      signal.throwIfAborted();
-      if (unchanged) {
-        report.unchanged = true;
-        log('\n内容未变化，无需更新；保留当前插件的启停状态。\n');
-        return report;
-      }
-      await rename(source, archive);
-      log('\n正在通过 DSH 安装并应用插件…\n');
-      report.result = await install(
-        archive,
-        installed?.enabled ?? true,
-        signal,
-      );
+      log('\n正在通过 DSH 链接或重新加载项目…\n');
+      report.result = await applyLink(name, project.directory, signal);
       return report;
     } catch (error) {
       report.error = error instanceof Error ? error.message : String(error);
       return report;
     } finally {
-      if (temporary)
-        await rm(temporary, { recursive: true, force: true }).catch((error) =>
-          log('\n临时打包目录清理失败：' + error.message),
-        );
       running.delete(name);
     }
   }
@@ -429,21 +368,7 @@ export function createProjects({
         throw new Error('请输入开发产物目录的绝对路径');
       const resolved = await realpath(directory);
       const value = await readManifest(resolved, false);
-      const current = await findIndependentBundle(value.name);
-      const operation = (async () => {
-        if (
-          current?.source?.startsWith('link:') &&
-          (await realpath(current.source.slice(5)).catch(() => undefined)) ===
-            resolved
-        ) {
-          return manager.setBundleEnabled(value.name, true);
-        }
-        if (current) {
-          const removed = await manager.removeBundle(value.name);
-          if (removed.application !== 'applied') return removed;
-        }
-        return install('link:' + resolved, true, signal);
-      })();
+      const operation = applyLink(value.name, resolved, signal, true);
       pending.add(operation);
       try {
         return await operation;

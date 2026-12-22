@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { packageCommand, runCommand } from '../src/process.ts';
+import { pnpmCommand, runCommand } from '../src/process.ts';
 
 test('参数和带空格目录不经过 shell 拼接，保留退出错误与日志', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wingmate process '));
@@ -44,7 +44,7 @@ test('参数和带空格目录不经过 shell 拼接，保留退出错误与日�
   }
 });
 
-test('优先使用当前 Node 同目录的 npm 和 pnpm，覆盖 PATH 中的其他安装', async () => {
+test('优先使用当前 Node 同目录的 pnpm，覆盖 PATH 中的其他安装', async () => {
   const root = await mkdtemp(join(tmpdir(), 'wingmate toolchains '));
   const originalNode = Object.getOwnPropertyDescriptor(process, 'execPath')!;
   const originalPath = process.env.PATH;
@@ -59,24 +59,21 @@ test('优先使用当前 Node 同目录的 npm 和 pnpm，覆盖 PATH 中的其�
         ...originalNode,
         value: node,
       });
-      for (const name of ['npm', 'pnpm'] as const) {
-        const entry =
-          name === 'npm' ? 'npm/bin/npm-cli.js' : 'pnpm/bin/pnpm.mjs';
-        const local = join(
-          managed,
-          layout === 'windows' ? 'node_modules' : 'lib/node_modules',
-          entry,
-        );
-        const external = join(inherited, 'node_modules', entry);
-        for (const file of [local, external]) {
-          await mkdir(dirname(file), { recursive: true });
-          await writeFile(file, '');
-        }
-        assert.deepEqual(packageCommand(name), {
-          command: node,
-          args: [local],
-        });
+      const entry = 'pnpm/bin/pnpm.mjs';
+      const local = join(
+        managed,
+        layout === 'windows' ? 'node_modules' : 'lib/node_modules',
+        entry,
+      );
+      const external = join(inherited, 'node_modules', entry);
+      for (const file of [local, external]) {
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, '');
       }
+      assert.deepEqual(pnpmCommand(), {
+        command: node,
+        args: [local],
+      });
     }
   } finally {
     Object.defineProperty(process, 'execPath', originalNode);
