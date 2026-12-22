@@ -9,7 +9,11 @@ const assets = [
   ['../launcher/home.js', '_wingmate/home.js'],
   ['../launcher/shell.css', '_wingmate/shell.css'],
   ['../../packages/motion/core.js', '_wingmate/motion.js'],
+  ['../../packages/motion/core.js', '_wingmate/motion/core.js'],
   ['../../packages/motion/motion.css', '_wingmate/motion.css'],
+  ['../../packages/errors/core.js', '_wingmate/errors/core.js'],
+  ['../../packages/errors/dom.js', '_wingmate/errors/dom.js'],
+  ['../../packages/errors/errors.css', '_wingmate/errors/errors.css'],
   ['./connections.html', 'connections.html'],
   ['./connections.js', 'connections.js'],
   ['./transports.js', 'transports.js'],
@@ -21,7 +25,10 @@ function copyAsset([source, destination]) {
   return copyFile(new URL(source, import.meta.url), new URL(destination, dist));
 }
 
-await mkdir(new URL('_wingmate/', dist), { recursive: true });
+await Promise.all([
+  mkdir(new URL('_wingmate/motion/', dist), { recursive: true }),
+  mkdir(new URL('_wingmate/errors/', dist), { recursive: true }),
+]);
 if (process.argv.includes('--watch')) {
   const pending = new Set();
   let debounce;

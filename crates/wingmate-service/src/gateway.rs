@@ -1771,6 +1771,41 @@ impl Gateway {
                 Bytes::from_static(include_bytes!("../../../apps/launcher/shell.css")),
             );
         }
+        if request.method() == Method::GET && path == "/_wingmate/motion.css" {
+            return content(
+                StatusCode::OK,
+                "text/css; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../packages/motion/motion.css")),
+            );
+        }
+        if request.method() == Method::GET && path == "/_wingmate/motion/core.js" {
+            return content(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../packages/motion/core.js")),
+            );
+        }
+        if request.method() == Method::GET && path == "/_wingmate/errors/errors.css" {
+            return content(
+                StatusCode::OK,
+                "text/css; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../packages/errors/errors.css")),
+            );
+        }
+        if request.method() == Method::GET && path == "/_wingmate/errors/core.js" {
+            return content(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../packages/errors/core.js")),
+            );
+        }
+        if request.method() == Method::GET && path == "/_wingmate/errors/dom.js" {
+            return content(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from_static(include_bytes!("../../../packages/errors/dom.js")),
+            );
+        }
         if request.method() == Method::GET && path == "/_wingmate/logo.svg" {
             return content(
                 StatusCode::OK,
