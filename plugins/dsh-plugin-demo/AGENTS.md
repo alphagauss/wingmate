@@ -12,7 +12,7 @@ UI 使用 TSX，算法与业务使用 TS。ui 提供共用界面；core 只做�
 
 修改后执行 pnpm typecheck、pnpm test、pnpm build。检查打包文件包含声明的入口、补丁及展示资源。开发工具放在 devDependencies，普通运行只使用编译产物。不在加载插件时编译或监听源码。
 
-`pnpm build` 并行执行增量类型检查与产物打包，并与 `pnpm typecheck` 共用 `node_modules/.cache/typecheck.tsbuildinfo`（缓存位于忽略目录中，可随时重建）。Wingmate「编译并更新」与手动 `pnpm build` 都会生成 DSH 插件、独立服务和网页产物。Wingmate 只在安装依赖时传入 `WINGMATE_SKIP_PREPARE=1`，让 `prepare` 跳过重复构建。普通安装仍会执行构建。`pnpm dev:dsh` 监听时也同步输出两套产物，跳过类型检查。
+`pnpm build` 并行执行增量类型检查与产物打包，并与 `pnpm typecheck` 共用 `node_modules/.cache/typecheck.tsbuildinfo`（缓存位于忽略目录中，可随时重建）。使用当前环境的 pnpm 11，不在 package.json 固定精确版本。通过 `wingmate.reuseBuild` 允许 Wingmate 在源码、依赖和产物未变化时复用已应用的结果。若构建依赖外部文件或动态输入，请移除此声明。需要编译时，Wingmate「编译并更新」与手动 `pnpm build` 都会生成 DSH 插件、独立服务和网页产物。Wingmate 只在安装依赖时传入 `WINGMATE_SKIP_PREPARE=1`，让 `prepare` 跳过重复构建。普通安装仍会执行构建。`pnpm dev:dsh` 监听时也同步输出两套产物，跳过类型检查。
 
 ## DSH 接入
 

@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { executeOperation } from '../src/operations.ts';
 import { createProjects } from '../src/projects.ts';
 import type { Application, BuildResult, Manager } from '../src/projects.ts';
 import type { Runner } from '../src/process.ts';
 
-async function fixture() {
+async function fixture(reuseBuild = false) {
   const root = await mkdtemp(join(tmpdir(), 'wingmate-devtools-'));
   const directory = join(root, 'source with spaces');
   await mkdir(directory);
@@ -16,6 +17,7 @@ async function fixture() {
     JSON.stringify({
       name: 'test-demo',
       version: '1.0.0',
+      wingmate: { reuseBuild },
       scripts: { build: 'node build.mjs' },
       dsh: { bundle: { patch: './cordis.patch.yml' } },
     }),
@@ -252,6 +254,7 @@ test('构建失败和取消均不触碰已安装版本', async () => {
     );
     assert.match(result.error!, /构建错误/);
     assert.equal(result.stage, 'build');
+    assert.match(result.log, /编译插件：\d+ ms[\s\S]*总耗时：\d+ ms/);
     assert.equal(f.installs.length, 0);
     const controller = new AbortController();
     controller.abort(new Error('cancelled'));
@@ -581,6 +584,98 @@ test('依赖未变化时在当前会话跳过重复 pnpm install，依赖变化�
       calls.map((c) => c.args[0]),
       ['install', 'run'],
     );
+  } finally {
+    await f.close();
+  }
+});
+
+async function cachedFixture() {
+  const f = await fixture(true);
+  const file = (path: string) => join(f.directory, path);
+  await mkdir(file('node_modules/.pnpm'), { recursive: true });
+  await writeFile(file('node_modules/.pnpm/lock.yaml'), 'lock');
+  await writeFile(file('node_modules/.modules.yaml'), 'modules');
+  await mkdir(file('dist'));
+  await writeFile(file('dist/client.js'), 'client');
+  const service = createProjects(f);
+  await service.register(f.directory);
+  const build = () => service.build('test-demo', new AbortController().signal);
+  return { ...f, file, service, build };
+}
+
+test('同一链接复用已应用的构建，输入、产物和依赖变化时重新编译', async () => {
+  const f = await cachedFixture();
+  try {
+    const first = await f.build();
+    assert.equal(first.result?.application, 'applied');
+    assert.match(
+      first.log,
+      /检查项目：\d+ ms[\s\S]*检查安装状态：\d+ ms[\s\S]*应用插件：\d+ ms/,
+    );
+    f.commands.length = 0;
+    const hit = await f.build();
+    assert.equal(hit.unchanged, true);
+    assert.match(hit.log, /无需更新[\s\S]*总耗时：\d+ ms/);
+    assert.deepEqual(f.commands, []);
+    assert.deepEqual(f.reloads, []);
+    for (const path of [
+      'entry.ts',
+      'entry.ts',
+      'dist/client.js',
+      'node_modules/.modules.yaml',
+    ]) {
+      await writeFile(f.file(path), String(f.reloads.length));
+      assert.equal((await f.build()).result?.application, 'applied');
+      assert.equal((await f.build()).unchanged, true);
+    }
+    assert.equal(f.reloads.length, 4);
+    await rm(f.file('dist/client.js'));
+    assert.equal((await f.build()).unchanged, undefined);
+    assert.equal((await f.build()).unchanged, undefined);
+  } finally {
+    await f.close();
+  }
+});
+
+test('强制重编、链接丢失或上次应用失败不能命中构建缓存', async () => {
+  const f = await cachedFixture();
+  try {
+    await f.build();
+    const signal = new AbortController().signal;
+    await executeOperation(
+      f.service,
+      { action: 'build', name: 'test-demo', force: true },
+      signal,
+    );
+    assert.deepEqual(f.reloads, [false]);
+    f.manager.setBundleEnabled = async () => ({ application: 'failed' });
+    assert.equal(
+      (await f.service.build('test-demo', signal, true)).result?.application,
+      'failed',
+    );
+    assert.equal((await f.build()).result?.application, 'failed');
+    f.manager.setBundleEnabled = async () => ({ application: 'applied' });
+    await f.build();
+    f.manager.listBundles = async () => [];
+    assert.equal((await f.build()).unchanged, undefined);
+    assert.equal(f.installs.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('应用期间被替换的产物不能作为本次编译结果复用', async () => {
+  const f = await cachedFixture();
+  try {
+    const install = f.manager.installBundle;
+    f.manager.installBundle = async (path, options) => {
+      const result = await install(path, options);
+      await writeFile(f.file('dist/client.js'), 'external build');
+      return result;
+    };
+    assert.equal((await f.build()).result?.application, 'applied');
+    assert.equal((await f.build()).result?.application, 'applied');
+    assert.deepEqual(f.reloads, [false]);
   } finally {
     await f.close();
   }

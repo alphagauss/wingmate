@@ -6,7 +6,9 @@
 
 源码关联按当前 DSH Profile 保存到 wingmate-devtools/sources.json。DSH 通过 link: 指向项目根目录，直接加载项目编译产物。请保留项目目录及运行依赖。移动项目后需要重新关联。界面「移除并卸载」会先卸载当前环境中的插件再移除关联；`wingmate_plugin` 工具的 `forget` 仍仅移除关联。两者都不删除源码或用户数据。随包插件由 Wingmate 发行更新，此入口只管理独立插件。
 
-每次更新先准备依赖，再执行项目的 build，类型检查由项目决定。锁文件存在时使用冻结安装；同一运行周期内，若 `pnpm-lock.yaml`、`node_modules/.pnpm/lock.yaml`、`node_modules/.modules.yaml` 与 `package.json` 依赖声明均匹配上次已校验快照，则跳过重复的 `pnpm install`。仅在执行 `pnpm install` 时传入 `WINGMATE_SKIP_PREPARE=1`，插件可在 `prepare` 中据此跳过重复编译。随后按项目原有的 `pnpm run build` 构建，不指定构建目标。trading 和 demo 会同时生成 DSH 插件和独立网页版。编译失败不调用安装。包安装和激活失败、重启要求按 DSH 的结果报告，不承诺激活失败自动恢复旧代码。多个请求不能同时构建同一个插件，取消或卸载会结束构建子进程。
+更新先检查依赖，需要编译时执行项目的 build，类型检查由项目决定。锁文件存在时使用冻结安装；同一运行周期内，若 `pnpm-lock.yaml`、`node_modules/.pnpm/lock.yaml`、`node_modules/.modules.yaml` 与 `package.json` 依赖声明均匹配上次已校验快照，则跳过重复的 `pnpm install`。仅在执行 `pnpm install` 时传入 `WINGMATE_SKIP_PREPARE=1`，插件可在 `prepare` 中据此跳过重复编译。随后按项目原有的 `pnpm run build` 构建，不指定构建目标。trading 和 demo 会同时生成 DSH 插件和独立网页版。编译失败不调用安装。包安装和激活失败、重启要求按 DSH 的结果报告，不承诺激活失败自动恢复旧代码。多个请求不能同时构建同一个插件，取消或卸载会结束构建子进程。
+
+trading 和 demo 在 package.json 中声明 `"wingmate": { "reuseBuild": true }`。仅当构建输入都在项目内、产物全部写入 dist 且相同输入可复用时启用。后台只在本次运行中记住成功应用的内容摘要。再次更新时，依赖校验通过、官方清单确认同一有效链接、源码与 dist 文件路径及内容均未变化，才跳过编译和重载。扫描源码时排除根目录的 .git、.dev、node_modules、coverage 和 dist，单独检查 dist。无法确认时重新构建。环境变量或工具链变化时，可在“内容未变化”结果中点击「强制重新编译」，或通过工具 build 传入 `force: true`。这不会强制重新安装依赖。
 
 构建前和安装前均通过官方插件清单检查目标是否为随包插件。构建完成后重新读取源码清单并核对包名和版本。安装前用同一次官方清单查询获取当前启停状态和安装来源。
 
@@ -14,7 +16,7 @@
 
 正常使用不监听源码，不运行编译器或开发服务器。开发监听只由显式开发命令启动。编译工具从 Wingmate 随包工具或开发机工具中定位，插件成品不携带编译依赖。
 
-构建期间页面刷新最新一行进度，结束或离开页面即停止刷新；完整日志通过按钮在 DSH 浮窗中查看。正式版优先使用随包工具，开发版沿用开发机工具，规则见[随包工具](../../crates/wingmate-launcher/README.md#随包工具)。
+构建期间页面刷新最新一行进度，结束或离开页面即停止刷新；完成后立即结束进度并显示结果，项目列表在后台刷新。构建日志列出实际执行的阶段和后台总耗时，结果卡片显示客户端请求耗时。正式版优先使用随包工具，开发版沿用开发机工具，规则见[随包工具](../../crates/wingmate-launcher/README.md#随包工具)。
 
 运行 pnpm --filter dsh-wingmate-devtools build 和 test 验证构建、目录关联、取消、失败及官方安装结果的保留。
 

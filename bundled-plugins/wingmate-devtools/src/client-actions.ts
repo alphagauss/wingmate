@@ -3,7 +3,8 @@ import type { BuildResult, Project, UninstallResult } from './projects.ts';
 
 export type DevtoolsPostPayload =
   | { action: 'register'; directory: string }
-  | { action: 'build' | 'forget' | 'uninstall'; name: string };
+  | { action: 'build'; name: string; force?: boolean }
+  | { action: 'forget' | 'uninstall'; name: string };
 
 export type DevtoolsPoster = (
   payload: DevtoolsPostPayload,

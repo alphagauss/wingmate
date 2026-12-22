@@ -122,13 +122,18 @@ export async function apply(ctx: Context) {
   ctx.tools.register({
     name: 'wingmate_plugin',
     description:
-      'Manage independent plugin source projects in this DSH profile. Register an absolute source directory, build and install compiled output, list projects, or forget a source association without uninstalling. Build runs dependency installation and package scripts with host permissions. Requires full access or approval. Read result.application: restart-required is not applied. Use the official plugin_manager for enabling, disabling and uninstalling.',
+      'Manage independent plugin source projects in this DSH profile. Register an absolute source directory, build and install compiled output, list projects, or forget a source association without uninstalling. Build runs dependency installation and package scripts with host permissions. Requires full access or approval. An unchanged result skips compilation and reload. Read result.application: restart-required is not applied. Use the official plugin_manager for enabling, disabling and uninstalling.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: ['list', 'register', 'build', 'forget', 'preview'],
+        },
+        force: {
+          type: 'boolean',
+          description:
+            'Force recompilation for build even if inputs and outputs match.',
         },
         directory: {
           type: 'string',

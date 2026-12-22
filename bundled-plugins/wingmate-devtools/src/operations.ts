@@ -13,6 +13,7 @@ export async function executeOperation(
     action?: unknown;
     directory?: unknown;
     name?: unknown;
+    force?: unknown;
   };
   switch (input.action) {
     case 'list':
@@ -28,7 +29,7 @@ export async function executeOperation(
     case 'build':
       if (typeof input.name !== 'string' || !input.name)
         throw new Error('缺少插件名称');
-      return projects.build(input.name, signal);
+      return projects.build(input.name, signal, input.force === true);
     case 'forget':
       if (typeof input.name !== 'string' || !input.name)
         throw new Error('缺少插件名称');

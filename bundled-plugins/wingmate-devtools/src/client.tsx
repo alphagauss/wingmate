@@ -155,6 +155,14 @@ export function apply(ctx: Context) {
     }
 
     function setReport(next: OperationReport | undefined) {
+      if (next && cache.rows) {
+        cache.rows = cache.rows.map((row) =>
+          row.name === next.value.name
+            ? { ...row, building: false, latestLine: undefined }
+            : row,
+        );
+        setRows(cache.rows);
+      }
       cache.report = next;
       setReportState(next);
     }
@@ -179,20 +187,18 @@ export function apply(ctx: Context) {
       }
     }
 
-    useEffect(() => {
-      const controller = new AbortController();
-      void load(controller.signal, cache.rows !== undefined).catch((cause) => {
-        if (!controller.signal.aborted) setError(String(cause.message));
-      });
-      return () => {
-        controller.abort();
-        current.current?.abort();
-      };
-    }, []);
+    useEffect(() => () => current.current?.abort(), []);
 
     useEffect(() => {
-      if (!busy && !building) return;
       const controller = new AbortController();
+      if (!busy && !building) {
+        void load(controller.signal, cache.rows !== undefined).catch(
+          (cause) => {
+            if (!controller.signal.aborted) setError(String(cause.message));
+          },
+        );
+        return () => controller.abort();
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const poll = async () => {
         try {
@@ -213,6 +219,7 @@ export function apply(ctx: Context) {
     async function run(
       action: 'register' | 'build' | 'uninstall',
       target?: string,
+      force = false,
     ) {
       if (current.current) return;
       const controller = new AbortController();
@@ -240,11 +247,12 @@ export function apply(ctx: Context) {
             completedAt: Date.now(),
             durationMs: Math.max(0, performance.now() - startedAt),
           });
-          await load(controller.signal, true);
           return;
         }
         const value = await postDevtoolsAction(
-          { action, name: target! },
+          action === 'build'
+            ? { action, name: target!, force }
+            : { action, name: target! },
           controller.signal,
         );
         const completedAt = Date.now();
@@ -263,7 +271,6 @@ export function apply(ctx: Context) {
             completedAt,
             durationMs,
           });
-        await load(controller.signal, true);
       } catch (cause) {
         setError(
           controller.signal.aborted
@@ -428,7 +435,7 @@ export function apply(ctx: Context) {
             <span>{error}</span>
           </p>
         )}
-        {report?.kind === 'build' && (
+        {!busy && report?.kind === 'build' && (
           <>
             <section className="wingmate-devtools-report" aria-live="polite">
               <div className="wingmate-devtools-report-body">
@@ -453,17 +460,32 @@ export function apply(ctx: Context) {
                       tone={
                         report.value.error
                           ? 'danger'
-                          : report.value.result?.application === 'applied'
-                            ? 'success'
-                            : 'warning'
+                          : report.value.unchanged
+                            ? 'neutral'
+                            : report.value.result?.application === 'applied'
+                              ? 'success'
+                              : 'warning'
                       }
                     >
                       {report.value.error
                         ? (stages[report.value.stage] || report.value.stage) +
                           '失败'
-                        : outcomes[report.value.result?.application || ''] ||
-                          '请检查安装结果'}
+                        : report.value.unchanged
+                          ? '内容未变化，无需更新'
+                          : outcomes[report.value.result?.application || ''] ||
+                            '请检查安装结果'}
                     </Tag>
+                    {report.value.unchanged && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void run('build', report.value.name, true)
+                        }
+                      >
+                        强制重新编译
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       variant="outline"
@@ -515,7 +537,8 @@ export function apply(ctx: Context) {
             </Modal>
           </>
         )}
-        {report?.kind === 'uninstall' &&
+        {!busy &&
+          report?.kind === 'uninstall' &&
           (() => {
             const summary = describeUninstallOutcome(report.value);
             return (
