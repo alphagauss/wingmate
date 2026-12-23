@@ -562,6 +562,8 @@
     transform: rotate(180deg);
   }
   .picker-list {
+    position: fixed;
+    z-index: 30;
     display: grid;
     gap: 2px;
     max-height: 168px;
@@ -569,18 +571,12 @@
     overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--line) transparent;
-    margin-top: 4px;
+    margin: 0;
     padding: 4px;
     border: 0.5px solid var(--line);
     border-radius: 10px;
     background: var(--surface);
     box-shadow: 0 6px 20px light-dark(#0f11151a, #0006);
-  }
-  #ssh-auth-list {
-    position: absolute;
-    inset-inline: 0;
-    top: 100%;
-    z-index: 1;
   }
   .picker-list button {
     width: 100%;
@@ -821,10 +817,8 @@
     transform: rotate(180deg);
   }
   #share-address-options {
-    position: absolute;
-    z-index: 2;
-    inset-inline: 0;
-    top: calc(100% + 4px);
+    position: fixed;
+    z-index: 30;
     display: grid;
     gap: 1px;
     max-height: 164px;
@@ -832,11 +826,15 @@
     overscroll-behavior: contain;
     scrollbar-width: thin;
     scrollbar-color: var(--line) transparent;
+    margin: 0;
     padding: 3px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--surface);
     box-shadow: 0 6px 18px light-dark(#0f111524, #0007);
+  }
+  #share-address-options:not([data-placement]) {
+    visibility: hidden;
   }
   #share-address-options button {
     display: grid;
@@ -1413,9 +1411,14 @@
     display: none;
   }
   @media (prefers-reduced-motion: no-preference) {
-    .picker-list:not([hidden]) {
+    .picker-list:not([hidden]),
+    #share-address-picker[open] #share-address-options[data-placement] {
       animation: popover-in var(--wm-duration-popover, 120ms)
         var(--wm-ease-popover, cubic-bezier(0.2, 0.9, 0.3, 1));
+    }
+    .picker-list[data-placement="top"]:not([hidden]),
+    #share-address-picker[open] #share-address-options[data-placement="top"] {
+      animation-name: popover-in-up;
     }
     .segmented-track button {
       transition: color var(--wm-duration-feedback) var(--wm-ease-standard);
@@ -1428,6 +1431,12 @@
     from {
       opacity: 0;
       transform: translateY(-4px);
+    }
+  }
+  @keyframes popover-in-up {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
     }
   }
   #tunnel-status {

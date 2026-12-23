@@ -1,3 +1,50 @@
+/**
+ * 将下拉浮层按 position: fixed 锚定到触发器：
+ * 不撑开所在容器或浮窗；下方空间不足时自动向上翻转并钳制最大高度；触发器滚出滚动视口时返回 false。
+ */
+export function positionDropdown(
+  anchor,
+  menu,
+  { gap = 4, maxHeight = 168, margin = 8 } = {},
+) {
+  if (!anchor || !menu) return false;
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const scrollHost = anchor.closest?.('[data-scroll-viewport]');
+  if (scrollHost) {
+    const bounds = scrollHost.getBoundingClientRect();
+    if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) return false;
+  }
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const spaceBelow = Math.max(0, viewportHeight - rect.bottom - gap - margin);
+  const spaceAbove = Math.max(0, rect.top - gap - margin);
+  const openAbove = spaceBelow < maxHeight && spaceAbove > spaceBelow;
+  const available = openAbove ? spaceAbove : spaceBelow;
+  const clampedMaxHeight = Math.max(
+    0,
+    Math.min(maxHeight, Math.floor(available)),
+  );
+  const width = Math.min(rect.width, Math.max(0, viewportWidth - margin * 2));
+  const left = Math.max(
+    margin,
+    Math.min(rect.left, viewportWidth - width - margin),
+  );
+  menu.style.left = `${left}px`;
+  menu.style.width = `${width}px`;
+  menu.style.maxHeight = `${clampedMaxHeight}px`;
+  if (openAbove) {
+    menu.dataset.placement = 'top';
+    menu.style.top = '';
+    menu.style.bottom = `${Math.max(margin, viewportHeight - rect.top + gap)}px`;
+  } else {
+    menu.dataset.placement = 'bottom';
+    menu.style.bottom = '';
+    menu.style.top = `${Math.max(margin, rect.bottom + gap)}px`;
+  }
+  return true;
+}
+
 // Keep the native select as the form value while rendering the same control in each WebView.
 export function mountPicker(select, remove) {
   const root = document.createElement('div');
@@ -45,9 +92,26 @@ export function mountPicker(select, remove) {
   let rendering = false;
   const selectionState = remove ? 'aria-pressed' : 'aria-selected';
 
+  function syncPosition() {
+    if (list.hidden) return;
+    if (!positionDropdown(trigger, list)) dismiss();
+  }
+
+  function onViewportScroll(event) {
+    if (event.target === list || list.contains(event.target)) return;
+    syncPosition();
+  }
+
+  function detachPositionListeners() {
+    window.removeEventListener('scroll', onViewportScroll, true);
+    window.removeEventListener('resize', syncPosition);
+  }
+
   function dismiss(restoreFocus = false) {
     if (list.hidden) return;
+    detachPositionListeners();
     list.hidden = true;
+    delete list.dataset.placement;
     trigger.setAttribute('aria-expanded', 'false');
     if (restoreFocus) trigger.focus({ preventScroll: true });
   }
@@ -153,6 +217,12 @@ export function mountPicker(select, remove) {
     if (trigger.disabled) return;
     list.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
+    if (!positionDropdown(trigger, list)) {
+      dismiss();
+      return;
+    }
+    window.addEventListener('scroll', onViewportScroll, true);
+    window.addEventListener('resize', syncPosition);
     const available = availableRows();
     focusRow(
       edge === 'last'

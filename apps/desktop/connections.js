@@ -7,7 +7,7 @@ import {
   createContentReveal,
   installMotionVisibility,
 } from './_wingmate/motion/core.js';
-import { mountPicker } from './picker.js';
+import { mountPicker, positionDropdown } from './picker.js';
 import {
   createProgressCard,
   renderProgressCard,
@@ -112,17 +112,12 @@ const layoutTargets = [
   '#web-connection',
   '#lan-hosts',
   '#ssh-connection',
-  '#wsl-connection',
+  '#ssh-form',
+  '#wsl-form',
   '#share',
   '#tunnel',
-  '#lan-password-row',
-  '.share-actions',
-  '#tunnel-actions',
-  ...document.querySelectorAll('.transport-actions'),
 ]
-  .map((target) =>
-    typeof target === 'string' ? document.querySelector(target) : target,
-  )
+  .map((target) => document.querySelector(target))
   .filter(Boolean);
 
 let layoutCleanups = [];
@@ -163,6 +158,8 @@ const disposeMotion = () => {
   tunnelModesIndicator = undefined;
   for (const cleanup of layoutCleanups) cleanup();
   layoutCleanups = [];
+  window.removeEventListener('scroll', onShareAddressScroll, true);
+  window.removeEventListener('resize', syncShareAddressPosition);
   releaseMotionVisibility();
 };
 window.addEventListener('pagehide', disposeMotion, { once: true });
@@ -199,6 +196,12 @@ panel.addEventListener('cancel', (event) => {
   close();
 });
 document.addEventListener('pointerdown', (event) => {
+  if (
+    event.target instanceof Element &&
+    event.target.closest('.picker-list, #share-address-options')
+  ) {
+    return;
+  }
   const { left, right, top, bottom } = panel.getBoundingClientRect();
   if (
     event.clientX < left ||
@@ -1222,6 +1225,38 @@ shareToggle.addEventListener('click', () => {
   }
 });
 
+function syncShareAddressPosition() {
+  if (!shareAddressPicker.open) return;
+  if (
+    !positionDropdown(shareAddressTrigger, shareAddressOptions, {
+      maxHeight: 164,
+    })
+  ) {
+    shareAddressPicker.open = false;
+  }
+}
+
+function onShareAddressScroll(event) {
+  if (
+    event.target === shareAddressOptions ||
+    shareAddressOptions.contains(event.target)
+  ) {
+    return;
+  }
+  syncShareAddressPosition();
+}
+
+shareAddressPicker.addEventListener('toggle', () => {
+  if (shareAddressPicker.open) {
+    syncShareAddressPosition();
+    window.addEventListener('scroll', onShareAddressScroll, true);
+    window.addEventListener('resize', syncShareAddressPosition);
+  } else {
+    delete shareAddressOptions.dataset.placement;
+    window.removeEventListener('scroll', onShareAddressScroll, true);
+    window.removeEventListener('resize', syncShareAddressPosition);
+  }
+});
 shareAddressPicker.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !shareAddressPicker.open) return;
   event.preventDefault();

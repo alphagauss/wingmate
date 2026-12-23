@@ -291,6 +291,20 @@ function isAncestorScrollTarget(
   );
 }
 
+function readScrollOffsets(element: Element | null): [number, number] {
+  const scroll = findScrollContainer(element);
+  if (scroll) {
+    return [
+      typeof scroll.scrollLeft === 'number' ? scroll.scrollLeft : 0,
+      typeof scroll.scrollTop === 'number' ? scroll.scrollTop : 0,
+    ];
+  }
+  return [
+    typeof window !== 'undefined' ? window.scrollX : 0,
+    typeof window !== 'undefined' ? window.scrollY : 0,
+  ];
+}
+
 function parsePair(raw: string, fallback: number): [number, number] {
   if (!raw || raw === 'none') return [fallback, fallback];
   const parts = raw.trim().split(/\s+/);
@@ -310,6 +324,8 @@ class LayoutMotion {
   private motion: Motion | null = null;
   private frame: number | null = null;
   private width = 0;
+  private scrollLeft = 0;
+  private scrollTop = 0;
 
   constructor(private resetOnWidthChange = false) {}
 
@@ -368,14 +384,22 @@ class LayoutMotion {
     this.motion = null;
     this.boxes = this.measure();
     this.width = this.root?.clientWidth ?? 0;
+    const [scrollLeft, scrollTop] = this.root
+      ? readScrollOffsets(this.root)
+      : [0, 0];
+    this.scrollLeft = scrollLeft;
+    this.scrollTop = scrollTop;
   };
 
   private update = () => {
     const root = this.root;
     if (!root) return;
+    const [scrollLeft, scrollTop] = readScrollOffsets(root);
     if (
       document.hidden ||
-      (this.resetOnWidthChange && this.width !== root.clientWidth)
+      (this.resetOnWidthChange && this.width !== root.clientWidth) ||
+      Math.abs(scrollLeft - this.scrollLeft) >= 0.5 ||
+      Math.abs(scrollTop - this.scrollTop) >= 0.5
     ) {
       this.reset();
       return;
@@ -508,12 +532,14 @@ class LayoutMotion {
 export function LayoutFlow({
   active = true,
   resetOnWidthChange = false,
+  resetKey,
   className = '',
   children,
   ...props
 }: ComponentPropsWithoutRef<'div'> & {
   active?: boolean;
   resetOnWidthChange?: boolean;
+  resetKey?: string | number | boolean | null;
 }) {
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -554,7 +580,7 @@ export function LayoutFlow({
       disconnect();
       for (const unregister of registrations.values()) unregister();
     };
-  }, [active, resetOnWidthChange]);
+  }, [active, resetOnWidthChange, resetKey]);
   return (
     <div
       {...props}

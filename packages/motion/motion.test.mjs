@@ -390,6 +390,18 @@ test('LayoutMotion clips only when overflowing scroll container and ignores unre
 
     animations[1].onfinish();
     assert.equal(rootStyle.getPropertyValue('overflow-y'), '');
+
+    // 3. 页面收缩导致滚动容器 scrollTop 被浏览器同步钳制时，应直接重置基线，不启动会被下一帧打断的闪烁动画
+    scrollViewport.scrollTop = 140;
+    scrollViewport.scrollLeft = 0;
+    rootHeight = 280;
+    childTop = 180;
+    layout.reset();
+    scrollViewport.scrollTop = 0;
+    rootHeight = 180;
+    childTop = 80;
+    layout.update();
+    assert.equal(animations.length, 2);
   } finally {
     globalThis.window = prevWindow;
     globalThis.document = prevDocument;

@@ -65,6 +65,7 @@ export function createMotionComponents(react) {
   function LayoutFlow({
     active = true,
     resetOnWidthChange = false,
+    resetKey,
     className = '',
     children,
     ...props
@@ -74,7 +75,7 @@ export function createMotionComponents(react) {
     useLayoutEffect?.(() => {
       if (!active || !root.current) return undefined;
       return attachLayoutFlow(root.current, { resetOnWidthChange });
-    }, [active, resetOnWidthChange]);
+    }, [active, resetOnWidthChange, resetKey]);
     return h(
       'div',
       {

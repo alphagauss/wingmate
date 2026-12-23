@@ -979,6 +979,7 @@ window.__ModuleLoader__.load({
           const host = useSyncExternalStore(subscribe, getRemoteHost);
           const [leaving, setLeaving] = useState(false);
           const [error, setError] = useState(null);
+          const [layoutResetKey, setLayoutResetKey] = useState(0);
           const errorSeq = useRef(0);
           const sharing = bridge?.share
             ? bridge
@@ -1008,7 +1009,11 @@ window.__ModuleLoader__.load({
 
           return h(
             LayoutFlow,
-            { className: 'wm-page', resetOnWidthChange: true },
+            {
+              className: 'wm-page',
+              resetOnWidthChange: true,
+              resetKey: layoutResetKey,
+            },
             !bridge &&
               transport &&
               h(
@@ -1050,7 +1055,11 @@ window.__ModuleLoader__.load({
                   dismissible: true,
                 }),
               ),
-            sharing && h(ConnectionDetails, { bridge: sharing }),
+            sharing &&
+              h(ConnectionDetails, {
+                bridge: sharing,
+                onViewSwitch: () => setLayoutResetKey((n) => n + 1),
+              }),
             (bridge || host) &&
               openSettings &&
               h(

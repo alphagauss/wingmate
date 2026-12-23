@@ -173,6 +173,17 @@ function isAncestorScrollTarget(target, element) {
   );
 }
 
+function readScrollOffsets(element, win = globalThis.window) {
+  const scroll = findScrollContainer(element, win);
+  if (scroll) {
+    return [
+      typeof scroll.scrollLeft === 'number' ? scroll.scrollLeft : 0,
+      typeof scroll.scrollTop === 'number' ? scroll.scrollTop : 0,
+    ];
+  }
+  return [win?.scrollX ?? 0, win?.scrollY ?? 0];
+}
+
 /** 读取最近滚动容器的内视口底边（不含下边框），避免边界 0.5px 误差触发滚动条。 */
 export function readScrollViewportBottom(element, win = globalThis.window) {
   return readScrollViewportBounds(element, win).bottom;
@@ -306,6 +317,8 @@ export class LayoutMotion {
     this.motion = null;
     this.frame = null;
     this.width = 0;
+    this.scrollLeft = 0;
+    this.scrollTop = 0;
   }
 
   register = (element) => {
@@ -365,14 +378,22 @@ export class LayoutMotion {
     this.motion = null;
     this.boxes = this.measure();
     this.width = this.root?.clientWidth ?? 0;
+    const [scrollLeft, scrollTop] = this.root
+      ? readScrollOffsets(this.root)
+      : [0, 0];
+    this.scrollLeft = scrollLeft;
+    this.scrollTop = scrollTop;
   };
 
   update = () => {
     const root = this.root;
     if (!root) return;
+    const [scrollLeft, scrollTop] = readScrollOffsets(root);
     if (
       document.hidden ||
-      (this.resetOnWidthChange && this.width !== root.clientWidth)
+      (this.resetOnWidthChange && this.width !== root.clientWidth) ||
+      Math.abs(scrollLeft - this.scrollLeft) >= 0.5 ||
+      Math.abs(scrollTop - this.scrollTop) >= 0.5
     ) {
       this.reset();
       return;

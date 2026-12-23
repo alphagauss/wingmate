@@ -41,7 +41,7 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
   - 大型浮层与抽屉：进入 `var(--ds-transition-duration, 200ms)`、退出 `--wm-duration-exit: 120ms`。居中弹窗对齐 DSH `Modal` 纯 `opacity` 淡入；抽屉在稳定外壳上仅过渡 `transform` / `opacity`。
   - 持续加载：宿主内优先使用 `StateDot`；非宿主旋转指示统一 `1s linear infinite`、不定进度统一 `1.25s var(--ds-ease-in-out) infinite`、骨架呼吸统一 `2s cubic-bezier(0.36, 0, 0.64, 1) infinite`，同一加载态不叠加多动画。
 - 列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、视图缓存恢复、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。
-- 布局提交与视觉过渡分离。展开/折叠采用有界裁剪揭示（外框一次提交目标高度，内层视口与内容反向 `translate`，退出立即 `inert` + `aria-hidden`），周围卡片与工具条采用横纵向布局坐标差值合成层 `translate` 补位（屏外截断至可见视口边缘），不对容器逐帧过渡 `height`、`width`、`max-height`、`grid-template-rows`、`flex-grow`、`padding`、`margin`，也不缩放文字或克隆昂贵内容树模拟过渡（进度条确定态改用 `transform: scaleX()`）。
+- 布局提交与视觉过渡分离，并遵循**上左锚定、下右伸缩**（不拖动上方、左侧或被点击控件）。展开/折叠采用有界裁剪揭示（外框一次提交目标高度，内层视口与内容反向 `translate`，退出立即 `inert` + `aria-hidden`），周围卡片与工具条采用横纵向布局坐标差值合成层 `translate` 补位（屏外截断至可见视口边缘；整页 Tab 切换或滚动容器偏移变化时直接重置基线落位），不对容器逐帧过渡 `height`、`width`、`max-height`、`grid-template-rows`、`flex-grow`、`padding`、`margin`，也不缩放文字或克隆昂贵内容树模拟过渡（进度条确定态改用 `transform: scaleX()`）。下拉菜单统一以层叠浮层弹出，不撑开文档流或拉伸浮窗。
 - 避免布局变化或动画帧重复驱动内容工作：不在 `ResizeObserver`、尺寸测量或动画帧中反复触发解析、高亮、列表测量、数据请求或持久化；必要测量在布局边界收敛，保留内容实例、滚动位置与焦点，不用重挂载抵消布局或动画问题。
 - 将必要的重绘限制在局部。遮罩、渐变、阴影、模糊（如 `backdrop-filter`）与图层尺寸必须有界；禁止全局添加 `will-change` 或无依据强制提升合成层，仅在实测证明有收益时局部使用并在动画结束后及时释放。
 - 隐藏、折叠或切入后台（`document.hidden`）后不只设置 `opacity: 0`，还应暂停 `infinite` 持续动画并停止无用的展示订阅、轮询与计时器，确保隐藏内容不参与点击或键盘导航，装饰副本不重复可访问文本或干扰选区。

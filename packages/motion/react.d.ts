@@ -8,6 +8,7 @@ export interface LayoutGroupProps extends React.HTMLAttributes<HTMLDivElement> {
 export interface LayoutFlowProps extends React.HTMLAttributes<HTMLDivElement> {
   active?: boolean;
   resetOnWidthChange?: boolean;
+  resetKey?: string | number | boolean | null;
   children?: React.ReactNode;
 }
 

@@ -904,19 +904,6 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             control={
               tunnel && (
                 <div className="wm-actions">
-                  <div className="wm-segmented-inline">
-                    <SegmentedControl
-                      id={modeId}
-                      label="隧道模式"
-                      value={selectedMode}
-                      disabled={pending || Boolean(progress)}
-                      options={[
-                        { value: 'quick', label: '临时隧道' },
-                        { value: 'named', label: '具名隧道' },
-                      ]}
-                      onChange={setMode}
-                    />
-                  </div>
                   {!progress && !(named && !tunnel.hostname) && (
                     <Button
                       size="sm"
@@ -969,6 +956,22 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             </StatusIndicator>
             {tunnel?.url && <code className="wm-code">{tunnel.url}</code>}
           </SettingRow>
+
+          {tunnel && (
+            <div className="wm-subtabs-bar">
+              <SegmentedControl
+                id={modeId}
+                label="隧道模式"
+                value={selectedMode}
+                disabled={pending || Boolean(progress)}
+                options={[
+                  { value: 'quick', label: '临时隧道' },
+                  { value: 'named', label: '具名隧道' },
+                ]}
+                onChange={setMode}
+              />
+            </div>
+          )}
 
           {progress?.stage === 'download' && (
             <ProgressBar
@@ -1546,8 +1549,11 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     hostSnapshot,
     transport,
   }) {
+    const probedCacheKey = `connections.probedRoutes.${host.host_id}`;
     const [unreachableOpen, setUnreachableOpen] = useState(false);
-    const [probed, setProbed] = useState(null);
+    const [probed, setProbed] = useState(
+      () => viewCache.get(probedCacheKey) ?? null,
+    );
     const [probing, setProbing] = useState(false);
     const [webBusy, setWebBusy] = useState(false);
     const [webAuth, setWebAuth] = useState(null);
@@ -1566,25 +1572,25 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     useEffect(() => {
       if (!hasWebRoutes || !bridge?.probeHostRoutes) return;
       const id = ++probeRequest.current;
-      setProbing(true);
+      if (!viewCache.get(probedCacheKey)) setProbing(true);
       bridge
         .probeHostRoutes(host.host_id)
         .then((items) => {
           if (id === probeRequest.current) {
+            viewCache.set(probedCacheKey, items);
             setProbed(items);
             setProbing(false);
           }
         })
         .catch(() => {
           if (id === probeRequest.current) {
-            setProbed(null);
             setProbing(false);
           }
         });
       return () => {
         probeRequest.current++;
       };
-    }, [hasWebRoutes, bridge, host.host_id, advertisedKey]);
+    }, [hasWebRoutes, bridge, host.host_id, advertisedKey, probedCacheKey]);
 
     const fallbackWebRoutes = host.routes
       .filter((route) => route.kind === 'web')
@@ -1737,11 +1743,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const showSnapshotCard = Boolean(hostSnapshot && !inlineTransport.busy);
 
     return (
-      <LayoutFlow
-        data-row-key={host.host_id}
-        className="wm-host-card"
-        resetOnWidthChange
-      >
+      <div data-row-key={host.host_id} className="wm-host-card">
         <div className="wm-host-head">
           <div className="wm-host-title-group">
             <span className="wm-sub-title">{name}</span>
@@ -1844,7 +1846,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             />
           </div>
         )}
-      </LayoutFlow>
+      </div>
     );
   }
 
@@ -1918,7 +1920,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  function ConnectMethods({ bridge, currentHostId }) {
+  function ConnectMethods({ bridge, currentHostId, onViewSwitch }) {
     const id = useId();
     const [method, setMethod] = useState(
       () => viewCache.get(cacheKeys.method) ?? 'web',
@@ -1968,6 +1970,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       const seq = ++request.current;
       try {
         const items = await bridge.forgetHost(key);
+        viewCache.delete(`connections.probedRoutes.${key}`);
         if (seq === request.current) {
           viewCache.set(cacheKeys.savedHosts, items);
           setHosts(items);
@@ -1983,6 +1986,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     function changeMethod(next) {
       viewCache.set(cacheKeys.method, next);
       setMethod(next);
+      onViewSwitch?.();
     }
 
     const tabs = [
@@ -2149,7 +2153,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     );
   }
 
-  return function ConnectionDetails({ bridge }) {
+  return function ConnectionDetails({ bridge, onViewSwitch }) {
     const baseId = useId();
     const [tab, setTab] = useState(
       () => viewCache.get(cacheKeys.tab) ?? 'share',
@@ -2187,6 +2191,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
       viewCache.set(cacheKeys.tab, next);
       setError('');
       setTab(next);
+      onViewSwitch?.();
     }
 
     function setMode(next) {
@@ -2434,6 +2439,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
                 <ConnectMethods
                   bridge={bridge}
                   currentHostId={status?.host_id}
+                  onViewSwitch={onViewSwitch}
                 />
               ) : (
                 <section aria-label="我的主机" className="wm-card">
