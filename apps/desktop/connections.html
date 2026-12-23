@@ -204,6 +204,7 @@
     background: var(--hover);
   }
   [role="tablist"] {
+    position: relative;
     display: flex;
     gap: 4px;
     padding-bottom: 8px;
@@ -211,6 +212,7 @@
   }
   [role="tab"] {
     position: relative;
+    z-index: 1;
     gap: 6px;
     background: transparent;
     color: var(--muted);
@@ -231,13 +233,25 @@
   [role="tab"][data-activity="error"]::after {
     background: var(--error);
   }
-  [role="tab"]:hover {
+  [role="tab"]:hover:not([aria-selected="true"]) {
     background: var(--hover);
   }
   [role="tab"][aria-selected="true"] {
     background: var(--selected);
     color: var(--accent);
     font-weight: 600;
+  }
+  #panel-tabs[data-wm-indicator-ready="true"]
+    [role="tab"][aria-selected="true"],
+  #panel-tabs[data-wm-indicator-ready="true"]
+    [role="tab"][aria-selected="true"]:hover,
+  #panel-tabs[data-wm-indicator-ready="true"]
+    [role="tab"][aria-selected="true"]:active {
+    background: transparent;
+  }
+  .panel-tab-indicator {
+    border-radius: 8px;
+    background: var(--selected);
   }
   [role="tabpanel"] {
     padding-top: 12px;
@@ -914,11 +928,6 @@
     display: grid;
     gap: 9px;
   }
-  #tunnel [aria-pressed="true"] {
-    color: var(--accent);
-    background: var(--selected);
-    font-weight: 600;
-  }
   .progress-card {
     display: grid;
     gap: 8px;
@@ -1140,22 +1149,52 @@
       transition: none;
     }
   }
-  #methods {
+  .segmented-track {
+    position: relative;
+    display: flex;
     gap: 3px;
     padding: 3px;
     border: 0;
     border-radius: 9px;
     background: var(--hover);
+  }
+  #methods {
     margin-block: 0 2px;
   }
-  #methods button {
+  .segmented-track button {
+    position: relative;
+    z-index: 1;
     flex: 1;
     min-height: 28px;
     border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    font-weight: 500;
   }
-  #methods button[aria-selected="true"] {
+  .segmented-track
+    button:hover:not(:disabled):not([aria-selected="true"]):not(
+      [aria-pressed="true"]
+    ) {
+    background: transparent;
+    color: var(--ink);
+  }
+  .segmented-track button:is([aria-selected="true"], [aria-pressed="true"]) {
     background: var(--surface);
     color: var(--ink);
+    font-weight: 600;
+    box-shadow: 0 1px 3px light-dark(#12182618, #0005);
+  }
+  .segmented-track[data-wm-indicator-ready="true"]
+    button:is([aria-selected="true"], [aria-pressed="true"]),
+  .segmented-track[data-wm-indicator-ready="true"]
+    button:is([aria-selected="true"], [aria-pressed="true"]):hover,
+  .segmented-track[data-wm-indicator-ready="true"] button:active {
+    background: transparent;
+    box-shadow: none;
+  }
+  .segmented-indicator {
+    border-radius: 6px;
+    background: var(--surface);
     box-shadow: 0 1px 3px light-dark(#12182618, #0005);
   }
   [role="tab"][aria-disabled="true"] {
@@ -1378,10 +1417,8 @@
       animation: popover-in var(--wm-duration-popover, 120ms)
         var(--wm-ease-popover, cubic-bezier(0.2, 0.9, 0.3, 1));
     }
-    #methods button {
-      transition:
-        background-color var(--wm-duration-feedback) var(--wm-ease-standard),
-        color var(--wm-duration-feedback) var(--wm-ease-standard);
+    .segmented-track button {
+      transition: color var(--wm-duration-feedback) var(--wm-ease-standard);
     }
     .picker-chevron {
       transition: transform var(--wm-duration-control) var(--wm-ease-emphasized);
@@ -1443,7 +1480,12 @@
     </div>
     <section id="connect" role="tabpanel" aria-labelledby="connect-tab">
       <p id="current" class="muted" hidden></p>
-      <div id="methods" role="tablist" aria-label="连接方式">
+      <div
+        id="methods"
+        class="segmented-track"
+        role="tablist"
+        aria-label="连接方式"
+      >
         <button
           id="web-method"
           role="tab"
@@ -1946,7 +1988,12 @@
       <p class="settings-hint muted">在「Wingmate 后台服务」管理分享和设备。</p>
     </section>
     <section id="tunnel" role="tabpanel" aria-labelledby="tunnel-tab" hidden>
-      <div class="row" role="group" aria-label="隧道模式">
+      <div
+        id="tunnel-modes"
+        class="segmented-track"
+        role="group"
+        aria-label="隧道模式"
+      >
         <button type="button" data-mode="quick" aria-pressed="true"
           >临时隧道</button
         >

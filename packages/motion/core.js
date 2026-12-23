@@ -776,3 +776,208 @@ export function animateSurfaceExit(
     },
   );
 }
+
+const DEFAULT_ACTIVE_TAB_SELECTOR =
+  '[aria-selected="true"], [aria-pressed="true"], [data-active="true"]';
+
+function measureRelativeBox(container, target, insetX = 0) {
+  if (
+    !container ||
+    !target ||
+    (container.getClientRects && !container.getClientRects().length) ||
+    (target.getClientRects && !target.getClientRects().length)
+  ) {
+    return null;
+  }
+  let left = 0;
+  let top = 0;
+  for (
+    let current = target;
+    current && current !== container && container.contains(current);
+    current = current.offsetParent
+  ) {
+    left += current.offsetLeft;
+    top += current.offsetTop;
+  }
+  const width = Math.max(0, target.offsetWidth - insetX * 2);
+  const height = target.offsetHeight;
+  if (width <= 0 || height <= 0) return null;
+  return {
+    left: left + insetX,
+    top,
+    width,
+    height,
+  };
+}
+
+/**
+ * 原生 DOM 分段滑块 / 标签指示器：
+ * 在状态边界一次提交目标几何位置，仅用合成层 transform 做 160ms control 档位衔接，
+ * 首帧或由隐藏恢复可见时直接落位，不播入场滑行，支持快速切换接续与减动效收敛。
+ */
+export function attachTabIndicator(container, options = {}) {
+  if (!container) {
+    return {
+      sync() {},
+      destroy() {},
+    };
+  }
+  const activeSelector = options.activeSelector ?? DEFAULT_ACTIVE_TAB_SELECTOR;
+  const insetX = options.insetX ?? 0;
+  const matchBlock = options.matchBlock ?? true;
+  const preset = options.preset ?? 'control';
+  const easing = options.easing ?? 'emphasized';
+  const doc = container.ownerDocument ?? globalThis.document;
+  const win = doc?.defaultView ?? globalThis.window;
+
+  const created = !options.indicator;
+  const indicator = options.indicator ?? doc.createElement('span');
+  if (created) {
+    indicator.className = options.className
+      ? `wm-tab-indicator ${options.className}`
+      : 'wm-tab-indicator';
+    indicator.setAttribute('aria-hidden', 'true');
+    container.prepend(indicator);
+  }
+
+  let lastActive = null;
+  let lastBox = null;
+  let motion = null;
+  let disposed = false;
+
+  const clearReady = () => {
+    motion?.finish(false);
+    motion = null;
+    lastActive = null;
+    lastBox = null;
+    delete container.dataset.wmIndicatorReady;
+    indicator.style.visibility = 'hidden';
+  };
+
+  const commitGeometry = (box) => {
+    indicator.style.left = `${box.left}px`;
+    indicator.style.width = `${box.width}px`;
+    if (matchBlock) {
+      indicator.style.top = `${box.top}px`;
+      indicator.style.height = `${box.height}px`;
+    }
+    indicator.style.visibility = '';
+    container.dataset.wmIndicatorReady = 'true';
+  };
+
+  const readCurrentVisualBox = () => {
+    if (!motion || typeof container.getBoundingClientRect !== 'function') {
+      return lastBox;
+    }
+    const containerRect = container.getBoundingClientRect();
+    const indicatorRect = indicator.getBoundingClientRect();
+    const padLeft =
+      containerRect.left +
+      (container.clientLeft || 0) -
+      (container.scrollLeft || 0);
+    const padTop =
+      containerRect.top +
+      (container.clientTop || 0) -
+      (container.scrollTop || 0);
+    return {
+      left: indicatorRect.left - padLeft,
+      top: indicatorRect.top - padTop,
+      width: indicatorRect.width,
+      height: indicatorRect.height,
+    };
+  };
+
+  const sync = ({ animate = true } = {}) => {
+    if (disposed) return;
+    const active = container.querySelector(activeSelector);
+    const nextBox = measureRelativeBox(container, active, insetX);
+    if (!active || !nextBox) {
+      clearReady();
+      return;
+    }
+
+    const activeChanged = lastActive !== null && lastActive !== active;
+    const fromBox = activeChanged ? readCurrentVisualBox() : null;
+    const shouldAnimate =
+      Boolean(animate) &&
+      activeChanged &&
+      Boolean(fromBox) &&
+      !doc?.hidden &&
+      !prefersReducedMotion(win);
+
+    motion?.finish(false);
+    motion = null;
+    commitGeometry(nextBox);
+    lastActive = active;
+    lastBox = nextBox;
+
+    if (!shouldAnimate || !fromBox) return;
+
+    const dx = fromBox.left - nextBox.left;
+    const dy = matchBlock ? fromBox.top - nextBox.top : 0;
+    const sx = nextBox.width > 0 ? fromBox.width / nextBox.width : 1;
+    const sy =
+      matchBlock && nextBox.height > 0 ? fromBox.height / nextBox.height : 1;
+    if (
+      Math.abs(dx) < 0.5 &&
+      Math.abs(dy) < 0.5 &&
+      Math.abs(sx - 1) < 0.005 &&
+      Math.abs(sy - 1) < 0.005
+    ) {
+      return;
+    }
+
+    const session = new Motion(
+      () => {
+        if (motion === session) motion = null;
+      },
+      preset,
+      easing,
+      { window: win, document: doc },
+    );
+    motion = session;
+    session.style(indicator, 'transform-origin', 'left top');
+    session.animate(indicator, [
+      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})` },
+      { transform: 'translate(0px, 0px) scale(1, 1)' },
+    ]);
+    session.start();
+  };
+
+  const onResize = () => sync({ animate: false });
+  const resizeObserver =
+    typeof ResizeObserver === 'function' ? new ResizeObserver(onResize) : null;
+  resizeObserver?.observe(container);
+
+  const mutationObserver =
+    typeof MutationObserver === 'function'
+      ? new MutationObserver(() => sync({ animate: true }))
+      : null;
+  mutationObserver?.observe(container, {
+    subtree: true,
+    attributes: true,
+    attributeFilter: [
+      'aria-selected',
+      'aria-pressed',
+      'data-active',
+      'data-activity',
+      'hidden',
+    ],
+  });
+
+  win?.addEventListener?.('resize', onResize);
+  sync({ animate: false });
+
+  return {
+    sync,
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      win?.removeEventListener?.('resize', onResize);
+      clearReady();
+      if (created) indicator.remove();
+    },
+  };
+}

@@ -3,6 +3,7 @@ import { createInlineErrorNotice } from './_wingmate/errors/dom.js';
 import {
   animatePopoverExit,
   attachLayoutFlow,
+  attachTabIndicator,
   createContentReveal,
   installMotionVisibility,
 } from './_wingmate/motion/core.js';
@@ -125,14 +126,28 @@ const layoutTargets = [
   .filter(Boolean);
 
 let layoutCleanups = [];
+let panelTabsIndicator;
+let methodsIndicator;
+let tunnelModesIndicator;
 let layoutDisposed = false;
-// 延后到首帧之后再批量挂载布局补位，避免弹出首帧出现连续的写-读强制同步回流。
+// 延后到首帧之后再批量挂载布局补位与滑块指示器，避免弹出首帧出现连续的写-读强制同步回流。
 const layoutAttachFrame = requestAnimationFrame(() => {
   if (layoutDisposed) return;
   for (const element of layoutTargets) {
     element.classList.add('wm-layout-scope');
   }
   layoutCleanups = layoutTargets.map((element) => attachLayoutFlow(element));
+  panelTabsIndicator = attachTabIndicator(
+    document.getElementById('panel-tabs'),
+    { className: 'panel-tab-indicator' },
+  );
+  methodsIndicator = attachTabIndicator(document.getElementById('methods'), {
+    className: 'segmented-indicator',
+  });
+  tunnelModesIndicator = attachTabIndicator(
+    document.getElementById('tunnel-modes'),
+    { className: 'segmented-indicator' },
+  );
 });
 
 const disposeMotion = () => {
@@ -140,6 +155,12 @@ const disposeMotion = () => {
   layoutDisposed = true;
   cancelAnimationFrame(layoutAttachFrame);
   inlineError.destroy();
+  panelTabsIndicator?.destroy();
+  panelTabsIndicator = undefined;
+  methodsIndicator?.destroy();
+  methodsIndicator = undefined;
+  tunnelModesIndicator?.destroy();
+  tunnelModesIndicator = undefined;
   for (const cleanup of layoutCleanups) cleanup();
   layoutCleanups = [];
   releaseMotionVisibility();
@@ -1220,9 +1241,13 @@ function selectTab(tab) {
   message.textContent = '';
   clearTimeout(tunnelPoll);
   clearTimeout(sharePoll);
+  if (tab.id === 'connect-tab') {
+    methodsIndicator?.sync({ animate: false });
+  }
   if (tab.id !== 'share-tab') stopShareCountdown();
   if (tab.id !== 'tunnel-tab') stopTunnelCountdown();
   if (tab.id === 'tunnel-tab') {
+    tunnelModesIndicator?.sync({ animate: false });
     syncTunnelCountdown();
     if (!tunnelBusy) updateTunnel();
   }

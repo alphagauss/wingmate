@@ -7,6 +7,7 @@ import {
   Motion,
   animatePopoverEnter,
   animatePopoverExit,
+  attachTabIndicator,
   installMotionVisibility,
   parseCssDurationMs,
   parseScaleValues,
@@ -427,4 +428,137 @@ test('animatePopoverEnter and animatePopoverExit use popover presets and scale o
   assert.equal(calls[1].opts.duration, MOTION_DURATIONS['popover-exit']);
   assert.equal(calls[1].opts.easing, MOTION_EASINGS.exit);
   assert.equal(calls[1].opts.fill, 'forwards');
+});
+
+test('attachTabIndicator positions silently on mount, animates on switch, and resets cleanly when hidden', () => {
+  const mq = createFakeMediaQuery(false);
+  const doc = createFakeDocument(false);
+  const win = {
+    matchMedia: () => mq,
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  doc.defaultView = win;
+
+  const animations = [];
+  let removed = false;
+  const indicatorStyle = createFakeStyle();
+  const indicator = {
+    className: '',
+    style: Object.assign(indicatorStyle, {
+      left: '',
+      top: '',
+      width: '',
+      height: '',
+      visibility: '',
+    }),
+    setAttribute() {},
+    remove() {
+      removed = true;
+    },
+    getBoundingClientRect() {
+      return {
+        left: Number.parseFloat(this.style.left) || 0,
+        top: Number.parseFloat(this.style.top) || 0,
+        width: Number.parseFloat(this.style.width) || 0,
+        height: Number.parseFloat(this.style.height) || 0,
+      };
+    },
+    animate(frames, opts) {
+      const anim = {
+        frames,
+        opts,
+        cancelled: false,
+        onfinish: null,
+        oncancel: null,
+        cancel() {
+          this.cancelled = true;
+        },
+      };
+      animations.push(anim);
+      return anim;
+    },
+  };
+  doc.createElement = () => indicator;
+
+  let containerVisible = true;
+  let activeIndex = 0;
+  const tabA = {
+    offsetLeft: 4,
+    offsetTop: 3,
+    offsetWidth: 72,
+    offsetHeight: 28,
+    getClientRects: () => (containerVisible ? [{}] : []),
+  };
+  const tabB = {
+    offsetLeft: 80,
+    offsetTop: 3,
+    offsetWidth: 96,
+    offsetHeight: 28,
+    getClientRects: () => (containerVisible ? [{}] : []),
+  };
+  const container = {
+    ownerDocument: doc,
+    dataset: {},
+    clientLeft: 0,
+    clientTop: 0,
+    scrollLeft: 0,
+    scrollTop: 0,
+    prepend() {},
+    contains: (node) => node === tabA || node === tabB,
+    querySelector: () => (activeIndex === 0 ? tabA : tabB),
+    getClientRects: () => (containerVisible ? [{}] : []),
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  };
+  tabA.offsetParent = container;
+  tabB.offsetParent = container;
+
+  const controller = attachTabIndicator(container);
+
+  // 首帧直接落位，不播入场滑行动画
+  assert.equal(container.dataset.wmIndicatorReady, 'true');
+  assert.equal(indicator.style.left, '4px');
+  assert.equal(indicator.style.top, '3px');
+  assert.equal(indicator.style.width, '72px');
+  assert.equal(indicator.style.height, '28px');
+  assert.equal(animations.length, 0);
+
+  // 切换标签时提交新坐标并用合成层 transform 做 control 档位衔接
+  activeIndex = 1;
+  controller.sync();
+  assert.equal(indicator.style.left, '80px');
+  assert.equal(indicator.style.width, '96px');
+  assert.equal(animations.length, 1);
+  assert.equal(animations[0].opts.duration, MOTION_DURATIONS.control);
+  assert.equal(animations[0].opts.easing, MOTION_EASINGS.emphasized);
+  assert.deepEqual(animations[0].frames, [
+    { transform: 'translate(-76px, 0px) scale(0.75, 1)' },
+    { transform: 'translate(0px, 0px) scale(1, 1)' },
+  ]);
+  animations[0].onfinish();
+
+  // 容器隐藏时清空状态；重新显示时直接落位不播飞入动画
+  containerVisible = false;
+  controller.sync();
+  assert.equal(container.dataset.wmIndicatorReady, undefined);
+  assert.equal(indicator.style.visibility, 'hidden');
+
+  containerVisible = true;
+  activeIndex = 0;
+  controller.sync();
+  assert.equal(container.dataset.wmIndicatorReady, 'true');
+  assert.equal(indicator.style.left, '4px');
+  assert.equal(animations.length, 1);
+
+  // 减动效开启时直接落位不触发动画
+  mq.setMatches(true);
+  activeIndex = 1;
+  controller.sync();
+  assert.equal(indicator.style.left, '80px');
+  assert.equal(animations.length, 1);
+
+  controller.destroy();
+  assert.equal(removed, true);
+  assert.equal(container.dataset.wmIndicatorReady, undefined);
 });

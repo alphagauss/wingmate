@@ -140,3 +140,23 @@ export declare function animateSurfaceExit(
     easing?: MotionEasing;
   },
 ): Animation | null;
+
+export interface TabIndicatorOptions {
+  indicator?: HTMLElement;
+  className?: string;
+  activeSelector?: string;
+  insetX?: number;
+  matchBlock?: boolean;
+  preset?: MotionPreset;
+  easing?: MotionEasing;
+}
+
+export interface TabIndicatorController {
+  sync(options?: { animate?: boolean }): void;
+  destroy(): void;
+}
+
+export declare function attachTabIndicator(
+  container: HTMLElement,
+  options?: TabIndicatorOptions,
+): TabIndicatorController;

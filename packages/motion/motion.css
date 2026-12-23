@@ -17,6 +17,12 @@
   position: relative;
 }
 
+.wm-tab-indicator {
+  position: absolute;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .wm-reveal-shell {
   position: relative;
   min-width: 0;
