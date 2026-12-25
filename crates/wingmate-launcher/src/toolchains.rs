@@ -88,7 +88,28 @@ fn check_entries(root: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn prepare(home: &Path, on_extract: impl FnOnce()) -> Result<Option<Prepared>> {
+pub(crate) fn pending_bytes(home: &Path) -> Result<u64> {
+    let Some(desired) = runtime::toolchain_revision()? else {
+        return Ok(0);
+    };
+    let live = home.join(TOOLCHAINS);
+    let previous = home.join(PREVIOUS);
+    let active = if installed(&live)?.is_none() && installed(&previous)?.is_some() {
+        &previous
+    } else {
+        &live
+    };
+    if installed(active)?.as_deref() == Some(desired.as_str()) && check_entries(active).is_ok() {
+        return Ok(0);
+    }
+    runtime::archive_size(TOOLCHAINS)
+}
+
+pub(crate) fn prepare(
+    home: &Path,
+    on_extract: impl FnOnce(),
+    meter: Option<&mut runtime::ExtractMeter<'_>>,
+) -> Result<Option<Prepared>> {
     let Some(desired) = runtime::toolchain_revision()? else {
         return Ok(None);
     };
@@ -104,7 +125,7 @@ pub(crate) fn prepare(home: &Path, on_extract: impl FnOnce()) -> Result<Option<P
     let stage = tempfile::Builder::new()
         .prefix(".toolchains-stage-")
         .tempdir_in(home)?;
-    runtime::unpack(TOOLCHAINS, stage.path())?;
+    runtime::unpack_with_progress(TOOLCHAINS, stage.path(), meter)?;
     let tools = stage.path().join(TOOLCHAINS);
     check_entries(&tools)?;
     runtime::check_node(&toolchain_node(&tools)).context("验证随包 Node")?;

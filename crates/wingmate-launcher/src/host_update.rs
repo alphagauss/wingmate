@@ -414,6 +414,7 @@ fn install(home: &Path, plan: &Plan) -> Result<()> {
             home,
             &State::Restarting {
                 tag: plan.tag.clone(),
+                extract_percent: None,
             },
         )?;
         call_launcher(
@@ -473,7 +474,21 @@ fn install(home: &Path, plan: &Plan) -> Result<()> {
 }
 
 pub fn activate_host_update(home: &Path) -> Result<()> {
-    service::activate_host_update(home, &input()?)
+    let target: RestartTarget = input()?;
+    let tag = format!("v{}", release::VERSION);
+    let last = std::cell::Cell::new(None::<u8>);
+    service::activate_host_update(home, &target, |percent| {
+        if last.replace(percent) == percent {
+            return;
+        }
+        let _ = update::publish(
+            home,
+            &State::Restarting {
+                tag: tag.clone(),
+                extract_percent: percent,
+            },
+        );
+    })
 }
 
 fn call_launcher(

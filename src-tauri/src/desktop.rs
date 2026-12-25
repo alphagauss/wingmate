@@ -27,7 +27,7 @@ use tauri::{
 };
 use wingmate_launcher::{
     errors::ErrorInfo,
-    service::{self, HostStatus, RestartTarget, Snapshot, StartupStage},
+    service::{self, BootstrapProgress, HostStatus, RestartTarget, Snapshot, StartupStage},
     RUNTIME_REVISION,
 };
 
@@ -367,9 +367,15 @@ fn run_operation(
     let home = &desktop.home;
     let stage = Cell::new(StartupStage::Checking);
     let reopening = Cell::new(false);
-    let report = |next| {
-        stage.set(next);
-        desktop.page.show_progress(app, next);
+    let report = |progress| match progress {
+        BootstrapProgress::Stage(next) => {
+            stage.set(next);
+            desktop.page.show_progress(app, next);
+        }
+        BootstrapProgress::Extract(percent) => {
+            stage.set(StartupStage::Extracting);
+            desktop.page.show_extract_progress(app, percent);
+        }
     };
     let connected = |state: &Snapshot| {
         (|| -> Result<Option<HostStatus>> {
@@ -388,11 +394,11 @@ fn run_operation(
     let result = (|| -> Result<()> {
         match action {
             Operation::Stop(instance) => {
-                report(StartupStage::Stopping);
+                report(BootstrapProgress::Stage(StartupStage::Stopping));
                 service::stop_instance(home, instance).map(|()| ready(Ok(None)))
             }
             Operation::RestartDsh(instance) => {
-                report(StartupStage::Stopping);
+                report(BootstrapProgress::Stage(StartupStage::Stopping));
                 service::restart_instance(home, instance).map(|host| ready(Ok(Some(host))))
             }
             Operation::Update(target, blocked) => {
@@ -440,7 +446,7 @@ fn run_operation(
                 }
             }
             Operation::Continue(Some(target)) => {
-                report(StartupStage::Connecting);
+                report(BootstrapProgress::Stage(StartupStage::Connecting));
                 let host = service::host_status(home)?
                     .ok_or_else(|| anyhow::anyhow!("管理服务已退出，请重新检查"))?;
                 anyhow::ensure!(target.matches(&host), "后台实例已更换，请重新检查");

@@ -17,6 +17,9 @@ const card = document.getElementById('launcher-card');
 const statusBadge = document.getElementById('status-badge');
 const errorHistorySlot = document.getElementById('error-history-slot');
 const progress = document.getElementById('progress');
+const progressTrack = document.getElementById('progress-track');
+const progressFill = document.getElementById('progress-fill');
+const progressMeta = document.getElementById('progress-meta');
 const confirmation = document.getElementById('restart-confirmation');
 const actionErrorHost = document.getElementById('action-error');
 const controls = document.querySelectorAll(
@@ -136,6 +139,7 @@ window.renderWingmateHome = ({
   message,
   hint,
   waiting,
+  progress: progressValue,
   error,
   actions,
   target,
@@ -234,9 +238,37 @@ window.renderWingmateHome = ({
     );
   }
 
-  const minimal = Boolean(waiting && !hint && safeError === null && !actions);
+  const measured =
+    waiting &&
+    typeof progressValue === 'number' &&
+    Number.isFinite(progressValue);
+  const minimal = Boolean(
+    waiting && !measured && !hint && safeError === null && !actions,
+  );
   card.dataset.surface = minimal ? 'minimal' : 'card';
   progress.hidden = !waiting || minimal;
+  if (measured) {
+    const percent = Math.max(0, Math.min(100, Math.round(progressValue)));
+    progressFill.classList.remove('wm-progress-indeterminate');
+    progressFill.style.transform = `scaleX(${percent / 100})`;
+    progressTrack.setAttribute('aria-label', message || '进度');
+    progressTrack.setAttribute('aria-valuemin', '0');
+    progressTrack.setAttribute('aria-valuemax', '100');
+    progressTrack.setAttribute('aria-valuenow', String(percent));
+    progressTrack.setAttribute('aria-valuetext', `${percent}%`);
+    progressMeta.textContent = `${percent}%`;
+    progressMeta.hidden = false;
+  } else {
+    progressFill.classList.add('wm-progress-indeterminate');
+    progressFill.style.transform = '';
+    progressTrack.setAttribute('aria-label', message || '进度');
+    progressTrack.removeAttribute('aria-valuemin');
+    progressTrack.removeAttribute('aria-valuemax');
+    progressTrack.removeAttribute('aria-valuenow');
+    progressTrack.removeAttribute('aria-valuetext');
+    progressMeta.textContent = '';
+    progressMeta.hidden = true;
+  }
   if (minimal) {
     setBadge('');
   } else if (forceToolchain) {

@@ -412,7 +412,12 @@ window.__ModuleLoader__.load({
               if (disposed) return;
               setStatus(next);
               setDisconnected(false);
-              if (next.phase === 'downloading' || next.phase === 'verifying')
+              if (
+                next.phase === 'downloading' ||
+                next.phase === 'verifying' ||
+                next.phase === 'installing' ||
+                next.phase === 'restarting'
+              )
                 delay = 400;
               else if (next.phase === 'checking') delay = 750;
             } else {
@@ -491,6 +496,13 @@ window.__ModuleLoader__.load({
       const percent = download
         ? Math.floor((100 * status.completed) / status.total)
         : 0;
+      const extracting =
+        phase === 'restarting' &&
+        typeof status.extract_percent === 'number' &&
+        Number.isFinite(status.extract_percent);
+      const extractPercent = extracting
+        ? Math.max(0, Math.min(100, Math.round(status.extract_percent)))
+        : 0;
       const message = {
         checking: '正在检查更新…',
         current: latestTag
@@ -502,7 +514,7 @@ window.__ModuleLoader__.load({
         installing: status?.tag
           ? `正在替换 ${status.tag} 发行文件…`
           : '正在替换主机发行文件…',
-        restarting: '正在重启后台，连接恢复后可继续使用',
+        restarting: extracting ? null : '正在重启后台，连接恢复后可继续使用',
         updated: '主机已更新',
         failed: status?.message,
         unsupported: '此主机的版本尚不支持远程更新',
@@ -608,6 +620,28 @@ window.__ModuleLoader__.load({
               'span',
               { className: 'wm-muted wm-tabular' },
               `${mib(status.completed)} / ${mib(status.total)} MiB · ${percent}% · ${mib(status.bytes_per_second)} MiB/s`,
+            ),
+          ),
+        extracting &&
+          h(
+            'div',
+            { className: 'wm-progress' },
+            h(
+              'span',
+              { className: 'wm-muted wm-tabular' },
+              status.tag
+                ? `正在解压 ${status.tag} 运行文件`
+                : '正在解压运行文件',
+            ),
+            h(ProgressBar, {
+              label: '运行文件解压进度',
+              max: 100,
+              value: extractPercent,
+            }),
+            h(
+              'span',
+              { className: 'wm-muted wm-tabular' },
+              `${extractPercent}%`,
             ),
           ),
         !status?.enabled &&

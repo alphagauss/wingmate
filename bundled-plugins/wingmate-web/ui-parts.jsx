@@ -263,6 +263,7 @@ export function createUiParts(react, primitives) {
         aria-valuemin={measured ? 0 : undefined}
         aria-valuemax={measured ? max : undefined}
         aria-valuenow={measured ? Math.min(max, Math.max(0, value)) : undefined}
+        aria-valuetext={measured ? `${Math.round(ratio * 100)}%` : undefined}
       >
         <div
           className={

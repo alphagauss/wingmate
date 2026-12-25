@@ -145,10 +145,17 @@ private class EngineSettings(
         with(ui) {
             body.section {
                 val state = status
+                val subtitle =
+                    when (state) {
+                        is RuntimeStatus.Failed -> state.reason
+                        is RuntimeStatus.Installing ->
+                            if (state.progress > 0) "${state.progress}%" else null
+                        else -> null
+                    }
                 addView(
                     row(
                         summary,
-                        subtitle = (state as? RuntimeStatus.Failed)?.reason,
+                        subtitle = subtitle,
                         icon = R.drawable.ic_settings_engine,
                         maxSubtitleLines = Int.MAX_VALUE,
                     ),
@@ -157,8 +164,10 @@ private class EngineSettings(
                     addView(
                         ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal)
                             .apply {
+                                max = 100
                                 isIndeterminate = state.progress == 0
                                 progress = state.progress
+                                if (state.progress > 0) contentDescription = "${state.progress}%"
                             },
                         LinearLayout.LayoutParams(-1, activity.dp(10)).apply {
                             setMargins(activity.dp(16), 0, activity.dp(16), activity.dp(12))

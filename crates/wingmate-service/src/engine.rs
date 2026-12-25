@@ -43,7 +43,7 @@ pub struct Snapshot {
     pub error: Option<String>,
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartupStage {
     Checking,
     Connecting,

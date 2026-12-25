@@ -120,8 +120,23 @@
         </div>
         <p id="hint" class="wm-subtitle" hidden></p>
       </div>
-      <div id="progress" class="wm-progress-track" aria-hidden="true" hidden>
-        <div class="wm-progress-fill"></div>
+      <div id="progress" class="wm-progress" hidden>
+        <div
+          id="progress-track"
+          class="wm-progress-track"
+          role="progressbar"
+          aria-label="运行状态进度"
+        >
+          <div
+            id="progress-fill"
+            class="wm-progress-fill wm-progress-indeterminate"
+          ></div>
+        </div>
+        <span
+          id="progress-meta"
+          class="wm-progress-meta wm-tabular"
+          hidden
+        ></span>
       </div>
       <details id="details" class="wm-disclosure" hidden>
         <summary>

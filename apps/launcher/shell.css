@@ -494,7 +494,20 @@ html[data-theme="dark"] .wm-brand-logo {
   }
 }
 
-/* 细轨不定进度条：仅过渡 transform，零重排 */
+/* 细轨进度条：确定态仅过渡 transform: scaleX，不定态使用单条平滑滑块，零重排 */
+.wm-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wm-stage .wm-progress {
+  width: min(100%, 280px);
+  align-items: center;
+}
+
 .wm-progress-track {
   position: relative;
   width: 100%;
@@ -505,18 +518,30 @@ html[data-theme="dark"] .wm-brand-logo {
   background: var(--dsw-alias-border-l2);
 }
 
-.wm-stage .wm-progress-track {
-  width: min(100%, 280px);
-}
-
 .wm-progress-fill {
   position: absolute;
   inset: 0;
-  width: 38%;
   border-radius: 999px;
   corner-shape: round;
   background: var(--dsw-alias-state-business-primary);
-  animation: wm-progress-slide 1.25s var(--ds-ease-in-out) infinite;
+  transform-origin: left center;
+  transition: transform var(--wm-duration-feedback) linear;
+}
+
+.wm-progress-indeterminate {
+  width: 36%;
+  transition: none;
+  animation: wm-progress-slide 1.25s var(--wm-ease-standard) infinite;
+}
+
+.wm-progress-meta {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.wm-tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 @keyframes wm-progress-slide {
@@ -524,7 +549,7 @@ html[data-theme="dark"] .wm-brand-logo {
     transform: translateX(-110%);
   }
   100% {
-    transform: translateX(290%);
+    transform: translateX(300%);
   }
 }
 
@@ -1070,19 +1095,20 @@ html[data-theme="dark"] .wm-brand-logo {
 
 /* 切入后台或隐藏容器暂停持续动画 */
 html[data-wm-motion-hidden] .wm-spinner,
-html[data-wm-motion-hidden] .wm-progress-fill,
+html[data-wm-motion-hidden] .wm-progress-indeterminate,
 [hidden] .wm-spinner,
-[hidden] .wm-progress-fill {
+[hidden] .wm-progress-indeterminate {
   animation-play-state: paused !important;
 }
 
 /* 减少动态效果完整降级 */
 @media (prefers-reduced-motion: reduce) {
   .wm-spinner,
-  .wm-progress-fill,
+  .wm-progress-indeterminate,
   .wm-dialog[open] {
     animation: none;
   }
+  .wm-progress-fill,
   .wm-btn,
   .wm-input,
   .wm-password-eye,

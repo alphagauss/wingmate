@@ -121,9 +121,12 @@ fn run() -> Result<()> {
         command.as_deref(),
         Some("internal-start" | "internal-restart")
     ) {
-        use service::BootstrapEvent;
+        use service::{BootstrapEvent, BootstrapProgress};
         let emit = |event| println!("{}", serde_json::to_string(&event).unwrap());
-        let report = |stage| emit(BootstrapEvent::Stage(stage));
+        let report = |progress| match progress {
+            BootstrapProgress::Stage(stage) => emit(BootstrapEvent::Stage(stage)),
+            BootstrapProgress::Extract(percent) => emit(BootstrapEvent::ExtractProgress(percent)),
+        };
         let ready =
             |state: &service::Snapshot| emit(BootstrapEvent::Ready(Box::new(state.clone())));
         let result = if command.as_deref() == Some("internal-start") {

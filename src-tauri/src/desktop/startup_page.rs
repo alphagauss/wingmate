@@ -8,6 +8,8 @@ pub(super) struct CardStatus {
     message: &'static str,
     hint: &'static str,
     waiting: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<u8>,
     error: Option<String>,
     actions: &'static str,
     target: Option<RestartTarget>,
@@ -23,6 +25,7 @@ impl CardStatus {
             message,
             hint,
             waiting: true,
+            progress: None,
             error: None,
             actions: "",
             target: None,
@@ -42,13 +45,21 @@ impl CardStatus {
         match stage {
             StartupStage::Checking => Self::delayed("正在检查后台…"),
             StartupStage::Connecting => Self::delayed("正在连接已有后台…"),
-            StartupStage::Extracting => {
-                Self::waiting("正在解压运行文件…", "首次启动可能需要一点时间。")
-            }
+            StartupStage::Extracting => Self::waiting(
+                "正在解压运行文件…",
+                "首次启动或更新组件时可能需要一点时间。",
+            ),
             StartupStage::Starting => {
                 Self::waiting("正在启动后台…", "后台就绪后将自动打开工作台。")
             }
             StartupStage::Stopping => Self::waiting("正在停止后台…", ""),
+        }
+    }
+
+    fn extracting(percent: u8) -> Self {
+        Self {
+            progress: Some(percent.min(100)),
+            ..Self::for_stage(StartupStage::Extracting)
         }
     }
 
@@ -69,6 +80,7 @@ impl CardStatus {
             message,
             hint,
             waiting: false,
+            progress: None,
             error: Some(error),
             actions: "retry",
             target: None,
@@ -82,6 +94,7 @@ impl CardStatus {
             message: "后台已停止",
             hint: "启动后将自动打开工作台。",
             waiting: false,
+            progress: None,
             error: None,
             actions: "start",
             target: None,
@@ -116,6 +129,7 @@ impl CardStatus {
                 "可用当前管理服务启动 DSH，或先更新管理服务。"
             },
             waiting: false,
+            progress: None,
             error: None,
             actions: if desktop_only {
                 "update-desktop"
@@ -146,6 +160,7 @@ impl CardStatus {
             message: "无法重开窗口",
             hint: "",
             waiting: false,
+            progress: None,
             error: Some(error),
             actions: "retry-reopen",
             target: None,
@@ -163,6 +178,7 @@ impl CardStatus {
             message: "随包 Node 正在使用",
             hint: "结束这些进程会中断它们正在执行的任务。",
             waiting: false,
+            progress: None,
             error: Some(blocked.to_string()),
             actions: "force-toolchain",
             target: Some(target),
@@ -253,6 +269,10 @@ impl StartupPage {
         self.show_status(app, CardStatus::for_stage(stage), show_card);
     }
 
+    pub(super) fn show_extract_progress(&self, app: &AppHandle, percent: u8) {
+        self.show_status(app, CardStatus::extracting(percent), true);
+    }
+
     fn show_status(&self, app: &AppHandle, status: CardStatus, show_card: bool) {
         let page = self.clone();
         let handle = app.clone();
@@ -278,6 +298,7 @@ impl StartupPage {
                             message: "无法打开工作台",
                             hint: "可重试连接后台。",
                             waiting: false,
+                            progress: None,
                             error: None,
                             actions: "retry",
                             target: None,
@@ -327,5 +348,15 @@ mod tests {
         );
         assert!(!page.is_home(&page.connections()));
         assert!(!StartupPage::new(None).is_home(&url));
+    }
+
+    #[test]
+    fn card_status_serializes_extract_progress_only_when_measured() {
+        let extracting = serde_json::to_value(CardStatus::extracting(120)).unwrap();
+        assert_eq!(extracting["progress"], 100);
+        assert_eq!(extracting["waiting"], true);
+
+        let starting = serde_json::to_value(CardStatus::for_stage(StartupStage::Starting)).unwrap();
+        assert!(starting.get("progress").is_none());
     }
 }

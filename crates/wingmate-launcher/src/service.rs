@@ -16,9 +16,16 @@ pub use wingmate_service::host::{
 };
 use wingmate_service::{engine, host, runtime::Runtime};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BootstrapProgress {
+    Stage(StartupStage),
+    Extract(u8),
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum BootstrapEvent {
     Stage(StartupStage),
+    ExtractProgress(u8),
     Ready(Box<Snapshot>),
     ToolchainBusy(ToolchainBusy),
 }
@@ -166,7 +173,8 @@ fn prepare(
     home: &Path,
     tools: Option<crate::toolchains::Prepared>,
     approval: ToolchainApproval<'_>,
-    report: impl Fn(StartupStage),
+    report: impl Fn(BootstrapProgress),
+    meter: Option<&mut crate::runtime::ExtractMeter<'_>>,
 ) -> Result<()> {
     let _operation = operation_lock(home)?;
     anyhow::ensure!(
@@ -176,7 +184,18 @@ fn prepare(
     let tools = tools
         .map(|tools| tools.publish(home, approval))
         .transpose()?;
-    let directory = crate::runtime::prepare(home, || report(StartupStage::Extracting))?;
+    let has_total = meter
+        .as_deref()
+        .is_some_and(crate::runtime::ExtractMeter::has_total);
+    let directory = crate::runtime::prepare(
+        home,
+        || {
+            if !has_total {
+                report(BootstrapProgress::Stage(StartupStage::Extracting));
+            }
+        },
+        meter,
+    )?;
     let node = crate::toolchains::node(home)?;
     let runtime = Runtime {
         id: crate::runtime::ID.into(),
@@ -205,17 +224,24 @@ fn prepare(
     Ok(())
 }
 
+fn pending_extract_bytes(home: &Path) -> u64 {
+    let toolchains = crate::toolchains::pending_bytes(home).unwrap_or(0);
+    let runtime = crate::runtime::pending_bytes(home).unwrap_or(0);
+    toolchains.saturating_add(runtime)
+}
+
 fn start_local(
     home: &Path,
     expected: Option<&RestartTarget>,
     restart: bool,
     approval: ToolchainApproval<'_>,
-    report: impl Fn(StartupStage),
+    extract_interval: Duration,
+    report: impl Fn(BootstrapProgress),
     ready: impl FnOnce(&Snapshot),
     cleanup: bool,
 ) -> Result<Snapshot> {
     let _bootstrap = bootstrap_lock(home)?;
-    report(StartupStage::Checking);
+    report(BootstrapProgress::Stage(StartupStage::Checking));
     let desired = components::service_revision()?;
     let mut endpoint = if let Some(target) = expected {
         let current = host::endpoint(home)?.context("原管理服务已退出，请重新检查")?;
@@ -227,13 +253,25 @@ fn start_local(
     } else {
         ensure_host(home)?
     };
+    let report_extract = |percent| report(BootstrapProgress::Extract(percent));
+    let mut meter = crate::runtime::ExtractMeter::new(
+        pending_extract_bytes(home),
+        extract_interval,
+        &report_extract,
+    );
+    let has_total = meter.has_total();
+    let notify_extract = || {
+        if !has_total {
+            report(BootstrapProgress::Stage(StartupStage::Extracting));
+        }
+    };
     if restart {
         let current = host::call(&endpoint, "status", None)?;
         anyhow::ensure!(
             expected.is_none_or(|target| target.matches(&current)),
             "后台实例已更换，请重新检查"
         );
-        let tools = crate::toolchains::prepare(home, || report(StartupStage::Extracting))?;
+        let tools = crate::toolchains::prepare(home, notify_extract, Some(&mut meter))?;
         let replacement = if endpoint.revision != desired {
             let binary = components::prepare(home, false)?;
             anyhow::ensure!(binary.revision == desired, "服务构建产物已变化，请重试");
@@ -242,19 +280,23 @@ fn start_local(
             None
         };
         if let Some(state) = current.business {
-            report(StartupStage::Stopping);
+            meter.pause();
+            report(BootstrapProgress::Stage(StartupStage::Stopping));
             host::call(&endpoint, "stop", Some(&state.instance))?;
         }
-        prepare(home, tools, approval, &report)?;
+        prepare(home, tools, approval, &report, Some(&mut meter))?;
+        if meter.started() {
+            meter.finish();
+        }
         if let Some(binary) = replacement {
-            report(StartupStage::Stopping);
+            report(BootstrapProgress::Stage(StartupStage::Stopping));
             shutdown_endpoint(home, &endpoint).context("退出旧管理服务失败")?;
-            report(StartupStage::Starting);
+            report(BootstrapProgress::Stage(StartupStage::Starting));
             endpoint = start_prepared_host(home, binary).context("启动新版管理服务失败")?;
         }
     }
     let state = if let Some(state) = host::call(&endpoint, "status", None)?.business {
-        report(StartupStage::Connecting);
+        report(BootstrapProgress::Stage(StartupStage::Connecting));
         let deadline = Instant::now() + Duration::from_secs(150);
         let mut state = state;
         let mut poll_ms = 10u64;
@@ -273,10 +315,13 @@ fn start_local(
         state
     } else {
         if !restart {
-            let tools = crate::toolchains::prepare(home, || report(StartupStage::Extracting))?;
-            prepare(home, tools, approval, &report)?;
+            let tools = crate::toolchains::prepare(home, notify_extract, Some(&mut meter))?;
+            prepare(home, tools, approval, &report, Some(&mut meter))?;
+            if meter.started() {
+                meter.finish();
+            }
         }
-        report(StartupStage::Starting);
+        report(BootstrapProgress::Stage(StartupStage::Starting));
         host::call(&endpoint, "start", None)
             .context("启动 DSH 失败，请检查 service.log")?
             .business
@@ -314,15 +359,15 @@ fn start_client(
     expected: Option<&RestartTarget>,
     restart: bool,
     approval: ToolchainApproval<'_>,
-    report: impl Fn(StartupStage),
+    report: impl Fn(BootstrapProgress),
     ready: impl FnOnce(&Snapshot),
 ) -> Result<Snapshot> {
     if let Some(executable) = std::env::var_os("WINGMATE_LAUNCHER") {
-        report(if restart {
+        report(BootstrapProgress::Stage(if restart {
             StartupStage::Stopping
         } else {
             StartupStage::Checking
-        });
+        }));
         let mut command = Command::new(executable);
         crate::runtime::quiet(&mut command);
         command.arg(if restart {
@@ -355,7 +400,10 @@ fn start_client(
         let mut busy = None;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             match serde_json::from_str::<BootstrapEvent>(&line?)? {
-                BootstrapEvent::Stage(stage) => report(stage),
+                BootstrapEvent::Stage(stage) => report(BootstrapProgress::Stage(stage)),
+                BootstrapEvent::ExtractProgress(percent) => {
+                    report(BootstrapProgress::Extract(percent))
+                }
                 BootstrapEvent::Ready(value) => {
                     if let Some(ready) = ready.take() {
                         ready(&value);
@@ -376,19 +424,39 @@ fn start_client(
         );
         state.context("发行入口未返回业务状态")
     } else {
-        start_local(home, expected, restart, approval, report, ready, true)
+        start_local(
+            home,
+            expected,
+            restart,
+            approval,
+            Duration::from_millis(100),
+            report,
+            ready,
+            true,
+        )
     }
 }
 
 // Keep the prior components available until the updater has confirmed the gateway.
-pub(crate) fn activate_host_update(home: &Path, expected: &RestartTarget) -> Result<()> {
+pub(crate) fn activate_host_update(
+    home: &Path,
+    expected: &RestartTarget,
+    on_extract: impl Fn(Option<u8>),
+) -> Result<()> {
     if expected.business.is_some() {
         start_local(
             home,
             Some(expected),
             true,
             ToolchainApproval::None,
-            |_| {},
+            Duration::from_millis(250),
+            |progress| match progress {
+                BootstrapProgress::Extract(percent) => on_extract(Some(percent)),
+                BootstrapProgress::Stage(
+                    StartupStage::Stopping | StartupStage::Starting | StartupStage::Connecting,
+                ) => on_extract(None),
+                BootstrapProgress::Stage(_) => {}
+            },
             |_| {},
             false,
         )?;
@@ -399,9 +467,25 @@ pub(crate) fn activate_host_update(home: &Path, expected: &RestartTarget) -> Res
             expected.matches(&host::call(&endpoint, "status", None)?),
             "后台实例已更换，请重新检查"
         );
-        let tools = crate::toolchains::prepare(home, || {})?;
+        let report_extract = |percent| on_extract(Some(percent));
+        let mut meter = crate::runtime::ExtractMeter::new(
+            pending_extract_bytes(home),
+            Duration::from_millis(250),
+            &report_extract,
+        );
+        let tools = crate::toolchains::prepare(home, || {}, Some(&mut meter))?;
         let binary = components::prepare(home, false)?;
-        prepare(home, tools, ToolchainApproval::None, |_| {})?;
+        prepare(
+            home,
+            tools,
+            ToolchainApproval::None,
+            |_| {},
+            Some(&mut meter),
+        )?;
+        if meter.started() {
+            meter.finish();
+            on_extract(None);
+        }
         if endpoint.revision != binary.revision {
             shutdown_endpoint(home, &endpoint)?;
             start_prepared_host(home, binary)?;
@@ -419,7 +503,7 @@ pub fn start(home: &Path) -> Result<Snapshot> {
 }
 pub fn start_with_progress(
     home: &Path,
-    report: impl Fn(StartupStage),
+    report: impl Fn(BootstrapProgress),
     ready: impl FnOnce(&Snapshot),
 ) -> Result<Snapshot> {
     start_client(home, None, false, ToolchainApproval::None, report, ready)
@@ -430,7 +514,7 @@ pub fn restart(home: &Path) -> Result<Snapshot> {
 pub fn restart_with_progress(
     home: &Path,
     target: Option<&RestartTarget>,
-    report: impl Fn(StartupStage),
+    report: impl Fn(BootstrapProgress),
     ready: impl FnOnce(&Snapshot),
 ) -> Result<Snapshot> {
     restart_with_toolchain_approval(home, target, ToolchainApproval::None, report, ready)
@@ -440,7 +524,7 @@ pub fn restart_with_toolchain_approval(
     home: &Path,
     target: Option<&RestartTarget>,
     approval: ToolchainApproval<'_>,
-    report: impl Fn(StartupStage),
+    report: impl Fn(BootstrapProgress),
     ready: impl FnOnce(&Snapshot),
 ) -> Result<Snapshot> {
     start_client(home, target, true, approval, report, ready)
@@ -557,8 +641,19 @@ pub fn start_host(home: &Path) -> Result<()> {
     let _bootstrap = bootstrap_lock(home)?;
     let endpoint = ensure_host(home)?;
     if host::call(&endpoint, "status", None)?.business.is_none() {
-        let tools = crate::toolchains::prepare(home, || {})?;
-        prepare(home, tools, ToolchainApproval::None, |_| {})?;
+        let tools = crate::toolchains::prepare(home, || {}, None)?;
+        prepare(home, tools, ToolchainApproval::None, |_| {}, None)?;
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn bootstrap_event_round_trips_extract_progress() -> Result<()> {
+    let encoded = serde_json::to_string(&BootstrapEvent::ExtractProgress(42))?;
+    assert!(matches!(
+        serde_json::from_str::<BootstrapEvent>(&encoded)?,
+        BootstrapEvent::ExtractProgress(42)
+    ));
     Ok(())
 }

@@ -71,6 +71,8 @@ pub enum State {
     },
     Restarting {
         tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        extract_percent: Option<u8>,
     },
     Updated {
         tag: String,
@@ -314,8 +316,24 @@ mod tests {
             home.path(),
             &State::Restarting {
                 tag: "v1.0.0".into(),
+                extract_percent: Some(42),
             },
         )?;
+        assert!(matches!(
+            read(home.path())?,
+            State::Restarting {
+                extract_percent: Some(42),
+                ..
+            }
+        ));
+        let legacy = serde_json::from_str::<State>(r#"{"phase":"restarting","tag":"v1.0.0"}"#)?;
+        assert!(matches!(
+            legacy,
+            State::Restarting {
+                extract_percent: None,
+                ..
+            }
+        ));
         drop(download);
         assert!(switching(home.path()));
         drop(apply);

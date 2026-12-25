@@ -3,8 +3,10 @@ use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
 pub const ID: &str = env!("WINGMATE_RUNTIME_ID");
@@ -202,7 +204,197 @@ fn remove_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn prepare(home: &Path, on_extract: impl FnOnce()) -> Result<PathBuf> {
+pub(crate) struct ExtractMeter<'a> {
+    total: u64,
+    completed: u64,
+    started: bool,
+    active: bool,
+    last_percent: Option<u8>,
+    last_emit: Option<Instant>,
+    interval: Duration,
+    report: &'a dyn Fn(u8),
+}
+
+impl<'a> ExtractMeter<'a> {
+    pub(crate) fn new(total: u64, interval: Duration, report: &'a dyn Fn(u8)) -> Self {
+        Self {
+            total,
+            completed: 0,
+            started: false,
+            active: false,
+            last_percent: None,
+            last_emit: None,
+            interval,
+            report,
+        }
+    }
+
+    pub(crate) fn has_total(&self) -> bool {
+        self.total > 0
+    }
+
+    pub(crate) fn started(&self) -> bool {
+        self.started
+    }
+
+    pub(crate) fn pause(&mut self) {
+        self.active = false;
+    }
+
+    fn begin_archive(&mut self) {
+        self.started = true;
+        if self.total == 0 || self.active {
+            return;
+        }
+        self.active = true;
+        let percent = self.current_percent();
+        self.last_percent = Some(percent);
+        self.last_emit = Some(Instant::now());
+        (self.report)(percent);
+    }
+
+    fn current_percent(&self) -> u8 {
+        if self.total == 0 {
+            return 0;
+        }
+        ((u128::from(self.completed.min(self.total)) * 100) / u128::from(self.total)).min(100) as u8
+    }
+
+    fn advance(&mut self, bytes: u64, cap: u64) {
+        if self.total == 0 || bytes == 0 {
+            return;
+        }
+        self.started = true;
+        self.completed = self
+            .completed
+            .saturating_add(bytes)
+            .min(cap)
+            .min(self.total);
+        self.emit(false);
+    }
+
+    fn complete_to(&mut self, target: u64) {
+        if self.total == 0 {
+            return;
+        }
+        self.started = true;
+        self.completed = self.completed.max(target).min(self.total);
+        self.emit(self.completed >= self.total);
+    }
+
+    pub(crate) fn finish(&mut self) {
+        if self.total == 0 || !self.started {
+            return;
+        }
+        self.completed = self.total;
+        self.emit(true);
+    }
+
+    fn emit(&mut self, force: bool) {
+        let percent = self.current_percent();
+        if self.last_percent == Some(percent) {
+            return;
+        }
+        let now = Instant::now();
+        if force
+            || percent == 100
+            || self
+                .last_emit
+                .is_none_or(|last| now.duration_since(last) >= self.interval)
+        {
+            self.last_percent = Some(percent);
+            self.last_emit = Some(now);
+            (self.report)(percent);
+        }
+    }
+}
+
+struct ProgressReader<'a, 'b, R> {
+    inner: R,
+    meter: &'a mut ExtractMeter<'b>,
+    cap: u64,
+}
+
+impl<'a, 'b, R> ProgressReader<'a, 'b, R> {
+    fn new(inner: R, meter: &'a mut ExtractMeter<'b>, cap: u64) -> Self {
+        Self { inner, meter, cap }
+    }
+}
+
+impl<R: Read> Read for ProgressReader<'_, '_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buf)?;
+        if count > 0 {
+            self.meter.advance(count as u64, self.cap);
+        }
+        Ok(count)
+    }
+}
+
+pub(crate) fn archive_size(name: &str) -> Result<u64> {
+    let archive = ARCHIVES
+        .iter()
+        .find(|(key, _)| *key == name)
+        .with_context(|| format!("缺少运行组件 {name}"))?
+        .1;
+    #[cfg(feature = "bundled-runtime")]
+    {
+        Ok(archive.len() as u64)
+    }
+    #[cfg(not(feature = "bundled-runtime"))]
+    {
+        Ok(fs::metadata(archive)
+            .with_context(|| format!("缺少运行组件归档 {name}"))?
+            .len())
+    }
+}
+
+fn pending_components<'a>(parent: &Path, source: &str, target: &'a Manifest) -> Vec<&'a str> {
+    let destination = parent.join(target.directory());
+    let installed = match destination.symlink_metadata() {
+        Ok(metadata)
+            if metadata.is_dir()
+                && fs::read_to_string(destination.join(BASE_MARKER))
+                    .is_ok_and(|hash| hash == target.base()) =>
+        {
+            match fs::read_to_string(destination.join(INSTALLED)) {
+                Ok(current) if current == source => return Vec::new(),
+                Ok(current) => Manifest::parse(&current)
+                    .ok()
+                    .filter(|manifest| manifest.base() == target.base()),
+                Err(_) => None,
+            }
+        }
+        _ => None,
+    };
+    target
+        .components
+        .iter()
+        .filter(|(name, part)| {
+            name.as_str() != TOOLCHAINS
+                && installed
+                    .as_ref()
+                    .and_then(|current| current.components.get(*name))
+                    != Some(*part)
+        })
+        .map(|(name, _)| name.as_str())
+        .collect()
+}
+
+pub(crate) fn pending_bytes(home: &Path) -> Result<u64> {
+    let target = Manifest::parse(MANIFEST)?;
+    let mut total = 0u64;
+    for name in pending_components(&home.join("runtimes"), MANIFEST, &target) {
+        total = total.saturating_add(archive_size(name)?);
+    }
+    Ok(total)
+}
+
+pub fn prepare(
+    home: &Path,
+    on_extract: impl FnOnce(),
+    mut meter: Option<&mut ExtractMeter<'_>>,
+) -> Result<PathBuf> {
     let target = Manifest::parse(MANIFEST).context("运行组件尚未准备，请检查构建产物")?;
     install_components(
         &home.join("runtimes"),
@@ -210,7 +402,7 @@ pub fn prepare(home: &Path, on_extract: impl FnOnce()) -> Result<PathBuf> {
         &target,
         on_extract,
         |name, stage| {
-            unpack(name, stage)?;
+            unpack_with_progress(name, stage, meter.as_deref_mut())?;
             #[cfg(not(feature = "bundled-runtime"))]
             if name == "base" {
                 let package: serde_json::Value =
@@ -237,7 +429,11 @@ pub(crate) fn toolchain_revision() -> Result<Option<String>> {
     ))
 }
 
-pub(crate) fn unpack(name: &str, stage: &Path) -> Result<()> {
+pub(crate) fn unpack_with_progress(
+    name: &str,
+    stage: &Path,
+    meter: Option<&mut ExtractMeter<'_>>,
+) -> Result<()> {
     let archive = ARCHIVES
         .iter()
         .find(|(key, _)| *key == name)
@@ -245,7 +441,16 @@ pub(crate) fn unpack(name: &str, stage: &Path) -> Result<()> {
         .1;
     #[cfg(not(feature = "bundled-runtime"))]
     let archive = fs::File::open(archive).context("缺少运行组件归档")?;
-    tar::Archive::new(zstd::stream::read::Decoder::new(archive)?).unpack(stage)?;
+    if let Some(meter) = meter {
+        meter.begin_archive();
+        let size = archive_size(name)?;
+        let target = meter.completed.saturating_add(size);
+        let reader = ProgressReader::new(archive, meter, target);
+        tar::Archive::new(zstd::stream::read::Decoder::new(reader)?).unpack(stage)?;
+        meter.complete_to(target);
+    } else {
+        tar::Archive::new(zstd::stream::read::Decoder::new(archive)?).unpack(stage)?;
+    }
     Ok(())
 }
 
@@ -254,7 +459,7 @@ fn install_components(
     source: &str,
     target: &Manifest,
     on_extract: impl FnOnce(),
-    unpack: impl Fn(&str, &Path) -> Result<()>,
+    mut unpack: impl FnMut(&str, &Path) -> Result<()>,
 ) -> Result<PathBuf> {
     fs::create_dir_all(parent)?;
     anyhow::ensure!(
@@ -536,6 +741,96 @@ mod cleanup_tests {
         state.runtime_revision = Some("different".into());
         cleanup_after_ready(home.path(), &state);
         assert!(old.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn extract_meter_reports_clamped_monotonic_percentages_and_resumes_after_pause() -> Result<()> {
+        let seen = std::cell::RefCell::new(Vec::<u8>::new());
+        let record = |percent| seen.borrow_mut().push(percent);
+        let mut meter = ExtractMeter::new(100, Duration::ZERO, &record);
+        meter.begin_archive();
+        let data = vec![0u8; 40];
+        let mut reader = ProgressReader::new(io::Cursor::new(&data), &mut meter, 50);
+        let mut buf = [0u8; 15];
+        while reader.read(&mut buf)? > 0 {}
+        drop(reader);
+        // Simulate unread zstd trailer bytes accounted for at archive completion.
+        meter.complete_to(50);
+        // Pause during Stopping, then resume for the next archive without resetting to 0.
+        meter.pause();
+        meter.begin_archive();
+        let tail = vec![0u8; 60];
+        let mut reader = ProgressReader::new(io::Cursor::new(&tail), &mut meter, 100);
+        let mut sink = Vec::new();
+        reader.read_to_end(&mut sink)?;
+        drop(reader);
+        meter.finish();
+        let seen = seen.into_inner();
+        assert_eq!(seen.first(), Some(&0));
+        assert_eq!(seen.last(), Some(&100));
+        assert!(seen.windows(2).all(|pair| pair[0] <= pair[1]));
+        // Resuming after pause re-emits the current percentage (50) immediately.
+        assert_eq!(seen.iter().filter(|&&p| p == 50).count(), 2);
+
+        // Throttled meter still guarantees 0% on start and 100% on finish.
+        let throttled = std::cell::RefCell::new(Vec::<u8>::new());
+        let record_throttled = |percent| throttled.borrow_mut().push(percent);
+        let mut slow = ExtractMeter::new(100, Duration::from_secs(60), &record_throttled);
+        slow.begin_archive();
+        slow.advance(50, 100);
+        slow.finish();
+        assert_eq!(throttled.into_inner(), vec![0, 100]);
+
+        // Zero-total meter is a safe no-op.
+        let empty = std::cell::RefCell::new(Vec::<u8>::new());
+        let record_empty = |percent| empty.borrow_mut().push(percent);
+        let mut zero = ExtractMeter::new(0, Duration::ZERO, &record_empty);
+        zero.begin_archive();
+        zero.advance(10, 10);
+        zero.finish();
+        assert!(empty.into_inner().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_components_tracks_fresh_incremental_and_reformatted_manifests() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let make = |plugin_hash: char| {
+            serde_json::json!({
+                "format": 1,
+                "components": {
+                    "toolchains": { "sha256": "e".repeat(64), "paths": ["toolchains"] },
+                    "base": { "sha256": "a".repeat(64), "paths": ["node_modules"] },
+                    "config": { "sha256": "b".repeat(64), "paths": [WEB_PATCH] },
+                    "wingmate-web": {
+                        "sha256": plugin_hash.to_string().repeat(64),
+                        "paths": ["plugins/wingmate-web"]
+                    }
+                }
+            })
+            .to_string()
+        };
+        let first = make('c');
+        let second = make('d');
+        let first_manifest = Manifest::parse(&first)?;
+        assert_eq!(
+            pending_components(root.path(), &first, &first_manifest),
+            vec!["base", "config", "wingmate-web"]
+        );
+
+        let destination = root.path().join(first_manifest.directory());
+        fs::create_dir_all(&destination)?;
+        fs::write(destination.join(BASE_MARKER), first_manifest.base())?;
+        fs::write(destination.join(INSTALLED), &first)?;
+        assert!(pending_components(root.path(), &first, &first_manifest).is_empty());
+        assert!(pending_components(root.path(), &format!("{first}\n"), &first_manifest).is_empty());
+
+        let second_manifest = Manifest::parse(&second)?;
+        assert_eq!(
+            pending_components(root.path(), &second, &second_manifest),
+            vec!["wingmate-web"]
+        );
         Ok(())
     }
 }
