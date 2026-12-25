@@ -33,7 +33,7 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
 ## 插件 UI 与动效
 
 - 先按目标 DSH 版本找最接近的官方界面。设置项对照设置页，插件详情对照内置插件详情；从对应发布 tag 的 [UI/UX 指引](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/.agents/skills/dsh-client-ui-ux/SKILL.md)和[组件目录](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/client/ui-primitives/README.zh.md#component-catalog)确认可用接口。链接以本模板当前版本为例，升级时切换到目标 tag。
-- DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
+- DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives/client` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
 - 动效优先复用 DSH 宿主组件与 Token，统一语义档位与曲线（独立网页入口使用一致回退值）：
   - 微反馈：`var(--ds-transition-duration-fast, 100ms)` + `var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1))`（按钮、边框、悬停、透明度）。
   - 锚定浮层：进入 `--wm-duration-popover: 120ms` + `--wm-ease-popover: cubic-bezier(0.2, 0.9, 0.3, 1)`，退出 `--wm-duration-popover-exit: 100ms` + `ease-in`（下拉菜单、标题栏浮窗、角落错误浮窗；异步拉起的独立浮窗保持高初始不透明度快速落位，不从 `opacity: 0` 慢淡入）。

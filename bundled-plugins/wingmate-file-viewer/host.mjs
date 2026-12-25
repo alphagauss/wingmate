@@ -27,7 +27,7 @@ export async function apply(ctx) {
         const headers = {
           'Content-Type': asset.type,
           'Content-Length': String(asset.size),
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': 'private, max-age=31536000, immutable',
           ETag: `"${asset.hash}"`,
           'X-Content-Type-Options': 'nosniff',
         };

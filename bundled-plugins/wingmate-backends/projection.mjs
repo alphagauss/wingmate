@@ -578,6 +578,7 @@ export function createWorkbench(id, label, resolveCommand, index) {
       return (
         endpoint === 'models/catalog' ||
         endpoint === 'models/initializeDefaultModel' ||
+        endpoint === 'sessionStatus/mark' ||
         /^(workspace|session|commands|skills|messageFeedback)\//.test(endpoint)
       );
     },

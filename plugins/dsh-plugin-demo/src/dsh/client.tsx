@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import { App } from '../ui/App.tsx';
 import { StatisticsIcon } from '../ui/controls.tsx';
 import { createErrorCenter, ErrorProvider } from '../ui/errors.tsx';

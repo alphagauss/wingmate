@@ -137,6 +137,8 @@ test('only projected model calls are intercepted and desktop files stay native',
   assert.equal(backend.handles('models/catalog'), true);
   assert.equal(backend.handles('models/initializeDefaultModel'), true);
   assert.equal(backend.handles('models/other'), false);
+  assert.equal(backend.handles('sessionStatus/mark'), true);
+  assert.equal(backend.handles('sessionStatus/follow'), false);
   assert.equal(backend.handles('desktopFiles/open'), false);
   assert.equal(backend.handles('desktopFiles/canOpen'), false);
   assert.equal(backend.handles('desktopFiles/applications'), false);

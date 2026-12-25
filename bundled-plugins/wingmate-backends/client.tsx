@@ -284,7 +284,8 @@ window.__ModuleLoader__.load({
                 kind === 'session' &&
                 id.startsWith(backend + ':') &&
                 (action.startsWith('messageFeedback/') ||
-                  action === 'session/fork')
+                  action === 'session/fork' ||
+                  action === 'sessionStatus/mark')
               )
                 return unavailable;
               return source.call(this, kind, id, action);

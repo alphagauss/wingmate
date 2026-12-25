@@ -70,7 +70,7 @@ export async function buildPlugin(options = {}) {
         bundle: true,
         format: 'cjs',
         platform: 'browser',
-        external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],
+        external: ['react', '@deepseek-ai/dsh-client-ui-primitives/client'],
         loader: { '.css': 'text' },
         write: false,
       }).then((client) =>

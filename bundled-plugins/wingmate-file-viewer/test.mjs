@@ -28,6 +28,10 @@ test('静态路由只提供构建清单内容，支持 HEAD 和内容指纹缓�
     const response = await route.resource(request);
     assert.equal(response.status, 200);
     assert.equal(
+      response.headers.get('cache-control'),
+      'private, max-age=31536000, immutable',
+    );
+    assert.equal(
       createHash('sha256')
         .update(Buffer.from(await response.arrayBuffer()))
         .digest('hex'),

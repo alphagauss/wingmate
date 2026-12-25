@@ -45,6 +45,16 @@ test('external sessions withdraw DSH feedback and fork controls without changing
     false,
   );
   assert.equal(
+    ctx.remoteAccess
+      .source('session', 'codex:test', 'sessionStatus/mark')
+      .getSnapshot(),
+    false,
+  );
+  assert.equal(
+    ctx.remoteAccess.source('session', 'dsh-session', 'sessionStatus/mark'),
+    native,
+  );
+  assert.equal(
     ctx.remoteAccess.source('session', 'dsh-session', 'messageFeedback/put'),
     native,
   );

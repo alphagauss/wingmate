@@ -28,7 +28,7 @@ test('实际客户端产物使用宿主 React，注册侧栏与两个页面并�
   assert.equal(registration.id, pluginName);
   const client = registration.factory((id) => {
     if (id === 'react') return React;
-    assert.equal(id, '@deepseek-ai/dsh-client-ui-primitives');
+    assert.equal(id, '@deepseek-ai/dsh-client-ui-primitives/client');
     return {
       Button: ({ variant, size, icon, children, ...props }) =>
         React.createElement('button', props, icon, children),
