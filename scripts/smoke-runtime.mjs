@@ -138,8 +138,17 @@ async function smokeRuntime(runtime, work, env) {
       preset,
     );
   }
+  assert.throws(() =>
+    require.resolve('@deepseek-ai/dsh-client-remote-connection'),
+  );
+  assert.throws(() =>
+    require.resolve('@deepseek-ai/dsh-office-frame-forwarding-bundle'),
+  );
+  assert.throws(() =>
+    require.resolve('@deepseek-ai/dsh-client-ui-office-frame-forwarding'),
+  );
   checks.push(
-    '保留 Excel 工作簿预览注册，裁剪 LibreOffice，禁用内置 Office 预览、技能、默认预设文档工具及内置远程连接',
+    '保留 Excel 工作簿预览注册，裁剪 LibreOffice、仅 Electron 可用的 Office 帧转发及已禁用远程连接，禁用内置 Office 预览、技能、默认预设文档工具及内置远程连接',
   );
 
   assert.throws(() =>

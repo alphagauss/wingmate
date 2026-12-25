@@ -21,12 +21,30 @@ export function excludedRuntimeFile(
     )
   )
     return 'experimental-inspector';
+  if (
+    /(?:^|\/)node_modules\/@deepseek-ai\/dsh-client-remote-connection\//.test(
+      normalized,
+    )
+  )
+    return 'disabled-remote-connection';
+  if (
+    /(?:^|\/)node_modules\/@deepseek-ai\/(?:dsh-office-frame-forwarding-bundle|dsh-client-ui-office-frame-forwarding)\//.test(
+      normalized,
+    )
+  )
+    return 'office-frame-forwarding';
   if (/(?:^|\/)node_modules\/@vscode\/ripgrep(?:-[^/]+)?\//.test(normalized))
     return 'bundled-ripgrep';
   if (/\.(?:js|mjs|cjs|ts|mts|cts|css)\.map$/i.test(name)) return 'source-map';
   if (/\.pdb$/i.test(name)) return 'debug-symbols';
   if (/(?:^|\/)node_modules\/node-pty\/third_party\//.test(normalized))
     return 'node-pty-third-party';
+  if (
+    /(?:^|\/)node_modules\/@deepseek-ai\/dsh-cua-(?:animations|macos)\/native\/(?:windows\/)?tests\//.test(
+      normalized,
+    )
+  )
+    return 'native-test-files';
   if (
     /(?:^|\/)node_modules\/@deepseek-ai\/[^/]+\/src\/.*\.(?:webp|png|jpe?g|gif|svg|woff2?|ttf|otf|ico)$/i.test(
       normalized,
@@ -45,10 +63,13 @@ export function excludedRuntimeFile(
   )
     return 'foreign-cua-provider';
   const nativeBin = normalized.match(
-    /(?:^|\/)node_modules\/@deepseek-ai\/dsh-cua-(?:windows|macos)\/native\/bin\/(win|darwin)-(x64|arm64)\//,
+    /(?:^|\/)node_modules\/@deepseek-ai\/(?:dsh-cua-(?:windows|macos)|dsh-app-cast)\/native\/bin\/(win32|win|darwin)-(x64|arm64)\//,
   );
   if (nativeBin) {
-    const targetPlatform = nativeBin[1] === 'win' ? 'win32' : nativeBin[1];
+    const targetPlatform =
+      nativeBin[1] === 'win' || nativeBin[1] === 'win32'
+        ? 'win32'
+        : nativeBin[1];
     if (targetPlatform !== platform || nativeBin[2] !== arch)
       return 'foreign-native-binary';
   }

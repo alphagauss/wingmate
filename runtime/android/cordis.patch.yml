@@ -6,6 +6,9 @@
 - id: workspace-controller
   config:
     documentsDirectory: /root/workspace
+- id: deepseek-chat-import
+  config:
+    stagingDirectory: /tmp/dsh-deepseek-chat-import
 - insert:
     - id: wingmate-file-viewer
       name: /opt/dsh/plugins/wingmate-file-viewer/host.mjs
