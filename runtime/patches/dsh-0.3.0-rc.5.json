@@ -20,6 +20,16 @@
     "after": ""
   },
   {
+    "id": "restore-binary-workbooks-in-excel-preview",
+    "package": "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-sidebar-documentpreview/src/client/excel/index.ts",
+    "file": "lib/client.js",
+    "sha256": "2e846e5ee699b940517c3a9f013674d9107de7e75953a8e8febe3dbc347ccfbe",
+    "before": "extensions:[`csv`,`tsv`],binaryExtensions:[]",
+    "after": "extensions:[`xlsx`,`xls`,`csv`,`tsv`],binaryExtensions:[`xlsx`,`xls`]"
+  },
+  {
     "id": "hide-directory-picker-scrollbars-in-webview",
     "package": "@deepseek-ai/dsh-client-ui-directory-picker-browse",
     "version": "0.3.0-rc.5",

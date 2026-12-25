@@ -97,6 +97,13 @@ async function smokeRuntime(runtime, work, env) {
     'utf8',
   );
   assert.doesNotMatch(preview, /\bapply\$\d+\(ctx,\s*config\.office\b/);
+  assert.match(preview, /\bapply\$\d+\(ctx,\s*config\.excel\b/);
+  assert.ok(
+    preview.includes(
+      'extensions:[`xlsx`,`xls`,`csv`,`tsv`],binaryExtensions:[`xlsx`,`xls`]',
+    ),
+    'Excel 预览缺少工作簿的二进制格式注册',
+  );
   const webConfig = spawnSync(
     process.execPath,
     [
@@ -132,7 +139,7 @@ async function smokeRuntime(runtime, work, env) {
     );
   }
   checks.push(
-    'LibreOffice 运行内容已裁剪，内置 Office 预览、技能、默认预设文档工具及内置远程连接已禁用',
+    '保留 Excel 工作簿预览注册，裁剪 LibreOffice，禁用内置 Office 预览、技能、默认预设文档工具及内置远程连接',
   );
 
   assert.throws(() =>
