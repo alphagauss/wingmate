@@ -66,21 +66,6 @@ if (rustPlatform !== process.platform || rustArch !== process.arch) {
     `Node ${process.platform}-${process.arch} 与 Rust ${hostTarget} 的平台或架构不匹配`,
   );
 }
-const nodeVersion = process.versions.node.match(/^(\d+)\.(\d+)\.(\d+)/);
-const [nodeMajor, nodeMinor, nodePatch] = nodeVersion
-  ? nodeVersion.slice(1).map(Number)
-  : [0, 0, 0];
-const supportsDshNode =
-  (nodeMajor === 24 &&
-    (nodeMinor > 22 || (nodeMinor === 22 && nodePatch >= 3))) ||
-  nodeMajor > 26 ||
-  (nodeMajor === 26 &&
-    (nodeMinor > 13 || (nodeMinor === 13 && nodePatch >= 1)));
-if (!supportsDshNode) {
-  throw new Error(
-    `运行和构建 DSH 需要 Node.js ^24.22.3 或 >=26.13.1，当前 ${process.versions.node}`,
-  );
-}
 const nodeTarget = `${process.platform}-${process.arch}/node-${process.versions.modules}`;
 const out = join(root, 'work/build/runtime');
 const cache = join(root, 'work/cache/npm');
@@ -178,27 +163,25 @@ await mkdir(output, { recursive: true });
 await using scratch = await mkdtempDisposable(join(output, '.prepare-'));
 
 const components = {};
-if (!dev) {
-  const inputs = await toolchainInputs();
-  const lockedVersion = JSON.parse(inputs[0]).version;
-  if (process.versions.node.split('.')[0] !== lockedVersion.split('.')[0])
-    throw new Error(
-      `请使用与随包 Node ${lockedVersion} 同主版本的 Node 构建发行包`,
-    );
-  components.toolchains = await archiveComponent(
-    'toolchains',
-    digest(...inputs, hostTarget),
-    ['toolchains'],
-    () =>
-      prepareToolchains(
-        join(root, 'work/cache/node'),
-        scratch.path,
-        cache,
-        registry,
-        join(root, 'work/cache/cli-tools'),
-      ),
+const inputs = await toolchainInputs();
+const lockedVersion = JSON.parse(inputs[0]).version;
+if (process.versions.node.split('.')[0] !== lockedVersion.split('.')[0])
+  throw new Error(
+    `请使用与随包 Node ${lockedVersion} 同主版本的 Node 准备运行包（当前 ${process.versions.node}）`,
   );
-}
+components.toolchains = await archiveComponent(
+  'toolchains',
+  digest(...inputs, hostTarget),
+  ['toolchains'],
+  () =>
+    prepareToolchains(
+      join(root, 'work/cache/node'),
+      scratch.path,
+      cache,
+      registry,
+      join(root, 'work/cache/cli-tools'),
+    ),
+);
 components.base = await archiveComponent(
   'base',
   digest(

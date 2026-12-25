@@ -24,7 +24,7 @@ Windows ARM64 目前缺少 Sherpa-ONNX 原生包和 DSH 自动电脑操作的 AR
 
 生成内容统一放在 `work`。原始 npm 安装树位于 `work/cache/runtime-dependencies/<依赖指纹>`，npm 下载缓存位于 `work/cache/npm`。发行组件位于 `work/build/runtime`，开发组件位于 `work/dev/components`。Rust 二进制继续构建到 `target`，发行引导直接使用这些编译产物，不另建暂存副本。`runtime` 只保存受版本管理的声明、锁文件、补丁与控制代码。工作副本的缓存保留与清理边界见[缓存与构建目录清理](runtime-debugging.md#缓存与构建目录清理)。
 
-`pnpm runtime:dev` 和 `pnpm runtime:prepare` 共用按依赖声明、锁文件、目标平台和安装规则确定的原始安装缓存。插件或补丁变化不触发 `npm ci`。两种模式分别准备 DSH 基础包、各预装插件、代码补丁和启动配置的归档及清单。开发归档保留完整依赖，发行归档按下方规则裁剪。生成目录由工具管理，修改通过源文件进入。
+`pnpm runtime:dev` 和 `pnpm runtime:prepare` 共用按依赖声明、锁文件、目标平台和安装规则确定的原始安装缓存，以及 `work/cache/node`、`work/cache/cli-tools` 随包工具缓存。插件或补丁变化不触发 `npm ci`。两种模式分别准备随包工具、DSH 基础包、各预装插件、代码补丁和启动配置的归档及清单。开发归档保留完整依赖，发行归档按下方规则裁剪。生成目录由工具管理，修改通过源文件进入。
 
 插件组件需要重建时，先显式执行插件自己的 `build`（存在时），再用 `npm pack --ignore-scripts` 打包。开发准备按插件源码、共享源码和依赖锁判断是否复用已有组件，命中时跳过该插件的构建、打包和包内容检查。发行准备按实际打包产物做检查。插件负责产出自足的编译资源，解开插件包不安装其依赖。新插件需加入构建清单和启动配置。各组件分别判断缓存，基础包不受插件内容、启动配置和补丁文本变化影响。代码补丁在构建时对原始文件校验并生成最终文件，基础包排除由补丁包提供的路径。
 
@@ -36,7 +36,7 @@ Windows ARM64 目前缺少 Sherpa-ONNX 原生包和 DSH 自动电脑操作的 AR
 
 `pnpm build` 先准备运行归档并构建独立服务，再构建桌面，最后构建携带这些并列组件的发行入口。`pnpm build --headless` 跳过桌面及其系统构建前提。服务自身不携带 DSH 归档或解压依赖；桌面只携带运行清单元数据，资源仅在外层发行入口保存一份。服务构建不反向依赖发行入口或桌面，避免嵌套归档和构建循环。
 
-Android 本地版与桌面正式版共用 [Node 下载锁](../runtime/locks/node.json)及 [pnpm 锁](../runtime/locks/pnpm/package-lock.json)，统一提供 `node`、`npm`、`npx`、`pnpm` 和 `pnpx`，排除 `corepack`。Node 下载先校验指定平台产物的 SHA-256。桌面另按 [CLI 工具锁](../runtime/locks/cli-tools.json)随包提供 `rg` 与 `jq` 兜底命令（与 Android 本地版的基础搜索与 JSON 处理能力对齐），一并组装为 `toolchains` 组件，保留命令、运行库和许可，跳过发行包中的头文件。Android Linux 来宾保留自己的基础环境和运行配置。
+Android 本地版与电脑端（开发版与正式版）共用 [Node 下载锁](../runtime/locks/node.json)及 [pnpm 锁](../runtime/locks/pnpm/package-lock.json)，统一提供 `node`、`npm`、`npx`、`pnpm` 和 `pnpx`，排除 `corepack`。Node 下载先校验指定平台产物的 SHA-256。电脑端另按 [CLI 工具锁](../runtime/locks/cli-tools.json)随包提供 `rg` 与 `jq` 兜底命令（与 Android 本地版的基础搜索与 JSON 处理能力对齐），一并组装为 `toolchains` 组件，保留命令、运行库和许可，跳过发行包中的头文件。Android Linux 来宾保留自己的基础环境和运行配置。
 
 Android 本地版新增及升级随包 Ubuntu 系统依赖统一走 [Ubuntu `.deb` 锁定与打包流程](../runtime/android/README.md#ubuntu-系统依赖)。
 

@@ -195,14 +195,8 @@ pub(crate) fn node(home: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn diagnostics(home: &Path) -> Result<serde_json::Value> {
-    let node = if crate::IS_DEV {
-        runtime::node_info()?
-    } else {
-        runtime::check_node(&node(home)?)?
-    };
-    Ok(
-        serde_json::json!({"source": if crate::IS_DEV {"system"} else {"bundled"}, "info": node, "ok": true}),
-    )
+    let node = runtime::check_node(&node(home)?)?;
+    Ok(serde_json::json!({"source": "bundled", "info": node, "ok": true}))
 }
 
 #[cfg(test)]

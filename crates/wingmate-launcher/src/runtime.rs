@@ -228,14 +228,11 @@ pub fn prepare(home: &Path, on_extract: impl FnOnce()) -> Result<PathBuf> {
 }
 
 pub(crate) fn toolchain_revision() -> Result<Option<String>> {
-    if crate::IS_DEV {
-        return Ok(None);
-    }
     Ok(Some(
         Manifest::parse(MANIFEST)?
             .components
             .remove(TOOLCHAINS)
-            .context("发行包缺少 Node 工具组件")?
+            .context("运行包缺少 Node 工具组件")?
             .sha256,
     ))
 }
@@ -554,7 +551,7 @@ pub fn quiet(command: &mut Command) -> &mut Command {
 
 #[cfg(not(any(feature = "bundled-runtime", feature = "release-client")))]
 pub fn node() -> Result<PathBuf> {
-    Ok(check_node(Path::new("node"))?.path)
+    Ok(probe_node(Path::new("node"), false)?.path)
 }
 
 #[derive(serde::Serialize)]
@@ -562,35 +559,14 @@ pub(crate) struct NodeInfo {
     pub(crate) path: PathBuf,
     version: String,
     arch: String,
-    #[cfg(target_os = "macos")]
-    #[serde(skip)]
-    pub(crate) search_path: Option<std::ffi::OsString>,
-}
-
-pub(crate) fn node_info() -> Result<NodeInfo> {
-    let program = Path::new("node");
-    let result = check_node(program);
-    #[cfg(target_os = "macos")]
-    if result.is_err() {
-        let inherited = std::env::var_os("PATH");
-        if let Some(path) = crate::macos_path::from_login_shell()
-            .filter(|path| Some(path.as_os_str()) != inherited.as_deref())
-        {
-            return probe_node(program, Some(&path)).or(result);
-        }
-    }
-    result
 }
 
 pub(crate) fn check_node(program: &Path) -> Result<NodeInfo> {
-    probe_node(program, None)
+    probe_node(program, true)
 }
 
-fn probe_node(program: &Path, search_path: Option<&std::ffi::OsStr>) -> Result<NodeInfo> {
+fn probe_node(program: &Path, enforce_dsh_version: bool) -> Result<NodeInfo> {
     let mut command = Command::new(program);
-    if let Some(path) = search_path {
-        command.env("PATH", path);
-    }
     quiet(&mut command);
     let output = command
         .args([
@@ -614,11 +590,13 @@ fn probe_node(program: &Path, search_path: Option<&std::ffi::OsStr>) -> Result<N
         value["arch"]
     );
     let version = value["version"].as_str().context("Node 未返回版本")?;
-    let parsed = semver::Version::parse(version)?;
-    anyhow::ensure!(
-        supports_node(&parsed),
-        "需要 Node.js ^24.22.3 或 >=26.13.1，当前 {version}"
-    );
+    if enforce_dsh_version {
+        let parsed = semver::Version::parse(version)?;
+        anyhow::ensure!(
+            supports_node(&parsed),
+            "需要 Node.js ^24.22.3 或 >=26.13.1，当前 {version}"
+        );
+    }
     Ok(NodeInfo {
         path: PathBuf::from(value["path"].as_str().context("Node 未返回路径")?),
         version: version.to_owned(),
@@ -626,8 +604,6 @@ fn probe_node(program: &Path, search_path: Option<&std::ffi::OsStr>) -> Result<N
             .as_str()
             .context("Node 未返回架构")?
             .to_owned(),
-        #[cfg(target_os = "macos")]
-        search_path: search_path.map(ToOwned::to_owned),
     })
 }
 

@@ -48,7 +48,7 @@ wingmate_refresh=$(./target/release/wingmate install --shell sh) && eval "$wingm
 
 ## 开发入口
 
-在目标平台和架构上使用同架构的 Node/npm、Rust 和 pnpm。开发运行 DSH 需要 Node.js `^24.22.3 || >=26.13.1`，构建发行包还需与[随包 Node](runtime/locks/node.json) 使用相同的主版本。准备发行包时需要 `curl` 和可解包目标 Node 发行档的 `tar`，构建桌面时另需平台 Tauri 构建工具。本地发行和验收规则见[运行时维护指南](docs/runtime-maintenance.md#打包范围与所有权)。
+在目标平台和架构上使用同架构的 Node/npm、Rust 和 pnpm。开发准备与发行构建均只需本机 Node 与[随包 Node](runtime/locks/node.json) 使用相同的主版本，DSH 运行统一使用锁定的随包 Node（满足 `^24.22.3 || >=26.13.1`）。准备开发与发行运行包时需要 `curl` 和可解包目标 Node 发行档的 `tar`，构建桌面时另需平台 Tauri 构建工具。本地发行和验收规则见[运行时维护指南](docs/runtime-maintenance.md#打包范围与所有权)。
 
 ```powershell
 pnpm install --frozen-lockfile

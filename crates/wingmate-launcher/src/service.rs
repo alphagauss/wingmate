@@ -177,22 +177,14 @@ fn prepare(
         .map(|tools| tools.publish(home, approval))
         .transpose()?;
     let directory = crate::runtime::prepare(home, || report(StartupStage::Extracting))?;
-    let system_node = crate::IS_DEV.then(crate::runtime::node_info).transpose()?;
-    #[cfg(target_os = "macos")]
-    let search_path = system_node
-        .as_ref()
-        .and_then(|node| node.search_path.clone());
-    let node = match system_node {
-        Some(node) => node.path,
-        None => crate::toolchains::node(home)?,
-    };
+    let node = crate::toolchains::node(home)?;
     let runtime = Runtime {
         id: crate::runtime::ID.into(),
         revision: crate::runtime::REVISION.context("缺少运行组件清单")?.into(),
         directory,
         node,
         #[cfg(target_os = "macos")]
-        search_path,
+        search_path: None,
         dsh_home: if crate::IS_DEV {
             Some(home.parent().unwrap().join("dsh"))
         } else {
@@ -305,9 +297,7 @@ fn start_local(
                     && current.phase == "running"
                     && current.runtime_revision.as_deref() == crate::RUNTIME_REVISION
             }) {
-                if !crate::IS_DEV {
-                    crate::toolchains::cleanup(home)?;
-                }
+                crate::toolchains::cleanup(home)?;
                 crate::runtime::cleanup_after_ready(home, &current);
             }
             Ok(())
