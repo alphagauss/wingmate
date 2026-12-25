@@ -187,22 +187,6 @@ test('排除重复的 ripgrep、内嵌 DevTools、冗余依赖文件和源码重
   );
   assert.equal(
     excludedRuntimeFile(
-      'node_modules/@mixmark-io/domino/test/html5lib-tests.json',
-    ),
-    'package-dev-files',
-  );
-  assert.equal(
-    excludedRuntimeFile(
-      'node_modules/@mixmark-io/domino/.yarn/plugins/@yarnpkg/plugin-version.cjs',
-    ),
-    'package-dev-files',
-  );
-  assert.equal(
-    excludedRuntimeFile('node_modules/@mixmark-io/domino/lib/index.js'),
-    undefined,
-  );
-  assert.equal(
-    excludedRuntimeFile(
       'node_modules/@deepseek-ai/dsh-client-ui-settings-account/src/client/assets/onboarding-welcome.webp',
     ),
     'duplicate-source-asset',
@@ -222,6 +206,25 @@ test('排除重复的 ripgrep、内嵌 DevTools、冗余依赖文件和源码重
   assert.equal(
     excludedRuntimeFile(
       'node_modules/@deepseek-ai/dsh-client-ui-settings-account/src/client/index.tsx',
+    ),
+    undefined,
+  );
+});
+
+test('裁剪教程配图与 CUA 异架构文件，保留文档、许可证及其他包的辅助程序', () => {
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/example/native/bin/darwin-x64/helper',
+      'darwin',
+      'arm64',
+    ),
+    undefined,
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/current.json',
+      'darwin',
+      'arm64',
     ),
     undefined,
   );

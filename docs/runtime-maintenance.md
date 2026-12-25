@@ -18,7 +18,7 @@
 
 在目标系统和处理器架构上本机构建。准备阶段核对 Node 与 Rust 主机目标，并按 Node 平台和架构安装、裁剪依赖。Cargo 只内嵌与目标一致的归档。发行前在对应平台和架构用单文件产物验收，原生依赖覆盖范围以锁文件及实际结果为准。
 
-当前锁文件中的 Sherpa-ONNX 缺少 Windows ARM64 原生包。该组合要作为保留语音能力的完整发行，需先补齐并验收原生依赖。
+Windows ARM64 目前缺少 Sherpa-ONNX 原生包和 DSH 自动电脑操作的 ARM64 辅助程序。该组合作为完整发行前需补齐并验收两项原生依赖。
 
 新增组件需要明确它属于“随包提供”“使用系统安装”还是“用户按需安装/下载”，以及是否增加了使用前提。组件名称和版本放在实际依赖声明中，文档记录为什么加入，不维护第二份版本清单。
 
@@ -74,8 +74,8 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 | 当前选择 | 原因与保留边界 | 升级时重新判断 |
 | --- | --- | --- |
 | 将 `debug`、`ms` 的共享版本固定在运行时顶层 | 避免多个依赖重复嵌套同版本；保持上游声明的兼容范围，不使用强制 overrides 消除版本冲突（`zod` 已随上游统一为单份，不再额外固定） | 上游是否仍有重复；现有固定是否仍兼容；必要时调整或撤销额外固定，允许不兼容版本并存 |
-| 排除 source map、PDB 及已知非运行测试/构建夹具 | 优先缩小发行体积，排除 `.js`/`.mjs`/`.cjs`/`.ts`/`.mts`/`.cts`/`.css` 的 `.map`、`*.pdb`、`node-pty/third_party` 与 `@mixmark-io/domino/{test,.yarn}`；安装树仍保留 | 这些文件是否开始参与运行功能或新的调试交付需求 |
-| 排除明确的异系统/异架构预编译与原生二进制 | 当前发行只需要目标平台代码，排除异平台 `prebuilds/*`、异架构 `native/bin/(win\|win32\|linux\|darwin)-*`，以及非 Windows 目标上的 `@deepseek-ai/dsh-cua-windows`（保留许可证）；不能根据不认识的文件名猜测用途 | 上游平台命名和目录结构是否变化；目标架构与兼容后备实现是否被误排除 |
+| 排除 source map、PDB 及已知非运行测试/构建夹具 | 优先缩小发行体积，排除 `.js`/`.mjs`/`.cjs`/`.ts`/`.mts`/`.cts`/`.css` 的 `.map`、`*.pdb` 与 `node-pty/third_party`；安装树仍保留 | 这些文件是否开始参与运行功能或新的调试交付需求 |
+| 排除明确的异系统/异架构预编译与原生二进制 | 当前发行只需要目标平台代码，排除异平台 `prebuilds/*`、Windows 和 macOS CUA 包中异架构的 `native/bin` 文件，以及非 Windows 目标上的 `@deepseek-ai/dsh-cua-windows`（保留许可证）；不能根据不认识的文件名猜测用途 | 上游平台命名和目录结构是否变化；目标架构与兼容后备实现是否被误排除 |
 | 保留类型声明、TypeScript 源码、文档与许可证，排除 `@deepseek-ai/*/src` 下重复静态资源及 `@deepseek-ai/dsh/docs` 配图 | 兼顾离线创造模式查阅源码、插件开发与分发义务；`src/` 内的 `.webp`/`.png`/`.woff2` 等资源已在同包 `lib/assets/` 带哈希打包，DSH 文档教程截图（`.png`/`.webp` 等）不参与运行，均无需重复携带 | 新依赖的导出、加载方式和许可要求是否改变；确认上述资源是否变为直接运行入口 |
 | 用 File Viewer 替换 Word、PowerPoint 侧栏预览，移除所有平台的 LibreOffice Kit 运行内容及 WASM 后备引擎 | 以浏览器预览降低分发体积并扩展格式，保留许可证与声明。后台 Office 转换、渲染和重算随[内置 Office 组合](../bundled-plugins/wingmate-file-viewer/README.md#与上游的适配)一起禁用 | 新增消费者是否需要 LibreOffice，预览版式能否满足需求；恢复引擎时同步调整组合、补丁及验证 |
 | 裁剪 `@deepseek-ai/dsh-experimental-inspector` 的内嵌 DevTools 前端 | 该可选包默认关闭，Web 调试可直接使用浏览器/WebView DevTools；配套版本补丁从 `dsh-experimental-inspector-profile` 移除该项，保留「会话数据诊断」与「统计」页签及许可证 | 上游是否拆分该包、改变开发者工具组合或新增对其运行 API 的强依赖 |

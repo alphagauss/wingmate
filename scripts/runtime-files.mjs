@@ -28,12 +28,6 @@ export function excludedRuntimeFile(
   if (/(?:^|\/)node_modules\/node-pty\/third_party\//.test(normalized))
     return 'node-pty-third-party';
   if (
-    /(?:^|\/)node_modules\/@mixmark-io\/domino\/(?:test|\.yarn)\//.test(
-      normalized,
-    )
-  )
-    return 'package-dev-files';
-  if (
     /(?:^|\/)node_modules\/@deepseek-ai\/[^/]+\/src\/.*\.(?:webp|png|jpe?g|gif|svg|woff2?|ttf|otf|ico)$/i.test(
       normalized,
     )
@@ -51,7 +45,7 @@ export function excludedRuntimeFile(
   )
     return 'foreign-cua-provider';
   const nativeBin = normalized.match(
-    /\/native\/bin\/(win|win32|linux|darwin)-(x64|arm64|ia32|arm)(?:\/|$)/,
+    /(?:^|\/)node_modules\/@deepseek-ai\/dsh-cua-(?:windows|macos)\/native\/bin\/(win|darwin)-(x64|arm64)\//,
   );
   if (nativeBin) {
     const targetPlatform = nativeBin[1] === 'win' ? 'win32' : nativeBin[1];
