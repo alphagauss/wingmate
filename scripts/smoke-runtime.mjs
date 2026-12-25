@@ -96,7 +96,7 @@ async function smokeRuntime(runtime, work, env) {
     ),
     'utf8',
   );
-  assert.doesNotMatch(preview, /\bapply\$\d+\(ctx,\s*config\.office\)/);
+  assert.doesNotMatch(preview, /\bapply\$\d+\(ctx,\s*config\.office\b/);
   const webConfig = spawnSync(
     process.execPath,
     [
@@ -116,19 +116,23 @@ async function smokeRuntime(runtime, work, env) {
   const plugins = require('yaml').parse(webConfig.stdout, {
     logLevel: 'silent',
   });
-  for (const id of ['office-kit', 'skill-office']) {
+  for (const id of ['office-kit', 'skill-office', 'remote-connection']) {
     assert.equal(plugins.find((row) => row.id === id)?.disabled, true, id);
   }
   for (const preset of ['standard', 'ptc']) {
     const rows = plugins.find((row) => row.id === `preset-${preset}`).config
       .plugins;
     assert.ok(
-      !rows.some((row) => row.name === '@deepseek-ai/dsh-tool-office'),
+      !rows.some(
+        (row) =>
+          row.name === '@deepseek-ai/dsh-tool-document' ||
+          row.name === '@deepseek-ai/dsh-tool-office',
+      ),
       preset,
     );
   }
   checks.push(
-    'LibreOffice 运行内容已裁剪，内置 Office 预览、技能和默认预设工具已禁用',
+    'LibreOffice 运行内容已裁剪，内置 Office 预览、技能、默认预设文档工具及内置远程连接已禁用',
   );
 
   assert.throws(() =>
@@ -196,6 +200,22 @@ async function smokeRuntime(runtime, work, env) {
     join(runtime, 'node_modules/@deepseek-ai/dsh/src/bin.ts'),
     'utf8',
   );
+  await readFile(
+    join(
+      runtime,
+      'node_modules/@deepseek-ai/dsh/docs/user/guide/computer-use.zh.md',
+    ),
+    'utf8',
+  );
+  await assert.rejects(
+    readFile(
+      join(
+        runtime,
+        'node_modules/@deepseek-ai/dsh/docs/user/guide/computer-use-enable.zh.png',
+      ),
+    ),
+    { code: 'ENOENT' },
+  );
   await assert.rejects(
     readFile(
       join(
@@ -205,7 +225,19 @@ async function smokeRuntime(runtime, work, env) {
     ),
     { code: 'ENOENT' },
   );
-  checks.push('保留 DSH TypeScript 源码与文档，排除源码目录下的重复静态资源');
+  if (process.platform === 'win32' && process.arch === 'x64') {
+    await readFile(
+      join(
+        runtime,
+        'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
+      ),
+    );
+  } else if (process.platform === 'linux') {
+    assert.throws(() => require.resolve('@deepseek-ai/dsh-cua-windows'));
+  }
+  checks.push(
+    '保留 DSH TypeScript 源码与文档，排除文档配图、源码重复静态资源与异平台原生二进制',
+  );
   return checks;
 }
 

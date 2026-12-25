@@ -2,3 +2,5 @@
   disabled: true
 - id: skill-office
   disabled: true
+- id: remote-connection
+  disabled: true

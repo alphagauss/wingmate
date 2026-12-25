@@ -225,4 +225,56 @@ test('排除重复的 ripgrep、内嵌 DevTools、冗余依赖文件和源码重
     ),
     undefined,
   );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh/docs/user/guide/computer-use-enable.zh.png',
+    ),
+    'doc-images',
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh/docs/user/guide/computer-use.zh.md',
+    ),
+    undefined,
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
+      'linux',
+      'arm64',
+    ),
+    'foreign-cua-provider',
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-windows/LICENSE',
+      'linux',
+      'arm64',
+    ),
+    undefined,
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
+      'win32',
+      'x64',
+    ),
+    undefined,
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64/DSH Computer Use.app/Contents/MacOS/dsh-cua-native',
+      'darwin',
+      'arm64',
+    ),
+    'foreign-native-binary',
+  );
+  assert.equal(
+    excludedRuntimeFile(
+      'node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-arm64/DSH Computer Use.app/Contents/MacOS/dsh-cua-native',
+      'darwin',
+      'arm64',
+    ),
+    undefined,
+  );
 });

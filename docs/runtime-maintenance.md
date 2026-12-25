@@ -73,10 +73,10 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 | 当前选择 | 原因与保留边界 | 升级时重新判断 |
 | --- | --- | --- |
-| 将 Zod、debug、ms 的共享版本固定在运行时顶层 | 避免多个依赖重复嵌套同版本；保持上游声明的兼容范围，不使用强制 overrides 消除版本冲突 | 上游是否仍有重复；现有固定是否仍兼容；必要时调整或撤销额外固定，允许不兼容版本并存 |
+| 将 `debug`、`ms` 的共享版本固定在运行时顶层 | 避免多个依赖重复嵌套同版本；保持上游声明的兼容范围，不使用强制 overrides 消除版本冲突（`zod` 已随上游统一为单份，不再额外固定） | 上游是否仍有重复；现有固定是否仍兼容；必要时调整或撤销额外固定，允许不兼容版本并存 |
 | 排除 source map、PDB 及已知非运行测试/构建夹具 | 优先缩小发行体积，排除 `.js`/`.mjs`/`.cjs`/`.ts`/`.mts`/`.cts`/`.css` 的 `.map`、`*.pdb`、`node-pty/third_party` 与 `@mixmark-io/domino/{test,.yarn}`；安装树仍保留 | 这些文件是否开始参与运行功能或新的调试交付需求 |
-| 排除明确的异系统/异架构预编译文件 | 当前发行只需要目标平台代码；不能根据不认识的文件名猜测用途 | 上游平台命名和目录结构是否变化；目标架构与兼容后备实现是否被误排除 |
-| 保留类型声明、TypeScript 源码、文档与许可证，排除 `@deepseek-ai/*/src` 下重复静态资源 | 兼顾离线创造模式查阅源码、插件开发与分发义务；`src/` 内的 `.webp`/`.png`/`.woff2` 等资源已在同包 `lib/assets/` 带哈希打包，无需重复携带 | 新依赖的导出、加载方式和许可要求是否改变；确认 `src/` 静态资源是否变为直接运行入口 |
+| 排除明确的异系统/异架构预编译与原生二进制 | 当前发行只需要目标平台代码，排除异平台 `prebuilds/*`、异架构 `native/bin/(win\|win32\|linux\|darwin)-*`，以及非 Windows 目标上的 `@deepseek-ai/dsh-cua-windows`（保留许可证）；不能根据不认识的文件名猜测用途 | 上游平台命名和目录结构是否变化；目标架构与兼容后备实现是否被误排除 |
+| 保留类型声明、TypeScript 源码、文档与许可证，排除 `@deepseek-ai/*/src` 下重复静态资源及 `@deepseek-ai/dsh/docs` 配图 | 兼顾离线创造模式查阅源码、插件开发与分发义务；`src/` 内的 `.webp`/`.png`/`.woff2` 等资源已在同包 `lib/assets/` 带哈希打包，DSH 文档教程截图（`.png`/`.webp` 等）不参与运行，均无需重复携带 | 新依赖的导出、加载方式和许可要求是否改变；确认上述资源是否变为直接运行入口 |
 | 用 File Viewer 替换 Word、PowerPoint 侧栏预览，移除所有平台的 LibreOffice Kit 运行内容及 WASM 后备引擎 | 以浏览器预览降低分发体积并扩展格式，保留许可证与声明。后台 Office 转换、渲染和重算随[内置 Office 组合](../bundled-plugins/wingmate-file-viewer/README.md#与上游的适配)一起禁用 | 新增消费者是否需要 LibreOffice，预览版式能否满足需求；恢复引擎时同步调整组合、补丁及验证 |
 | 裁剪 `@deepseek-ai/dsh-experimental-inspector` 的内嵌 DevTools 前端 | 该可选包默认关闭，Web 调试可直接使用浏览器/WebView DevTools；配套版本补丁从 `dsh-experimental-inspector-profile` 移除该项，保留「会话数据诊断」与「统计」页签及许可证 | 上游是否拆分该包、改变开发者工具组合或新增对其运行 API 的强依赖 |
 | 排除 `@vscode/ripgrep*`，复用随包 `rg` | 桌面已在 `toolchains/fallback/` 携带 `rg`，Android 来宾已通过锁定包安装 `/usr/bin/rg`；通过版本补丁让 `@deepseek-ai/dsh-util-ripgrep` 优先解析上述路径，开发态仍回退 `@vscode/ripgrep`，保留许可证 | 上游 `dsh-util-ripgrep` 解析逻辑或随包工具布局变化时同步调整补丁；若上游原生支持环境变量或路径配置，可撤销补丁 |
@@ -153,7 +153,9 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 配置组合优先使用 DSH 的 patch 和插件接口；代码补丁用于上游尚无扩展点的必要改动，原因和撤销条件放在对应插件文档。以后需要源码构建时，先从受管理的 URL、tag 与 commit 准备干净源码并应用补丁，再把编译包接入运行时组装，不能只修改 `stage` 或被忽略的参考仓库。
 
-Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框，导致远程和网页端无法使用。启动配置按[上游的配置示例](https://github.com/deepseek-ai/deepseek-harness/blob/9c2670d3bce5275e0d1610272958121af87787bb/apps/web/tests/pin-browse-picker.overlay.yml)显式组合网页目录选择器，供浏览器、移动端和远程连接工作台使用；本机桌面主工作台由 `wingmate-web` 经桌面桥接以更高优先级覆盖目录选择插槽，直接调用桌面宿主的系统文件夹选择对话框。升级时如果上游能识别这种网关部署并支持按客户端区分交互，可以撤掉该配置或客户端覆盖。
+Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框，导致远程和网页端无法使用。电脑端启动配置禁用 `directory-picker` 并挂载 `directory-picker-browse` 宿主后端，`wingmate-web` 注册统一 `directory.browser` Factory 并以默认优先级把工作区目录流路由到常驻的 `directory.browser.web` 供浏览器、移动端和远程连接工作台使用；本机桌面主工作台由 `wingmate-web` 经桌面桥接以更高优先级覆盖目录选择插槽，直接调用桌面宿主的系统文件夹选择对话框。升级时如果上游能识别这种网关部署并支持按客户端区分交互，可以撤掉该配置或客户端覆盖。
+
+共用启动补丁禁用 DSH 内置的 `remote-connection`（设置页「远程连接」二维码/登录链接与设备管理），避免在非官方 Electron 宿主（Tauri WebView 与浏览器网关）中与 Wingmate 自有的局域网/公网分享和「已配对设备」重叠，同时防止向已配对客户端暴露无意义的回环原始登录链接。Android 本地版通过 `runtime/android/cordis.patch.yml` 为 `connection` 设置 `recovery.followBrowserNetwork: false`，替代原先针对回环离线状态的代码补丁。
 
 Linux 首次创建默认工作区时，缺少 `xdg-user-dir` 或 Documents 未启用会触发随包补丁，使用 `~/Documents`。补丁保留显式 `documentsDirectory` 和已配置的 XDG 路径，因此 Android 仍使用它的共享工作区挂载点。上游支持可配置的 Documents 回退路径后可移除此补丁。[验证记录](records/2026-11-29-linux-default-workspace.md)
 
@@ -165,4 +167,4 @@ Android WebView 禁用了 `scrollbar-width`。目录选择器的分栏和路径�
 
 Android 远程版的包体积、构建耗时和验收范围见 [2026-11-12 Android 远程版](records/2026-11-12-android-remote.md)。工作台兼容性调整见 [WebView 104 验证](records/2026-11-14-android-webview-104.md)、[WebView 130 真机验证](records/2026-11-14-android-webview-130.md)和[滚动条复核](records/2026-11-15-android-webview-scrollbars.md)。本地版预装与提示词调整见 [Android 本机环境插件](records/2026-11-17-android-environment-plugin.md)。
 
-当前约定更新在本指南或所属模块；历史记录保留当时结论，不持续改写成最新状态。已有记录包括 [2026-11-05 运行时体积优化](records/2026-11-05-runtime-size.md)、[2026-11-08 Wingmate 后台服务插件](records/2026-11-08-wingmate-web.md)、[2026-11-10 文件预览与 LibreOffice 裁剪](records/2026-11-10-file-viewer.md)、[开发依赖复用与运行目录回收](records/2026-11-10-runtime-reuse.md)、[2026-11-11 独立管理服务与无 GUI 引导](records/2026-11-11-management-service.md)、[ACP 执行后端插件](records/2026-11-11-acp-backends.md)、[预装插件标签页](records/2026-11-11-preinstalled-plugins.md)、[2026-11-25 独立插件开发](records/2026-11-25-independent-plugins.md)、[2026-11-28 DSH 0.2.2-rc.5 升级](records/2026-11-28-dsh-rc5.md)和 [2026-12-04 后台服务详情与侧栏首次打开](records/2026-12-04-plugin-details.md)。
+当前约定更新在本指南或所属模块；历史记录保留当时结论，不持续改写成最新状态。已有记录包括 [2026-11-05 运行时体积优化](records/2026-11-05-runtime-size.md)、[2026-11-08 Wingmate 后台服务插件](records/2026-11-08-wingmate-web.md)、[2026-11-10 文件预览与 LibreOffice 裁剪](records/2026-11-10-file-viewer.md)、[开发依赖复用与运行目录回收](records/2026-11-10-runtime-reuse.md)、[2026-11-11 独立管理服务与无 GUI 引导](records/2026-11-11-management-service.md)、[ACP 执行后端插件](records/2026-11-11-acp-backends.md)、[预装插件标签页](records/2026-11-11-preinstalled-plugins.md)、[2026-11-25 独立插件开发](records/2026-11-25-independent-plugins.md)、[2026-11-28 DSH 0.2.2-rc.5 升级](records/2026-11-28-dsh-rc5.md)、[2026-12-04 后台服务详情与侧栏首次打开](records/2026-12-04-plugin-details.md)和 [2026-12-25 DSH 0.3.0-rc.5 升级](records/2026-12-25-dsh-0.3.0-rc.5.md)。

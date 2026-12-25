@@ -272,7 +272,12 @@ try {
   const servicePath = join(serviceDirectory, serviceName);
   const serviceBinary = await readFile(servicePath);
   const serviceModifiedAt = (await stat(servicePath)).mtimeMs;
-  assert.deepEqual(await readdir(serviceDirectory), [serviceName]);
+  assert.deepEqual(
+    (await readdir(serviceDirectory)).filter(
+      (name) => name !== 'wingmate-service.meta',
+    ),
+    [serviceName],
+  );
   assert.equal(
     createHash('sha256').update(serviceBinary).digest('hex'),
     host.revision,
@@ -562,8 +567,11 @@ try {
     ),
   );
   const base = new URL(`/wingmate-file-viewer/${assets.revision}/`, a.url);
+  assert.equal((await fetch(new URL('frame.html', base))).status, 401);
   for (const [path, asset] of Object.entries(assets.files)) {
-    const resource = await fetch(new URL(path, base));
+    const resource = await fetch(new URL(path, base), {
+      headers: { Cookie: cookie },
+    });
     assert.equal(resource.status, 200, path);
     assert.equal(
       createHash('sha256')
@@ -573,9 +581,18 @@ try {
       path,
     );
   }
-  assert.equal((await fetch(new URL('missing.js', base))).status, 404);
   assert.equal(
-    (await fetch(new URL('viewer.js', base), { method: 'POST' })).status,
+    (await fetch(new URL('missing.js', base), { headers: { Cookie: cookie } }))
+      .status,
+    404,
+  );
+  assert.equal(
+    (
+      await fetch(new URL('viewer.js', base), {
+        method: 'POST',
+        headers: { Cookie: cookie },
+      })
+    ).status,
     405,
   );
   checks.push('文件预览插件及全部离线资源在释放目录中完整可访问');
@@ -672,9 +689,10 @@ try {
     ),
   );
   assert.ok(
-    !sharedModules.includes(
-      '@deepseek-ai/dsh-client-ui-directory-picker-native',
-    ),
+    !sharedModules.includes('@deepseek-ai/dsh-host-directory-picker-auto'),
+  );
+  assert.ok(
+    !sharedModules.includes('@deepseek-ai/dsh-client-remote-connection'),
   );
   assert.equal((await remote(plugin.url)).status, 200);
   assert.equal((await remote(backends.url)).status, 200);
@@ -691,6 +709,14 @@ try {
         payload: { args },
       }),
     });
+  const directoryListing = await call('directoryPicker/list', {});
+  assert.equal(directoryListing.status, 200);
+  const directoryListingResult = await directoryListing.json();
+  assert.equal(
+    directoryListingResult.result.ok,
+    true,
+    JSON.stringify(directoryListingResult),
+  );
   if (process.platform === 'linux') {
     const initialized = await call('workspace/initializeDefault', {});
     assert.equal(initialized.status, 200);
@@ -905,7 +931,12 @@ try {
     assert.notEqual((await cli('service-restart', false)).code, 0);
     assert.equal((await cli('status')).instance, oldBusiness.instance);
     assert.deepEqual(await readFile(servicePath), oldBinary);
-    assert.deepEqual(await readdir(serviceDirectory), [serviceName]);
+    assert.deepEqual(
+      (await readdir(serviceDirectory)).filter(
+        (name) => name !== 'wingmate-service.meta',
+      ),
+      [serviceName],
+    );
     const newBusiness = await cli('restart');
     const newHost = await cli('service-status');
     assert.equal(newHost.revision, host.revision);
@@ -922,7 +953,12 @@ try {
     }
     assert.equal((await cli('status')).instance, newBusiness.instance);
     assert.equal(alive(oldHost.pid), false);
-    assert.deepEqual(await readdir(serviceDirectory), [serviceName]);
+    assert.deepEqual(
+      (await readdir(serviceDirectory)).filter(
+        (name) => name !== 'wingmate-service.meta',
+      ),
+      [serviceName],
+    );
     assert.deepEqual(await readFile(servicePath), serviceBinary);
     assert.equal(newBusiness.runtime_revision, oldBusiness.runtime_revision);
     assert.equal(await readFile(reuseProbe, 'utf8'), 'keep');

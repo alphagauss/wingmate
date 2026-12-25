@@ -462,7 +462,7 @@ export function createWorkbench(id, label, resolveCommand, index) {
     'session/page'(args) {
       return calls['session/events'](args);
     },
-    'session/modelCatalog'() {
+    'models/catalog'() {
       return (
         catalog ?? {
           default: { provider: id, model: '' },
@@ -527,7 +527,7 @@ export function createWorkbench(id, label, resolveCommand, index) {
       publish(session);
       return { title: session.title, seq };
     },
-    'session/initializeDefaultModel'() {},
+    'models/initializeDefaultModel'() {},
     'commands/list'() {
       return [
         {
@@ -575,15 +575,8 @@ export function createWorkbench(id, label, resolveCommand, index) {
     },
     permissionOptions: () => permissionOptions,
     handles(endpoint) {
-      return (
-        /^(workspace|session|commands|skills|messageFeedback)\//.test(
-          endpoint,
-        ) &&
-        ![
-          'session/openWorkspacePath',
-          'session/canOpenWorkspacePath',
-          'session/workspacePathApplications',
-        ].includes(endpoint)
+      return /^(workspace|session|models|commands|skills|messageFeedback)\//.test(
+        endpoint,
       );
     },
     async call(endpoint, args) {

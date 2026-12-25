@@ -39,6 +39,25 @@ export function excludedRuntimeFile(
     )
   )
     return 'duplicate-source-asset';
+  if (
+    /(?:^|\/)node_modules\/@deepseek-ai\/dsh\/docs\/.*\.(?:webp|png|jpe?g|gif)$/i.test(
+      normalized,
+    )
+  )
+    return 'doc-images';
+  if (
+    platform !== 'win32' &&
+    /(?:^|\/)node_modules\/@deepseek-ai\/dsh-cua-windows\//.test(normalized)
+  )
+    return 'foreign-cua-provider';
+  const nativeBin = normalized.match(
+    /\/native\/bin\/(win|win32|linux|darwin)-(x64|arm64|ia32|arm)(?:\/|$)/,
+  );
+  if (nativeBin) {
+    const targetPlatform = nativeBin[1] === 'win' ? 'win32' : nativeBin[1];
+    if (targetPlatform !== platform || nativeBin[2] !== arch)
+      return 'foreign-native-binary';
+  }
   const prebuild = normalized.match(
     /\/prebuilds\/(win32|linux|darwin)-(x64|arm64|ia32|arm)(?=[/+.-])/,
   );

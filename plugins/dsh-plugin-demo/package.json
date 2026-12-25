@@ -9,7 +9,7 @@
   },
   "engines": {
     "node": ">=24",
-    "dsh": "<=0.2.2-rc.5"
+    "dsh": "<=0.3.0-rc.5"
   },
   "exports": {
     ".": "./dist/host.js",

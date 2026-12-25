@@ -83,6 +83,36 @@ window.__ModuleLoader__.load({
       return () => window.removeEventListener(bridgeEvent, update);
     }
 
+    function BrowseDirectoryFlow({
+      renderFactorySlot,
+      open,
+      busy,
+      onPicked,
+      onCancel,
+      onError,
+    }) {
+      return renderFactorySlot(
+        'directory.browser.web',
+        { open, busy, onPicked, onCancel, onError },
+        { fallback: null },
+      );
+    }
+
+    function DirectoryFlowOutlet({
+      renderFactorySlot,
+      open,
+      busy,
+      onPicked,
+      onCancel,
+      onError,
+    }) {
+      return renderFactorySlot(
+        'directory.browser',
+        { open, busy, onPicked, onCancel, onError },
+        { fallback: null },
+      );
+    }
+
     function NativeDirectoryFlow(props) {
       const { open, pick } = props;
       const armed = useRef(false);
@@ -1195,6 +1225,39 @@ window.__ModuleLoader__.load({
             }, 'Wingmate tunnel settings navigation');
           }
         });
+        ctx.effect(() => {
+          const disposeFactory = ctx.slots.registerFactory(
+            { name: 'directory.browser', scope: 'root' },
+            BrowseDirectoryFlow,
+          );
+          const disposeSlots = ctx.slots.inject(
+            'conversation.hero.workspace.directoryFlow',
+            () =>
+              ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
+                ctx.slots.inject(
+                  'workspace.picker.directoryFlow',
+                  function* () {
+                    yield ctx.slots.register(
+                      { name: 'conversation.hero.workspace.directoryFlow' },
+                      DirectoryFlowOutlet,
+                    );
+                    yield ctx.slots.register(
+                      { name: 'sidebar.workspaces.directoryFlow' },
+                      DirectoryFlowOutlet,
+                    );
+                    yield ctx.slots.register(
+                      { name: 'workspace.picker.directoryFlow' },
+                      DirectoryFlowOutlet,
+                    );
+                  },
+                ),
+              ),
+          );
+          return () => {
+            disposeSlots?.();
+            disposeFactory?.();
+          };
+        }, 'Wingmate browse directory picker');
         if (desktop) {
           ctx.inject(['theme'], (scope) => {
             scope.effect(() => {
