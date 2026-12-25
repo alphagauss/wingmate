@@ -19,6 +19,7 @@ import {
 import { createRequire } from 'node:module';
 import { resolve, join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import nodeLock from '../runtime/locks/node.json' with { type: 'json' };
 
 const args = process.argv.slice(2).filter((arg) => arg !== '--keep-work');
 const keepWork = process.argv.includes('--keep-work');
@@ -168,6 +169,7 @@ try {
   const diagnose = (await cli('doctor')).node;
   assert.equal(diagnose.ok, true);
   assert.equal(diagnose.source, 'bundled');
+  assert.equal(diagnose.info.version, nodeLock.version);
   assert.equal(diagnose.info.path.toLowerCase(), bundledNode.toLowerCase());
   const toolEnv = Object.fromEntries(
     Object.entries(env).filter(([key]) => key.toUpperCase() !== 'PATH'),
@@ -269,15 +271,17 @@ try {
   assert.ok(alive(host.pid));
   const serviceName = `wingmate-service${process.platform === 'win32' ? '.exe' : ''}`;
   const serviceDirectory = join(env.WINGMATE_HOME, 'services');
+  async function checkServiceDirectory() {
+    const files = await readdir(serviceDirectory);
+    assert.deepEqual(
+      files.filter((name) => name !== 'wingmate-service.meta'),
+      [serviceName],
+    );
+  }
   const servicePath = join(serviceDirectory, serviceName);
   const serviceBinary = await readFile(servicePath);
   const serviceModifiedAt = (await stat(servicePath)).mtimeMs;
-  assert.deepEqual(
-    (await readdir(serviceDirectory)).filter(
-      (name) => name !== 'wingmate-service.meta',
-    ),
-    [serviceName],
-  );
+  await checkServiceDirectory();
   assert.equal(
     createHash('sha256').update(serviceBinary).digest('hex'),
     host.revision,
@@ -597,7 +601,7 @@ try {
   );
   checks.push('文件预览插件及全部离线资源在释放目录中完整可访问');
   const native = spawnSync(
-    process.execPath,
+    bundledNode,
     [
       fileURLToPath(new URL('./smoke-runtime.mjs', import.meta.url)),
       runtimePath,
@@ -716,6 +720,10 @@ try {
     directoryListingResult.result.ok,
     true,
     JSON.stringify(directoryListingResult),
+  );
+  assert.equal(
+    directoryListingResult.result.value.path,
+    directoryListingResult.result.value.home,
   );
   if (process.platform === 'linux') {
     const initialized = await call('workspace/initializeDefault', {});
@@ -931,12 +939,7 @@ try {
     assert.notEqual((await cli('service-restart', false)).code, 0);
     assert.equal((await cli('status')).instance, oldBusiness.instance);
     assert.deepEqual(await readFile(servicePath), oldBinary);
-    assert.deepEqual(
-      (await readdir(serviceDirectory)).filter(
-        (name) => name !== 'wingmate-service.meta',
-      ),
-      [serviceName],
-    );
+    await checkServiceDirectory();
     const newBusiness = await cli('restart');
     const newHost = await cli('service-status');
     assert.equal(newHost.revision, host.revision);
@@ -953,12 +956,7 @@ try {
     }
     assert.equal((await cli('status')).instance, newBusiness.instance);
     assert.equal(alive(oldHost.pid), false);
-    assert.deepEqual(
-      (await readdir(serviceDirectory)).filter(
-        (name) => name !== 'wingmate-service.meta',
-      ),
-      [serviceName],
-    );
+    await checkServiceDirectory();
     assert.deepEqual(await readFile(servicePath), serviceBinary);
     assert.equal(newBusiness.runtime_revision, oldBusiness.runtime_revision);
     assert.equal(await readFile(reuseProbe, 'utf8'), 'keep');
