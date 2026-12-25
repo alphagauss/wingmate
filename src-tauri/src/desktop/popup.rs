@@ -2,24 +2,59 @@
 
 use super::{desktop_window, Desktop};
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
     webview::{NewWindowFeatures, NewWindowResponse},
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder,
 };
 
 const POPUP_PREFIX: &str = "dsh-popup-";
 const POPUP_TIMEOUT: Duration = Duration::from_secs(120);
 const PLATFORM_ORIGIN: &str = "https://platform.deepseek.com";
-const CONFIRM_TITLE: &str = "在默认浏览器中打开链接？";
-const OPEN_BUTTON: &str = "在浏览器中打开";
+const LINK_OPEN_WINDOW: Duration = Duration::from_secs(3);
+const LINK_OPEN_LIMIT: usize = 3;
 static NEXT_POPUP: AtomicU64 = AtomicU64::new(0);
-static CONFIRMATION_PENDING: AtomicBool = AtomicBool::new(false);
+static LINK_RATE_LIMITER: Mutex<LinkRateLimiter> = Mutex::new(LinkRateLimiter::new());
+
+struct LinkRateLimiter {
+    recent: VecDeque<Instant>,
+}
+
+impl LinkRateLimiter {
+    const fn new() -> Self {
+        Self {
+            recent: VecDeque::new(),
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        while let Some(&oldest) = self.recent.front() {
+            if now.saturating_duration_since(oldest) >= LINK_OPEN_WINDOW {
+                self.recent.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.recent.len() >= LINK_OPEN_LIMIT {
+            return false;
+        }
+        self.recent.push_back(now);
+        true
+    }
+}
+
+fn allow_external_link() -> bool {
+    let mut limiter = LINK_RATE_LIMITER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    limiter.allow(Instant::now())
+}
 
 fn workspace_instance(app: &AppHandle) -> Option<String> {
     let origin = desktop_window(app)?.url().ok()?.origin();
@@ -29,15 +64,16 @@ fn workspace_instance(app: &AppHandle) -> Option<String> {
     (workspace.origin == origin.ascii_serialization()).then(|| workspace.state.instance.clone())
 }
 
-fn is_external_https(url: &Url) -> bool {
-    url.scheme() == "https"
+fn is_external_web_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
         && url.host().is_some()
         && url.username().is_empty()
         && url.password().is_none()
 }
 
 fn is_login_url(url: &Url) -> bool {
-    is_external_https(url)
+    url.scheme() == "https"
+        && is_external_web_url(url)
         && url.origin().ascii_serialization() == PLATFORM_ORIGIN
         && url.path() == "/dsh/authorize"
 }
@@ -50,252 +86,13 @@ fn open_in_browser(url: Url) {
     });
 }
 
-fn forward_link(app: &AppHandle, instance: String, url: Url) {
-    if !is_external_https(&url) {
+fn forward_link(url: Url) {
+    if !is_external_web_url(&url) {
         return;
     }
-    if is_login_url(&url) {
+    if is_login_url(&url) || allow_external_link() {
         open_in_browser(url);
-        return;
     }
-    let Some(parent) = desktop_window(app) else {
-        return;
-    };
-    if CONFIRMATION_PENDING.swap(true, Ordering::Relaxed) {
-        return;
-    }
-
-    let description = format!("目标网站\n{}", url.origin().ascii_serialization());
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if confirm_link(&parent, description).await
-            && workspace_instance(&app).as_deref() == Some(instance.as_str())
-        {
-            open_in_browser(url);
-        }
-        CONFIRMATION_PENDING.store(false, Ordering::Relaxed);
-    });
-}
-
-#[cfg(windows)]
-async fn confirm_link(parent: &WebviewWindow, description: String) -> bool {
-    use windows_sys::Win32::UI::{
-        Controls::{
-            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON,
-            TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TDF_SIZE_TO_CONTENT,
-            TD_INFORMATION_ICON,
-        },
-        WindowsAndMessaging::{IDCANCEL, IDOK},
-    };
-
-    let Ok(hwnd) = parent.hwnd() else {
-        return false;
-    };
-    let hwnd = hwnd.0 as usize;
-    tauri::async_runtime::spawn_blocking(move || {
-        let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<_>>();
-        let title = wide(CONFIRM_TITLE);
-        let content = wide(&description);
-        let open = wide(OPEN_BUTTON);
-        let cancel = wide("取消");
-        let buttons = [
-            TASKDIALOG_BUTTON {
-                nButtonID: IDOK,
-                pszButtonText: open.as_ptr(),
-            },
-            TASKDIALOG_BUTTON {
-                nButtonID: IDCANCEL,
-                pszButtonText: cancel.as_ptr(),
-            },
-        ];
-        let config = TASKDIALOGCONFIG {
-            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-            hwndParent: hwnd as _,
-            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION
-                | TDF_POSITION_RELATIVE_TO_WINDOW
-                | TDF_SIZE_TO_CONTENT,
-            pszWindowTitle: title.as_ptr(),
-            pszContent: content.as_ptr(),
-            Anonymous1: TASKDIALOGCONFIG_0 {
-                pszMainIcon: TD_INFORMATION_ICON,
-            },
-            cButtons: buttons.len() as u32,
-            pButtons: buttons.as_ptr(),
-            nDefaultButton: IDCANCEL,
-            pfCallback: Some(center_task_dialog),
-            lpCallbackData: hwnd as isize,
-            ..Default::default()
-        };
-        let mut pressed = 0;
-        // 同步调用返回前，配置引用的按钮和 UTF-16 文本始终有效。
-        let status = unsafe {
-            TaskDialogIndirect(
-                &config,
-                &mut pressed,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            )
-        };
-        status >= 0 && pressed == IDOK
-    })
-    .await
-    .unwrap_or(false)
-}
-
-#[cfg(windows)]
-unsafe extern "system" fn center_task_dialog(
-    dialog: windows_sys::Win32::Foundation::HWND,
-    message: u32,
-    _: usize,
-    _: isize,
-    parent: isize,
-) -> i32 {
-    use windows_sys::Win32::{
-        Foundation::RECT,
-        Graphics::Gdi::{
-            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-        },
-        UI::{
-            Controls::TDN_CREATED,
-            WindowsAndMessaging::{
-                GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            },
-        },
-    };
-
-    if message != TDN_CREATED as u32 {
-        return 0;
-    }
-    // 系统的相对定位可能带偏移。显示前按实际尺寸居中，并保留在屏幕工作区内。
-    let mut owner = RECT::default();
-    let mut bounds = RECT::default();
-    let mut monitor = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        if GetWindowRect(parent as _, &mut owner) != 0
-            && GetWindowRect(dialog, &mut bounds) != 0
-            && GetMonitorInfoW(
-                MonitorFromWindow(parent as _, MONITOR_DEFAULTTONEAREST),
-                &mut monitor,
-            ) != 0
-        {
-            let work = monitor.rcWork;
-            let width = bounds.right - bounds.left;
-            let height = bounds.bottom - bounds.top;
-            let x = ((owner.left + owner.right - width) / 2)
-                .clamp(work.left, (work.right - width).max(work.left));
-            let y = ((owner.top + owner.bottom - height) / 2)
-                .clamp(work.top, (work.bottom - height).max(work.top));
-            SetWindowPos(
-                dialog,
-                std::ptr::null_mut(),
-                x,
-                y,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
-            );
-        }
-    }
-    0
-}
-
-#[cfg(target_os = "linux")]
-async fn confirm_link(parent: &WebviewWindow, description: String) -> bool {
-    use gtk::prelude::*;
-    use gtk::{ButtonsType, MessageDialog, MessageType, ResponseType, WindowPosition};
-    use std::{cell::RefCell, rc::Rc};
-
-    let (result, answer) = tokio::sync::oneshot::channel();
-    let window = parent.clone();
-    if parent
-        .run_on_main_thread(move || {
-            let Ok(parent) = window.gtk_window() else {
-                return;
-            };
-            let dialog = MessageDialog::builder()
-                .transient_for(&parent)
-                .modal(true)
-                .destroy_with_parent(true)
-                .window_position(WindowPosition::CenterOnParent)
-                .message_type(MessageType::Info)
-                .buttons(ButtonsType::None)
-                .title(CONFIRM_TITLE)
-                .text(CONFIRM_TITLE)
-                .secondary_text(description)
-                .build();
-            dialog.add_button("取消", ResponseType::Cancel);
-            dialog.add_button(OPEN_BUTTON, ResponseType::Accept);
-            dialog.set_default_response(ResponseType::Cancel);
-
-            // 父窗口销毁时 GTK 不发送 response，仍需结束等待。
-            let result = Rc::new(RefCell::new(Some(result)));
-            let cancel = result.clone();
-            dialog.connect_destroy(move |_| {
-                if let Some(result) = cancel.borrow_mut().take() {
-                    let _ = result.send(false);
-                }
-            });
-            dialog.connect_response(move |dialog, response| {
-                if let Some(result) = result.borrow_mut().take() {
-                    let _ = result.send(response == ResponseType::Accept);
-                }
-                // 此处仍在 GTK 主线程，回调参数是当前有效的对话框。
-                unsafe { dialog.destroy() };
-            });
-            dialog.show();
-        })
-        .is_err()
-    {
-        return false;
-    }
-    answer.await.unwrap_or(false)
-}
-
-#[cfg(target_os = "macos")]
-async fn confirm_link(parent: &WebviewWindow, description: String) -> bool {
-    let (result, answer) = tokio::sync::oneshot::channel();
-    let window = parent.clone();
-    if parent
-        .run_on_main_thread(move || {
-            if window.ns_window().is_err() {
-                return;
-            }
-            // rfd 在构造面板的 future 时就会从 NSView 读取父窗口。
-            let dialog = native_link_dialog(&window, description).show();
-            tauri::async_runtime::spawn(async move {
-                let _ = result.send(link_dialog_confirmed(dialog.await));
-            });
-        })
-        .is_err()
-    {
-        return false;
-    }
-    answer.await.unwrap_or(false)
-}
-
-#[cfg(all(not(windows), not(target_os = "linux"), not(target_os = "macos")))]
-async fn confirm_link(parent: &WebviewWindow, description: String) -> bool {
-    link_dialog_confirmed(native_link_dialog(parent, description).show().await)
-}
-
-#[cfg(all(not(windows), not(target_os = "linux")))]
-fn native_link_dialog(parent: &WebviewWindow, description: String) -> rfd::AsyncMessageDialog {
-    rfd::AsyncMessageDialog::new()
-        .set_parent(parent)
-        .set_title(CONFIRM_TITLE)
-        .set_description(description)
-        .set_buttons(rfd::MessageButtons::OkCancelCustom(
-            OPEN_BUTTON.into(),
-            "取消".into(),
-        ))
-}
-
-#[cfg(all(not(windows), not(target_os = "linux")))]
-fn link_dialog_confirmed(answer: rfd::MessageDialogResult) -> bool {
-    matches!(answer, rfd::MessageDialogResult::Custom(button) if button == OPEN_BUTTON)
 }
 
 pub(super) fn open(
@@ -307,7 +104,7 @@ pub(super) fn open(
         return NewWindowResponse::Deny;
     };
     if url.as_str() != "about:blank" {
-        forward_link(app, instance, url);
+        forward_link(url);
         return NewWindowResponse::Deny;
     }
     if has_popup(app) {
@@ -415,31 +212,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn confirmation_accepts_https_links_without_credentials() {
+    fn external_links_accept_http_and_https_without_credentials() {
         for url in [
             "https://platform.deepseek.com/",
             "https://trtgsjkv6r.feishu.cn/share/base/form/shrcnlCoGElW7MQznGy9r3YYXcg?hide_uid=1",
             "https://example.org/docs",
+            "http://127.0.0.1:12345/",
+            "http://localhost:3000/docs",
         ] {
-            assert!(is_external_https(&Url::parse(url).unwrap()), "{url}");
+            assert!(is_external_web_url(&Url::parse(url).unwrap()), "{url}");
         }
         for url in [
             "https://user:password@platform.deepseek.com/dsh/authorize",
-            "http://127.0.0.1:12345/",
+            "http://user@127.0.0.1:12345/",
             "file:///C:/example",
             "mailto:someone@example.org",
             "javascript:alert(1)",
             "blob:https://platform.deepseek.com/example",
+            "vscode://file/C:/example",
         ] {
-            assert!(!is_external_https(&Url::parse(url).unwrap()), "{url}");
+            assert!(!is_external_web_url(&Url::parse(url).unwrap()), "{url}");
         }
     }
 
     #[test]
-    fn only_dsh_login_bypasses_confirmation() {
+    fn only_dsh_login_matches_login_url() {
         let login = Url::parse("https://platform.deepseek.com/dsh/authorize?state=test").unwrap();
         assert!(is_login_url(&login));
         for url in [
+            "http://platform.deepseek.com/dsh/authorize?state=test",
             "https://platform.deepseek.com/",
             "https://platform.deepseek.com/dsh/authorize/other",
             "https://platform.deepseek.com:444/dsh/authorize",
@@ -448,5 +249,21 @@ mod tests {
         ] {
             assert!(!is_login_url(&Url::parse(url).unwrap()), "{url}");
         }
+    }
+
+    #[test]
+    fn rate_limiter_caps_burst_and_recovers_after_window() {
+        let mut limiter = LinkRateLimiter::new();
+        let start = Instant::now();
+
+        assert!(limiter.allow(start));
+        assert!(limiter.allow(start + Duration::from_millis(200)));
+        assert!(limiter.allow(start + Duration::from_millis(500)));
+        assert!(!limiter.allow(start + Duration::from_millis(600)));
+        assert!(!limiter.allow(start + Duration::from_millis(2999)));
+
+        assert!(limiter.allow(start + LINK_OPEN_WINDOW));
+        assert!(!limiter.allow(start + LINK_OPEN_WINDOW + Duration::from_millis(100)));
+        assert!(limiter.allow(start + LINK_OPEN_WINDOW + Duration::from_millis(200)));
     }
 }
