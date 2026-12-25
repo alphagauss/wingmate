@@ -974,3 +974,58 @@ html[data-wm-motion-hidden] .wm-skeleton-bar,
     animation: none;
   }
 }
+
+:is(
+    [data-plugin-item="dsh-wingmate-backends"] > div,
+    [data-plugin-item-detail="dsh-wingmate-backends"] > div:first-child > div,
+    [data-plugin-item="dsh-wingmate-file-viewer"] > div,
+    [data-plugin-item-detail="dsh-wingmate-file-viewer"]
+      > div:first-child
+      > div,
+    [data-plugin-item="dsh-wingmate-web"] > div,
+    [data-plugin-item-detail="dsh-wingmate-web"] > div:first-child > div
+  )
+  > span[aria-hidden="true"] {
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 36px 36px;
+}
+
+:is(
+    [data-plugin-item="dsh-wingmate-backends"] > div,
+    [data-plugin-item-detail="dsh-wingmate-backends"] > div:first-child > div,
+    [data-plugin-item="dsh-wingmate-file-viewer"] > div,
+    [data-plugin-item-detail="dsh-wingmate-file-viewer"]
+      > div:first-child
+      > div,
+    [data-plugin-item="dsh-wingmate-web"] > div,
+    [data-plugin-item-detail="dsh-wingmate-web"] > div:first-child > div
+  )
+  > span[aria-hidden="true"]
+  > svg {
+  opacity: 0;
+}
+
+:is(
+    [data-plugin-item="dsh-wingmate-backends"] > div,
+    [data-plugin-item-detail="dsh-wingmate-backends"] > div:first-child > div
+  )
+  > span[aria-hidden="true"] {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36' fill='none'><defs><linearGradient id='a' x1='9' y1='9' x2='27' y2='19' gradientUnits='userSpaceOnUse'><stop stop-color='%2369B9FF'/><stop offset='1' stop-color='%23324DE2'/></linearGradient><linearGradient id='b' x1='9' y1='17' x2='27' y2='27' gradientUnits='userSpaceOnUse'><stop stop-color='%2345E7A4'/><stop offset='1' stop-color='%2305909D'/></linearGradient></defs><path d='M9 14H27M22.5 9.5L27 14L22.5 18.5' stroke='url(%23a)' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/><path d='M27 22H9M13.5 17.5L9 22L13.5 26.5' stroke='url(%23b)' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+}
+
+:is(
+    [data-plugin-item="dsh-wingmate-file-viewer"] > div,
+    [data-plugin-item-detail="dsh-wingmate-file-viewer"] > div:first-child > div
+  )
+  > span[aria-hidden="true"] {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36' fill='none'><defs><linearGradient id='g' x1='11' y1='6' x2='26' y2='30' gradientUnits='userSpaceOnUse'><stop stop-color='%2386B8F5'/><stop offset='1' stop-color='%235269E1'/></linearGradient></defs><path d='M11 8.5A2.5 2.5 0 0 1 13.5 6H20L26.5 12.5V27.5A2.5 2.5 0 0 1 24 30H13.5A2.5 2.5 0 0 1 11 27.5Z' fill='url(%23g)' fill-opacity='.16' stroke='url(%23g)' stroke-width='2.2' stroke-linejoin='round'/><path d='M19.5 6V12.5H26' stroke='url(%23g)' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/><path d='M15 17.5H22.5M15 21.8H22.5M15 26H19.5' stroke='%2351CFDB' stroke-width='2.2' stroke-linecap='round'/></svg>");
+}
+
+:is(
+    [data-plugin-item="dsh-wingmate-web"] > div,
+    [data-plugin-item-detail="dsh-wingmate-web"] > div:first-child > div
+  )
+  > span[aria-hidden="true"] {
+  background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36' fill='none'><defs><linearGradient id='g' x1='8' y1='8' x2='28' y2='28' gradientUnits='userSpaceOnUse'><stop stop-color='%2386B8F5'/><stop offset='1' stop-color='%235269E1'/></linearGradient></defs><circle cx='18' cy='18' r='10.5' fill='url(%23g)' fill-opacity='.14' stroke='url(%23g)' stroke-width='2.2'/><ellipse cx='18' cy='18' rx='4.8' ry='10.5' stroke='url(%23g)' stroke-width='2'/><path d='M8.2 14.5H27.8M8.2 21.5H27.8' stroke='%2351CFDB' stroke-width='1.9' stroke-linecap='round'/></svg>");
+}

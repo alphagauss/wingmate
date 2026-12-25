@@ -708,7 +708,7 @@ export function apply(ctx: Context) {
           name: 'plugins.item',
           id: name,
           label: 'Wingmate 插件开发',
-          order: 41,
+          order: 103,
         },
         Card,
       ),
