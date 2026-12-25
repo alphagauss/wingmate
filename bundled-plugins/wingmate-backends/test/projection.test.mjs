@@ -119,15 +119,6 @@ test('an approval keeps its native option id and ignores stale answers from anot
     }),
     true,
   );
-  assert.equal(backend.handles('models/catalog'), true);
-  assert.equal(backend.handles('models/initializeDefaultModel'), true);
-  assert.equal(backend.handles('desktopFiles/open'), false);
-  assert.equal(backend.handles('desktopFiles/canOpen'), false);
-  assert.equal(backend.handles('desktopFiles/applications'), false);
-  const catalog = await backend.call('models/catalog', {});
-  assert.equal(catalog.default.provider, 'fixture');
-  assert.deepEqual(catalog.routableProviders, ['fixture']);
-  await backend.call('models/initializeDefaultModel', {});
   await new Promise((resolve) => setTimeout(resolve, 40));
   const history = await backend.call('session/events', {
     sessionId: 'fixture:existing',
@@ -135,4 +126,23 @@ test('an approval keeps its native option id and ignores stale answers from anot
   assert.match(JSON.stringify(history.records), /\\"optionId\\":\\"once\\"/);
   controller.abort();
   await remote.return();
+});
+
+test('only projected model calls are intercepted and desktop files stay native', async (t) => {
+  const backend = createWorkbench('fixture', 'Fixture', () => ({
+    command: process.execPath,
+    args: [fileURLToPath(new URL('./acp-agent.mjs', import.meta.url))],
+  }));
+  t.after(() => backend.dispose());
+  assert.equal(backend.handles('models/catalog'), true);
+  assert.equal(backend.handles('models/initializeDefaultModel'), true);
+  assert.equal(backend.handles('models/other'), false);
+  assert.equal(backend.handles('desktopFiles/open'), false);
+  assert.equal(backend.handles('desktopFiles/canOpen'), false);
+  assert.equal(backend.handles('desktopFiles/applications'), false);
+  await backend.call('session/create', { cwd: process.cwd() });
+  const catalog = await backend.call('models/catalog', {});
+  assert.equal(catalog.default.provider, 'fixture');
+  assert.deepEqual(catalog.routableProviders, ['fixture']);
+  await backend.call('models/initializeDefaultModel', {});
 });

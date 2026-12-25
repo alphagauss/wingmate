@@ -575,8 +575,10 @@ export function createWorkbench(id, label, resolveCommand, index) {
     },
     permissionOptions: () => permissionOptions,
     handles(endpoint) {
-      return /^(workspace|session|models|commands|skills|messageFeedback)\//.test(
-        endpoint,
+      return (
+        endpoint === 'models/catalog' ||
+        endpoint === 'models/initializeDefaultModel' ||
+        /^(workspace|session|commands|skills|messageFeedback)\//.test(endpoint)
       );
     },
     async call(endpoint, args) {
