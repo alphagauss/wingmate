@@ -273,7 +273,7 @@ PYEOF
     aarch64) host_arch=arm64 ;;
     *) die "unsupported Linux build host architecture" ;;
   esac
-  host_node="$CACHE/host-node-$host_arch"
+  host_node="$CACHE/host-node-$NODE_VERSION-$host_arch"
   if [[ ! -f "$host_node/.complete" ]]; then
     local host_archive
     host_archive="$(node_dist "$host_arch")"

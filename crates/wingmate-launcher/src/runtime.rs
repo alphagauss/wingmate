@@ -614,13 +614,10 @@ fn probe_node(program: &Path, search_path: Option<&std::ffi::OsStr>) -> Result<N
         value["arch"]
     );
     let version = value["version"].as_str().context("Node 未返回版本")?;
-    let parts: Vec<u32> = version
-        .split('.')
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()?;
+    let parsed = semver::Version::parse(version)?;
     anyhow::ensure!(
-        parts.len() == 3 && (parts[0] > 24 || parts[0] == 24 && parts[1] >= 9),
-        "需要 Node.js >=24.9.0，当前 {version}"
+        supports_node(&parsed),
+        "需要 Node.js ^24.22.3 或 >=26.13.1，当前 {version}"
     );
     Ok(NodeInfo {
         path: PathBuf::from(value["path"].as_str().context("Node 未返回路径")?),
@@ -632,4 +629,32 @@ fn probe_node(program: &Path, search_path: Option<&std::ffi::OsStr>) -> Result<N
         #[cfg(target_os = "macos")]
         search_path: search_path.map(ToOwned::to_owned),
     })
+}
+
+fn supports_node(version: &semver::Version) -> bool {
+    semver::VersionReq::parse("^24.22.3")
+        .unwrap()
+        .matches(version)
+        || semver::VersionReq::parse(">=26.13.1")
+            .unwrap()
+            .matches(version)
+}
+
+#[test]
+fn node_versions_follow_dsh_engines() {
+    for (version, expected) in [
+        ("24.22.2", false),
+        ("24.22.3", true),
+        ("24.24.0", true),
+        ("25.0.0", false),
+        ("26.13.0", false),
+        ("26.13.1", true),
+        ("27.0.0", true),
+    ] {
+        assert_eq!(
+            supports_node(&version.parse().unwrap()),
+            expected,
+            "{version}"
+        );
+    }
 }
