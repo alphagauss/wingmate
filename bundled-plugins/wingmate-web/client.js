@@ -83,6 +83,21 @@ window.__ModuleLoader__.load({
       return () => window.removeEventListener(bridgeEvent, update);
     }
 
+    function registerDirectoryFlows(slots, component, options) {
+      const disposers = [
+        'conversation.hero.workspace.directoryFlow',
+        'sidebar.workspaces.directoryFlow',
+        'workspace.picker.directoryFlow',
+      ].map((name) =>
+        slots.inject(name, () =>
+          slots.register({ name, ...options }, component),
+        ),
+      );
+      return () => {
+        for (const dispose of disposers) dispose();
+      };
+    }
+
     function BrowseDirectoryFlow({
       renderFactorySlot,
       open,
@@ -1226,36 +1241,19 @@ window.__ModuleLoader__.load({
           }
         });
         ctx.effect(() => {
+          // A standalone DSH profile may already own the factory and all three slots.
+          if (window.__DSH_DIRECTORY_PICKER_BACKEND__) return;
           const disposeFactory = ctx.slots.registerFactory(
             { name: 'directory.browser', scope: 'root' },
             BrowseDirectoryFlow,
           );
-          const disposeSlots = ctx.slots.inject(
-            'conversation.hero.workspace.directoryFlow',
-            () =>
-              ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
-                ctx.slots.inject(
-                  'workspace.picker.directoryFlow',
-                  function* () {
-                    yield ctx.slots.register(
-                      { name: 'conversation.hero.workspace.directoryFlow' },
-                      DirectoryFlowOutlet,
-                    );
-                    yield ctx.slots.register(
-                      { name: 'sidebar.workspaces.directoryFlow' },
-                      DirectoryFlowOutlet,
-                    );
-                    yield ctx.slots.register(
-                      { name: 'workspace.picker.directoryFlow' },
-                      DirectoryFlowOutlet,
-                    );
-                  },
-                ),
-              ),
+          const disposeSlots = registerDirectoryFlows(
+            ctx.slots,
+            DirectoryFlowOutlet,
           );
           return () => {
-            disposeSlots?.();
-            disposeFactory?.();
+            disposeSlots();
+            disposeFactory();
           };
         }, 'Wingmate browse directory picker');
         if (desktop) {
@@ -1324,41 +1322,13 @@ window.__ModuleLoader__.load({
                     : '选择工作区目录';
                 return bridge.pickWorkspaceDirectory(title);
               };
-              const injected = () => ({ pick });
-              unregister = ctx.slots.inject(
-                'conversation.hero.workspace.directoryFlow',
-                () =>
-                  ctx.slots.inject('sidebar.workspaces.directoryFlow', () =>
-                    ctx.slots.inject(
-                      'workspace.picker.directoryFlow',
-                      function* () {
-                        yield ctx.slots.register(
-                          {
-                            name: 'conversation.hero.workspace.directoryFlow',
-                            priority: -1,
-                            inject: injected,
-                          },
-                          NativeDirectoryFlow,
-                        );
-                        yield ctx.slots.register(
-                          {
-                            name: 'sidebar.workspaces.directoryFlow',
-                            priority: -1,
-                            inject: injected,
-                          },
-                          NativeDirectoryFlow,
-                        );
-                        yield ctx.slots.register(
-                          {
-                            name: 'workspace.picker.directoryFlow',
-                            priority: -1,
-                            inject: injected,
-                          },
-                          NativeDirectoryFlow,
-                        );
-                      },
-                    ),
-                  ),
+              unregister = registerDirectoryFlows(
+                ctx.slots,
+                NativeDirectoryFlow,
+                {
+                  priority: -1,
+                  inject: () => ({ pick }),
+                },
               );
             };
             window.addEventListener(bridgeEvent, registerDirectoryPicker);

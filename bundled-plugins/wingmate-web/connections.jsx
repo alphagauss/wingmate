@@ -1,6 +1,6 @@
 /**
  * Wingmate 后台服务详情页主体：分享此主机、连接主机、已配对设备。
- * 对齐 DSH 0.2.2-rc.5 SettingsCard 材质、原语控件与低重绘动效约束。
+ * 对齐 DSH SettingsCard 材质、原语控件与低重绘动效约束。
  */
 
 import {

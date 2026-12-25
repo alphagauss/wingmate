@@ -22,7 +22,7 @@ Wingmate 自行维护的 DSH Web 插件。它在官方设置页的 `settings.sec
 
 客户端采用 DSH 的 lazy factory 格式，复用其 React 和控件，不需要额外的运行依赖。DSH 兼容范围以本包的 `engines.dsh` 为准，升级时重点检查客户端清单、设置扩展点、控件和启动补丁。插件属于 Wingmate 源码，复用 DSH 官方扩展点。
 
-插件默认注册 `directory.browser` Factory 并以默认优先级把工作区目录选择插槽路由到 `directory.browser.web`，供普通浏览器及远程连接工作台使用 DSH 自绘目录选择浮窗；仅在收到本机桌面主 WebView 注入的桥接后，才通过 `shell.overlay` 随工作台布局挂载和卸载[桌面标题栏](../../src-tauri/README.md#桌面标题栏)，并以更高优先级覆盖工作区目录选择插槽以唤起桌面原生文件夹选择弹窗。
+独立安装时沿用 DSH 已公布的自适应目录选择器。Wingmate 电脑端禁用了该选择器，插件在此配置下注册 `directory.browser` Factory 并以默认优先级把工作区目录选择插槽路由到 `directory.browser.web`，供普通浏览器及远程连接工作台使用 DSH 自绘目录选择浮窗；仅在收到本机桌面主 WebView 注入的桥接后，才通过 `shell.overlay` 随工作台布局挂载和卸载[桌面标题栏](../../src-tauri/README.md#桌面标题栏)，并以更高优先级覆盖工作区目录选择插槽以唤起桌面原生文件夹选择弹窗。
 
 插件随开发安装树和发行归档提供，Wingmate 启动 `web` 时默认通过[电脑端启动补丁](../../runtime/desktop/cordis.patch.yml)加载。插件包内的 `cordis.patch.yml` 供 DSH Profile 单独安装此包时使用。用户的 Profile、凭据和会话仍由 DSH 管理。直接打开 DSH 的浏览器只提供 DSH 工作台。从启动补丁移除此插件的条目后设置项消失，CLI 和首页恢复能力继续可用。
 
