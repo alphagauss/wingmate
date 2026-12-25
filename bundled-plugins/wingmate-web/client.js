@@ -1240,22 +1240,23 @@ window.__ModuleLoader__.load({
             }, 'Wingmate tunnel settings navigation');
           }
         });
-        ctx.effect(() => {
-          // A standalone DSH profile may already own the factory and all three slots.
-          if (window.__DSH_DIRECTORY_PICKER_BACKEND__) return;
-          const disposeFactory = ctx.slots.registerFactory(
-            { name: 'directory.browser', scope: 'root' },
-            BrowseDirectoryFlow,
-          );
-          const disposeSlots = registerDirectoryFlows(
-            ctx.slots,
-            DirectoryFlowOutlet,
-          );
-          return () => {
-            disposeSlots();
-            disposeFactory();
-          };
-        }, 'Wingmate browse directory picker');
+        // A standalone DSH profile may already own the factory and all three slots.
+        if (!window.__DSH_DIRECTORY_PICKER_BACKEND__) {
+          ctx.effect(() => {
+            const disposeFactory = ctx.slots.registerFactory(
+              { name: 'directory.browser', scope: 'root' },
+              BrowseDirectoryFlow,
+            );
+            const disposeSlots = registerDirectoryFlows(
+              ctx.slots,
+              DirectoryFlowOutlet,
+            );
+            return () => {
+              disposeSlots();
+              disposeFactory();
+            };
+          }, 'Wingmate browse directory picker');
+        }
         if (desktop) {
           ctx.inject(['theme'], (scope) => {
             scope.effect(() => {

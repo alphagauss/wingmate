@@ -31,7 +31,11 @@ function mount({ backend, desktop, missing } = {}) {
   plugin.apply({
     inject() {},
     effect(install, label) {
-      if (label?.endsWith('directory picker')) disposers.push(install());
+      if (label?.endsWith('directory picker')) {
+        const dispose = install();
+        assert.equal(typeof dispose, 'function');
+        disposers.push(dispose);
+      }
     },
     slots: {
       registerFactory: register,
@@ -45,7 +49,7 @@ function mount({ backend, desktop, missing } = {}) {
   });
   return {
     entries,
-    dispose: () => disposers.forEach((dispose) => dispose?.()),
+    dispose: () => disposers.forEach((dispose) => dispose()),
   };
 }
 
@@ -53,6 +57,18 @@ test('独立安装时沿用官方目录选择器', () => {
   for (const backend of ['browse', 'native']) {
     assert.equal(mount({ backend }).entries.size, 0);
   }
+});
+
+test('普通浏览器的三个工作区入口只使用网页选择器', () => {
+  const { entries, dispose } = mount();
+  assert.deepEqual([...entries].map((entry) => entry.name).sort(), [
+    'conversation.hero.workspace.directoryFlow',
+    'directory.browser',
+    'sidebar.workspaces.directoryFlow',
+    'workspace.picker.directoryFlow',
+  ]);
+  dispose();
+  assert.equal(entries.size, 0);
 });
 
 test('缺少一个目录入口时其他入口仍能浏览，桌面原生选择优先', () => {
