@@ -84,14 +84,7 @@ async function downloadVerified(cache, stage, filename, sha256, urls) {
   throw new Error(`无法下载 ${filename}`);
 }
 
-export async function prepareToolchains(
-  cache,
-  stage,
-  npmCache,
-  registry,
-  cliCache = cache,
-) {
-  const lock = JSON.parse(await readFile(nodeLock));
+export async function prepareNode(cache, stage, lock) {
   const platform = windows ? 'win' : process.platform;
   const extension = windows
     ? 'zip'
@@ -135,11 +128,22 @@ export async function prepareToolchains(
   await rm(join(modules, 'corepack'), { recursive: true, force: true });
   if (!windows) await rm(join(bin, 'corepack'), { force: true });
   const node = join(bin, windows ? 'node.exe' : 'node');
+  const npm = join(modules, 'npm/bin/npm-cli.js');
+  return { directory, target, bin, modules, node, npm };
+}
+
+export async function prepareToolchains(
+  tools,
+  stage,
+  npmCache,
+  registry,
+  cliCache,
+) {
+  const { directory, target, bin, modules, node, npm } = tools;
   const install = join(stage, 'pnpm-install');
   await mkdir(install);
   for (const filename of ['package.json', 'package-lock.json'])
     await copyFile(new URL(filename, pnpmLock), join(install, filename));
-  const npm = join(modules, 'npm/bin/npm-cli.js');
   if (
     !run(
       node,

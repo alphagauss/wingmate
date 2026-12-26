@@ -34,7 +34,7 @@ Windows 将 `%LOCALAPPDATA%\Wingmate\bin` 放在用户 PATH 最前面，系统 P
 
 正式版与开发版统一在管理目录的固定 `toolchains/` 下释放 `node`、`npm`、`npx`、`pnpm` 和 `pnpx`，不随包提供 `corepack`，并在 `toolchains/fallback/` 下提供 `rg` 与 `jq` 兜底命令。Windows 将 `toolchains/` 作为 JS 命令目录，macOS 和 Linux 使用 `toolchains/bin/`。Wingmate 用随包 Node 的绝对路径启动 DSH，将 JS 工具目录放在 DSH 进程 PATH 的最前面，将 `toolchains/fallback/` 放在 PATH 的最后面，使宿主已安装的 `rg` 或 `jq` 优先于随包版本。智能体 Shell 和 DSH 终端继承该 PATH。用户和系统 PATH、外部 Shell 配置保持原样。
 
-开发准备和发行构建脚本仍使用当前开发机同主版本的 Node.js 打包运行组件，DSH 运行本身统一使用锁定版本的随包 Node。
+开发准备和发行构建由本机 Node 执行，DSH 依赖安装使用随包 Node，见[运行时维护指南](../../docs/runtime-maintenance.md#打包范围与所有权)。
 
 打开新版时继续连接已有后台。「重启并更新」或下次启动已停止的业务时切换随包工具。Windows 上如有同一用户的旧随包工具进程仍在运行，应用会列出占用进程，可选择结束这些进程后重试。CLI 对应命令是 `wingmate restart --force-toolchain`。这会中断这些进程正在执行的任务。
 

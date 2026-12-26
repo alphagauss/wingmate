@@ -22,7 +22,11 @@ import * as tar from 'tar';
 import { excludedRuntimeFile } from './runtime-files.mjs';
 import { applyRuntimePatches } from './runtime-patches.mjs';
 import { validatePluginArchive } from './runtime-plugins.mjs';
-import { prepareToolchains, toolchainInputs } from './runtime-toolchains.mjs';
+import {
+  prepareNode,
+  prepareToolchains,
+  toolchainInputs,
+} from './runtime-toolchains.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runtime = join(root, 'runtime');
@@ -125,10 +129,13 @@ const plugins = JSON.parse(
 if (!lock) throw new Error('准备运行包需要 runtime/package-lock.json');
 const output = dev ? join(root, 'work/dev/components') : out;
 const dependencies = join(root, 'work/cache/runtime-dependencies');
+const inputs = await toolchainInputs();
+const nodeLock = JSON.parse(inputs[0]);
 const dependencyKey = createHash('sha256')
   .update(manifest)
   .update(lock)
-  .update(`${hostTarget}/${nodeTarget}`)
+  .update(hostTarget)
+  .update(inputs[0])
   .update(install.toString())
   .digest('hex');
 const base = join(dependencies, dependencyKey);
@@ -162,20 +169,24 @@ const targets = [
 await mkdir(output, { recursive: true });
 await using scratch = await mkdtempDisposable(join(output, '.prepare-'));
 
+// 随包工具归档与 DSH 安装树独立命中缓存。任一需要 Node 时才解包，同次准备只解包一次。
+let stagedNode;
+function runtimeNode() {
+  return (stagedNode ??= prepareNode(
+    join(root, 'work/cache/node'),
+    scratch.path,
+    nodeLock,
+  ));
+}
+
 const components = {};
-const inputs = await toolchainInputs();
-const lockedVersion = JSON.parse(inputs[0]).version;
-if (process.versions.node.split('.')[0] !== lockedVersion.split('.')[0])
-  throw new Error(
-    `请使用与随包 Node ${lockedVersion} 同主版本的 Node 准备运行包（当前 ${process.versions.node}）`,
-  );
 components.toolchains = await archiveComponent(
   'toolchains',
   digest(...inputs, hostTarget),
   ['toolchains'],
-  () =>
+  async () =>
     prepareToolchains(
-      join(root, 'work/cache/node'),
+      await runtimeNode(),
       scratch.path,
       cache,
       registry,
@@ -462,12 +473,15 @@ async function install(stage) {
     '--progress',
     `--loglevel=${loglevel || 'http'}`,
   ];
+  const { node, npm: cli } = await runtimeNode();
   console.log(
-    `安装 DSH ${selected} 运行依赖 (npm ${command}, npm 源 ${new URL(registry).host})`,
+    `安装 DSH ${selected} 运行依赖 (随包 Node ${nodeLock.version}, npm ${command}, npm 源 ${new URL(registry).host})`,
   );
-  const installProcess = npm(args, {
+  const outputMode = loglevel ? 'inherit' : 'pipe';
+  const installProcess = spawn(node, [cli, ...args], {
     cwd: stage,
-    stdio: loglevel ? 'inherit' : ['inherit', 'pipe', 'pipe'],
+    windowsHide: true,
+    stdio: ['ignore', outputMode, outputMode],
   });
   const terminal = process.stderr.isTTY;
   let fetched = 0;
