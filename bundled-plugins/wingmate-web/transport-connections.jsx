@@ -437,7 +437,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           ? `已下载 ${formatMib(check.downloaded)} MiB`
           : '将从 GitHub 下载';
       return (
-        <div className="wm-inset wm-reveal">
+        <div className="wm-inset">
           <div className="wm-update-head">
             <span className="wm-sub-title">未检测到 Wingmate</span>
             <Tag tone="neutral">{check.offer.tag}</Tag>
@@ -513,7 +513,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
               ? '更新并重启'
               : '立即更新';
       return (
-        <div className="wm-inset wm-reveal">
+        <div className="wm-inset">
           <div className="wm-update-head">
             <span className="wm-sub-title">
               {check.versionUnrecognized ? '重新安装最新版' : '发现新版本'}
@@ -560,7 +560,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       ? `${targetName} · ${stateLabel}`
       : `${targetName} · 当前版本不低于最新正式版 ${check.latestTag}（${stateLabel}）`;
     return (
-      <div className="wm-inset wm-reveal">
+      <div className="wm-inset">
         <div className="wm-update-head">
           <span className="wm-sub-title">
             {upToDate ? '已是最新版本' : '无需更新'}
@@ -595,7 +595,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
 
     if (snapshot.stage === 'ready') {
       return (
-        <div className="wm-inset wm-reveal" role="status">
+        <div className="wm-inset" role="status">
           <div className="wm-update-head">
             <span className="wm-sub-title">
               {isUpdate ? '远端 Wingmate 已更新' : '远端 Wingmate 已就绪'}
@@ -634,7 +634,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
 
     if (snapshot.error) {
       return (
-        <div className="wm-inset wm-reveal">
+        <div className="wm-inset">
           <StatusIndicator state="error" error>
             {`${titlePrefix} · ${snapshot.target}：${snapshot.error}`}
           </StatusIndicator>
@@ -667,7 +667,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           : '正在取消连接'
       : stageLabel(snapshot.stage, snapshot.operation);
     return (
-      <div className="wm-inset wm-reveal" role="status">
+      <div className="wm-inset" role="status">
         <div className="wm-update-head">
           <span className="wm-sub-title">
             {titlePrefix} · {snapshot.target}
@@ -776,7 +776,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           </div>
         )}
         {!progress && paused && (
-          <div className="wm-inset wm-reveal" role="status">
+          <div className="wm-inset" role="status">
             <div className="wm-update-head">
               <span className="wm-sub-title">下载已暂停</span>
               {paused.offer?.tag && (
@@ -819,7 +819,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           </div>
         )}
         {confirmation?.status === 'confirm_host' && (
-          <div className="wm-inset wm-reveal">
+          <div className="wm-inset">
             <span className="wm-sub-title">核对 SSH 主机指纹</span>
             <code className="wm-code">{confirmation.fingerprint}</code>
             {(onConfirmHost || onCancelConfirm) && (
@@ -849,7 +849,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           </div>
         )}
         {confirmation?.status === 'install' && (
-          <div className="wm-inset wm-reveal">
+          <div className="wm-inset">
             <div className="wm-update-head">
               <span className="wm-sub-title">安装 Wingmate 后连接</span>
               <Tag tone="neutral">{confirmation.offer.tag}</Tag>
@@ -1161,7 +1161,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
           {confirmation?.status === 'credential_required' && (
             <form
               method="post"
-              className="wm-inset wm-stack wm-reveal"
+              className="wm-inset wm-stack"
               onSubmit={(event) => {
                 event.preventDefault();
                 const input = event.currentTarget.elements.namedItem('secret');
@@ -1497,7 +1497,7 @@ export function createTransportConnections(react, primitives, ui, viewCache) {
       <form
         ref={formElement}
         method="post"
-        className="wm-inset wm-reveal"
+        className="wm-inset"
         onSubmit={submit}
         onChange={(event) => {
           if (event.target.name && event.target.name !== 'secret')

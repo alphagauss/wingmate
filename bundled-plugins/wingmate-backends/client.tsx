@@ -468,8 +468,13 @@ window.__ModuleLoader__.load({
 
         function DiagnosticsPanel() {
           const { rows, checking, readFailed, readError } = useDiagnostics();
+          const hydrated = rows !== undefined || Boolean(readFailed);
           return (
-            <LayoutFlow className="wm-backends-root" resetOnWidthChange>
+            <LayoutFlow
+              className="wm-backends-root"
+              active={hydrated}
+              resetOnWidthChange
+            >
               <ErrorNotice
                 active={Boolean(readFailed)}
                 identity="backends:diagnostics-read"
@@ -481,7 +486,11 @@ window.__ModuleLoader__.load({
                 mode="inline"
                 hasDetails
               />
-              <LayoutFlow className="wm-backends-card" resetOnWidthChange>
+              <LayoutFlow
+                className="wm-backends-card"
+                active={hydrated}
+                resetOnWidthChange
+              >
                 {agents.map((agent) => {
                   const row = rows?.find((item) => item.id === agent.id);
                   const isChecking = checking === agent.id;
@@ -517,7 +526,10 @@ window.__ModuleLoader__.load({
                           {isChecking ? '正在检查…' : '检查连接'}
                         </Button>
                       </div>
-                      <ContentReveal open={Boolean(row?.detail)}>
+                      <ContentReveal
+                        open={Boolean(row?.detail)}
+                        active={hydrated}
+                      >
                         {row?.detail && (
                           <div className="wm-backends-detail">{row.detail}</div>
                         )}

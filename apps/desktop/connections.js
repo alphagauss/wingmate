@@ -108,15 +108,9 @@ function report(
 }
 
 const releaseMotionVisibility = installMotionVisibility();
-const layoutTargets = [
-  '#web-connection',
-  '#lan-hosts',
-  '#ssh-connection',
-  '#ssh-form',
-  '#wsl-form',
-  '#share',
-  '#tunnel',
-]
+// 仅对点击局域网主机行展开/收起登录框的局部列表启用补位；
+// 各页签与表单面板的首次异步加载及切换直接落位，不触发整块平移补位。
+const layoutTargets = ['#lan-hosts']
   .map((target) => document.querySelector(target))
   .filter(Boolean);
 

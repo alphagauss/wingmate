@@ -261,7 +261,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     });
 
     return (
-      <div className="wm-inset wm-pairing-card wm-reveal">
+      <div className="wm-inset wm-pairing-card">
         {pairing.code && (
           <div className="wm-pairing-head">
             <div className="wm-pairing-pin-row">
@@ -513,7 +513,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           )}
         </SettingRow>
         {editing && (
-          <form method="post" className="wm-inset wm-reveal" onSubmit={save}>
+          <form method="post" className="wm-inset" onSubmit={save}>
             <div className="wm-inline-form">
               <div className="wm-input-grow">
                 <Input
@@ -1126,7 +1126,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     return (
       <>
         {(auth.needs_pairing || auth.mode === 'pair') && (
-          <div className="wm-inset wm-stack wm-reveal">
+          <div className="wm-inset wm-stack">
             {auth.needs_pairing && lanPair && (
               <span className="wm-muted">
                 此主机未启用局域网密码，请在主机生成配对码后输入 6
@@ -1189,7 +1189,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         {auth.needs_password && (
           <form
             method="post"
-            className="wm-inset wm-inline-form wm-reveal"
+            className="wm-inset wm-inline-form"
             onSubmit={(event) => {
               event.preventDefault();
               const password =
@@ -1932,6 +1932,9 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const [removing, setRemoving] = useState(false);
     const [localBusy, setLocalBusy] = useState(false);
     const request = useRef(0);
+    const hostsHydrated = useRef(
+      viewCache.get(cacheKeys.savedHosts) !== undefined,
+    );
     const transport = useTransportSnapshot(bridge);
     const snapshotRunning = Boolean(
       transport.snapshot &&
@@ -1949,10 +1952,20 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             if (seq === request.current) {
               viewCache.set(cacheKeys.savedHosts, items);
               setHosts(items);
+              if (!hostsHydrated.current) {
+                hostsHydrated.current = true;
+                onViewSwitch?.();
+              }
             }
           })
           .catch((reason) => {
-            if (seq === request.current) setHostsError(String(reason));
+            if (seq === request.current) {
+              setHostsError(String(reason));
+              if (!hostsHydrated.current) {
+                hostsHydrated.current = true;
+                onViewSwitch?.();
+              }
+            }
           });
       }
       refresh();
@@ -2173,6 +2186,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const [linkingDevice, setLinkingDevice] = useState(false);
     const updating = useRef(false);
     const sequence = useRef(0);
+    const statusHydrated = useRef(Boolean(status));
     const lanCardVisible = useRef(false);
     const publicCardVisible = useRef(false);
     const report = (reason) => {
@@ -2235,6 +2249,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
         viewCache.set(cacheKeys.status, reply);
         setStatus(reply);
         setStatusError('');
+        if (!statusHydrated.current) {
+          statusHydrated.current = true;
+          onViewSwitch?.();
+        }
         const pair = (pairId, entries, code) => ({
           id: pairId,
           entries,
@@ -2312,6 +2330,10 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
             setStatusError(String(reason));
             setLanPair(null);
             setPublicPair(null);
+            if (!statusHydrated.current) {
+              statusHydrated.current = true;
+              onViewSwitch?.();
+            }
           }
         }
       } finally {

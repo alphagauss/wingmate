@@ -340,7 +340,11 @@ export function apply(ctx: Context) {
 
     return (
       <section className="wingmate-devtools">
-        <LayoutFlow className="wingmate-devtools" resetOnWidthChange>
+        <LayoutFlow
+          className="wingmate-devtools"
+          active={!loading}
+          resetOnWidthChange
+        >
           <form
             className="wingmate-devtools-connect"
             onSubmit={(event) => {

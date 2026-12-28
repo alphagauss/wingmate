@@ -392,22 +392,6 @@
   min-width: 0;
 }
 
-/* 轻量合成层淡入揭示：仅作用于 opacity 与微小 transform，不触发布局重排 */
-.wm-reveal {
-  animation: wm-reveal-in var(--wm-duration-control) var(--wm-ease-emphasized);
-}
-
-@keyframes wm-reveal-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 /* 细轨进度条：填充只改 transform: scaleX，避免逐帧重排 */
 .wm-progress {
   display: flex;
@@ -968,7 +952,6 @@ html[data-wm-motion-hidden] .wm-skeleton-bar,
   .wm-progress-fill {
     transition: none;
   }
-  .wm-reveal,
   .wm-progress-indeterminate,
   .wm-skeleton-bar {
     animation: none;

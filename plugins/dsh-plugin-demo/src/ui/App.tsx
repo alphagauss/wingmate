@@ -79,6 +79,7 @@ export function App({
 
   return (
     <div ref={scrollRef} className="plugin-demo-shell" data-scroll-viewport>
+      {/* 本页首屏结构静态固定、无首次异步撑开，可直接启用 LayoutFlow；若页面含首次异步水合，应在水合完成后再传 active={hydrated}。 */}
       <LayoutFlow className="plugin-demo" resetOnWidthChange>
         <header className="plugin-demo-header">
           <div className="plugin-demo-title">
