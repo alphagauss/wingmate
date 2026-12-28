@@ -31,6 +31,17 @@ use wingmate_launcher::{
     RUNTIME_REVISION,
 };
 
+#[cfg(target_os = "macos")]
+fn activate_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+
+    if let Some(main_thread) = MainThreadMarker::new() {
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(main_thread).activateIgnoringOtherApps(true);
+    }
+}
+
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 fn running_in_app_bundle() -> bool {
     let Ok(exe) = std::env::current_exe() else {
@@ -846,6 +857,9 @@ pub fn run(home: PathBuf) -> Result<()> {
             window_state::initialize(&window, &desktop.home, primary);
             if !cfg!(windows) {
                 window.show()?;
+                let _ = window.set_focus();
+                #[cfg(target_os = "macos")]
+                activate_app();
             }
             titlebar::watch(window.app_handle(), 0);
             titlebar::observe(&window);
@@ -915,15 +929,34 @@ pub fn run(home: PathBuf) -> Result<()> {
             Ok(())
         })
         .build(context)?
-        .run(move |_, event| {
-            if let tauri::RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                // 允许窗口关闭，等启停和清理完成后再退出桌面进程。
-                if exit_state.connection.lock().unwrap().defer_exit() {
-                    api.prevent_exit();
+        .run(move |app, event| {
+            let _ = &app;
+            match event {
+                tauri::RunEvent::ExitRequested {
+                    code: None, api, ..
+                } => {
+                    // 允许窗口关闭，等启停和清理完成后再退出桌面进程。
+                    if exit_state.connection.lock().unwrap().defer_exit() {
+                        api.prevent_exit();
+                    }
                 }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Ready => {
+                    if let Some(window) = app.get_window(&exit_state.window_label) {
+                        let _ = window.set_focus();
+                        activate_app();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { .. } => {
+                    if let Some(window) = app.get_window(&exit_state.window_label) {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                        activate_app();
+                    }
+                }
+                _ => {}
             }
         });
     Ok(())
