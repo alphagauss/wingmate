@@ -40,6 +40,6 @@
   "scripts": {
     "build": "tsc && node build.mjs",
     "build:client": "tsc && node build.mjs --client-only",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "test": "pnpm run build && node --test test/*.test.mjs"
   }
 }

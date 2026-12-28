@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { join, dirname } from 'node:path';
 import * as tar from 'tar';
 import { excludedRuntimeFile } from './runtime-files.mjs';
+import { npmEnv, spawnNpm } from './runtime-npm.mjs';
 import { applyRuntimePatches } from './runtime-patches.mjs';
 import { validatePluginArchive } from './runtime-plugins.mjs';
 import {
@@ -94,26 +95,6 @@ const registry =
   process.env.npm_config_registry ||
   process.env.NPM_CONFIG_REGISTRY ||
   'https://registry.npmmirror.com/';
-const npmCli = join(
-  dirname(process.execPath),
-  'node_modules/npm/bin/npm-cli.js',
-);
-const onWindows = process.platform === 'win32';
-if (onWindows && !existsSync(npmCli))
-  throw new Error('当前 Node 安装缺少 npm CLI');
-
-function npm(args, options) {
-  // Windows 直接运行 Node 随带的 npm CLI，避免 cmd.exe 对路径作二次解释。
-  const output =
-    options.stdio === 'inherit'
-      ? ['inherit', 'inherit']
-      : options.stdio.slice(1);
-  return spawn(
-    onWindows ? process.execPath : 'npm',
-    onWindows ? [npmCli, ...args] : args,
-    { windowsHide: true, ...options, stdio: ['ignore', ...output] },
-  );
-}
 
 const pluginPatch = 'plugins/cordis.patch.yml';
 const pluginPatchBytes = Buffer.concat(
@@ -238,8 +219,8 @@ const devPluginInputs = dev
       await readFile(join(root, 'pnpm-workspace.yaml')),
       await readFile(join(root, 'pnpm-lock.yaml')),
       await readFile(new URL('./runtime-plugins.mjs', import.meta.url)),
+      await readFile(new URL('./runtime-npm.mjs', import.meta.url)),
       buildPlugin.toString(),
-      npm.toString(),
     )
   : null;
 const sharedSources = join(root, 'packages');
@@ -344,13 +325,13 @@ async function sourceDigest(directory) {
 }
 
 async function buildPlugin(name, source) {
-  const build = npm(['run', 'build', '--if-present'], {
+  const build = spawnNpm(['run', 'build', '--if-present'], {
     cwd: source,
     stdio: 'inherit',
   });
   const [buildStatus] = await once(build, 'close');
   if (buildStatus !== 0) throw new Error(`插件编译失败: ${name}`);
-  const pack = npm(
+  const pack = spawnNpm(
     [
       'pack',
       '--ignore-scripts',
@@ -480,6 +461,7 @@ async function install(stage) {
   const outputMode = loglevel ? 'inherit' : 'pipe';
   const installProcess = spawn(node, [cli, ...args], {
     cwd: stage,
+    env: npmEnv(),
     windowsHide: true,
     stdio: ['ignore', outputMode, outputMode],
   });

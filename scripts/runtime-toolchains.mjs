@@ -12,6 +12,7 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { excludedRuntimeFile } from './runtime-files.mjs';
+import { npmEnv } from './runtime-npm.mjs';
 
 const windows = process.platform === 'win32';
 const nodeLock = new URL('../runtime/locks/node.json', import.meta.url);
@@ -34,9 +35,10 @@ export async function toolchainInputs() {
   ]);
 }
 
-function run(command, args, cwd) {
+function run(command, args, cwd, env) {
   const result = spawnSync(command, args, {
     cwd,
+    env,
     stdio: ['ignore', 'inherit', 'inherit'],
     windowsHide: true,
   });
@@ -160,6 +162,7 @@ export async function prepareToolchains(
         '--replace-registry-host=always',
       ],
       install,
+      npmEnv(),
     )
   )
     throw new Error('无法准备随包 pnpm');

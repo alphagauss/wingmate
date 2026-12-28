@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { spawnNpm } from './runtime-npm.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const pluginRoot = join(root, 'bundled-plugins');
@@ -43,15 +44,9 @@ async function buildClient(directory) {
   const manifest = await clientManifest(directory);
   const script = manifest?.scripts?.['build:client'] ? 'build:client' : 'build';
   if (!manifest?.scripts?.[script]) return;
-  const args = ['run', script];
-  if (windows)
-    args.unshift(
-      join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js'),
-    );
-  const child = spawn(windows ? process.execPath : 'npm', args, {
+  const child = spawnNpm(['run', script], {
     cwd: directory,
-    windowsHide: true,
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: 'inherit',
   });
   const [code] = await once(child, 'close');
   if (code !== 0) throw new Error('插件客户端构建失败');
