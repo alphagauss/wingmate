@@ -1,4 +1,5 @@
 export declare const REDUCED_MOTION_QUERY: '(prefers-reduced-motion: reduce)';
+export declare const LOADING_DELAY_MS: 300;
 
 export type MotionPreset =
   | 'feedback'

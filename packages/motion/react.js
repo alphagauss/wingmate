@@ -1,6 +1,7 @@
 /** 面向运行时注入 React 或普通 React 的极薄动效组件工厂，零外部 React 打包耦合。 */
 
 import {
+  LOADING_DELAY_MS,
   LayoutMotion,
   Motion,
   attachLayoutFlow,
@@ -32,6 +33,30 @@ export function createMotionComponents(react) {
 
   function useMotionVisibility() {
     useEffect?.(() => installMotionVisibility(), []);
+  }
+
+  /**
+   * 异步加载防闪烁延迟钩子：pending 持续超过 delayMs 后才显示加载态；
+   * 一旦 pending 变为 false，同一渲染帧立即返回 false，不做人为最短展示时长拖延。
+   */
+  function useDelayedPending(pending, delayMs = LOADING_DELAY_MS) {
+    const [visible, setVisible] = useState(() =>
+      Boolean(pending && delayMs <= 0),
+    );
+    useEffect?.(() => {
+      if (!pending) {
+        setVisible(false);
+        return undefined;
+      }
+      if (delayMs <= 0) {
+        setVisible(true);
+        return undefined;
+      }
+      setVisible(false);
+      const timer = setTimeout(() => setVisible(true), delayMs);
+      return () => clearTimeout(timer);
+    }, [pending, delayMs]);
+    return Boolean(pending && visible);
   }
 
   /** 卡片/区块纵向或网格布局补位作用域；首次挂载仅建立基线，不播入场动画。 */
@@ -322,5 +347,6 @@ export function createMotionComponents(react) {
     ContentReveal,
     useLayoutRegistration,
     useMotionVisibility,
+    useDelayedPending,
   };
 }

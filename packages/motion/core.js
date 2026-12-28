@@ -2,10 +2,13 @@
 
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
+/** 异步加载态默认延迟显现阈值：快速返回直接呈现结果，避免短耗时 loading 闪烁。 */
+export const LOADING_DELAY_MS = 300;
+
 export const MOTION_DURATIONS = Object.freeze({
   feedback: 100,
   popover: 120,
-  'popover-exit': 100,
+  'popover-exit': 80,
   control: 160,
   surface: 200,
   exit: 120,

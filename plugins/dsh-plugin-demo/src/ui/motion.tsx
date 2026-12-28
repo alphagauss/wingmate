@@ -6,9 +6,13 @@ import React, {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
 } from 'react';
 
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/** 异步加载态默认延迟显现阈值：快速返回直接呈现结果，避免短耗时 loading 闪烁。 */
+export const LOADING_DELAY_MS = 300;
 
 export type MotionPreset =
   | 'feedback'
@@ -22,7 +26,7 @@ export type MotionEasing = 'standard' | 'popover' | 'emphasized' | 'exit';
 const MOTION_DURATIONS: Record<MotionPreset, number> = {
   feedback: 100,
   popover: 120,
-  'popover-exit': 100,
+  'popover-exit': 80,
   control: 160,
   surface: 200,
   exit: 120,
@@ -123,6 +127,33 @@ export function installMotionVisibility(
 
 export function useMotionVisibility() {
   useEffect(() => installMotionVisibility(), []);
+}
+
+/**
+ * 异步加载防闪烁延迟钩子：pending 持续超过 delayMs 后才显示加载态；
+ * 一旦 pending 变为 false，同一渲染帧立即返回 false，不做人为最短展示时长拖延。
+ */
+export function useDelayedPending(
+  pending: boolean,
+  delayMs = LOADING_DELAY_MS,
+): boolean {
+  const [visible, setVisible] = useState(() =>
+    Boolean(pending && delayMs <= 0),
+  );
+  useEffect(() => {
+    if (!pending) {
+      setVisible(false);
+      return undefined;
+    }
+    if (delayMs <= 0) {
+      setVisible(true);
+      return undefined;
+    }
+    setVisible(false);
+    const timer = setTimeout(() => setVisible(true), delayMs);
+    return () => clearTimeout(timer);
+  }, [pending, delayMs]);
+  return Boolean(pending && visible);
 }
 
 /** 可取消的一次性播放会话，结束/隐藏/减动效/卸载时自动清理临时样式与监听。 */

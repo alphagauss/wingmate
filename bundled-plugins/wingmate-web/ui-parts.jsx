@@ -7,7 +7,7 @@ import { createMotionComponents } from '../../packages/motion/react.js';
 
 export function createUiParts(react, primitives) {
   const { createElement: h, useEffect, useRef, useState } = react;
-  const { ContentReveal, LayoutFlow, LayoutGroup } =
+  const { ContentReveal, LayoutFlow, LayoutGroup, useDelayedPending } =
     createMotionComponents(react);
   const {
     Button,
@@ -318,5 +318,6 @@ export function createUiParts(react, primitives) {
     LayoutFlow,
     LayoutGroup,
     ContentReveal,
+    useDelayedPending,
   };
 }

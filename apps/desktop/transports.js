@@ -1,4 +1,5 @@
 import { normalizeError } from './_wingmate/errors/core.js';
+import { LOADING_DELAY_MS } from './_wingmate/motion/core.js';
 import { mountPicker } from './picker.js';
 
 const byId = (id) => document.getElementById(id);
@@ -463,6 +464,7 @@ export function renderProgressCard(card, state) {
 export function setupTransports({
   invoke,
   supportsWsl,
+  initialProfiles,
   currentTarget,
   close,
   passwordEye,
@@ -907,8 +909,8 @@ export function setupTransports({
   const sshEdit = byId('ssh-edit');
   const sshLabel = byId('ssh-label');
   const hideSecret = passwordEye(sshSecret);
-  let profiles;
-  let profilesPromise;
+  let profiles = initialProfiles ?? undefined;
+  let profilesPromise = profiles ? Promise.resolve() : undefined;
   let profilesError;
   let sshMode = 'list';
   let selected;
@@ -1052,6 +1054,12 @@ export function setupTransports({
   function openSsh() {
     if (sshOpenPromise) return sshOpenPromise;
     sshOpened = true;
+    if (profiles) {
+      renderSshHosts();
+      showSsh(profiles.ssh.length ? 'list' : 'new', undefined, false);
+      sshOpenPromise = Promise.resolve();
+      return sshOpenPromise;
+    }
     sshOpenPromise = (async () => {
       await loadProfiles();
       renderSshHosts();
@@ -1390,12 +1398,18 @@ export function setupTransports({
     if (wslLoadPromise) return wslLoadPromise;
     if (isBusy() || wslRefresh.disabled) return Promise.resolve();
     const previous = wslDistro.value;
-    wslStatus.textContent = '正在读取 WSL 发行版…';
+    // 读取状态放在固定高度的选择器占位中并延迟 300ms 显示，避免快返回闪烁或状态行增删引起跳动。
+    wslStatus.textContent = '';
     wslDistro.disabled =
       wslConnect.disabled =
       wslCheckUpdate.disabled =
       wslRefresh.disabled =
         true;
+    wslDistroPicker.sync();
+    const loadingTimer = setTimeout(() => {
+      wslDistro.dataset.placeholder = '正在读取 WSL 发行版…';
+      wslDistroPicker.sync();
+    }, LOADING_DELAY_MS);
     resetWslFeedback();
     wslLoadPromise = (async () => {
       try {
@@ -1409,6 +1423,9 @@ export function setupTransports({
           : distros.includes(stored?.distro)
             ? stored.distro
             : (distros[0] ?? '');
+        wslDistro.dataset.placeholder = distros.length
+          ? '选择发行版'
+          : '未检测到 WSL 发行版';
         wslDistro.replaceChildren(
           ...distros.map((name) => new Option(name, name)),
         );
@@ -1426,9 +1443,12 @@ export function setupTransports({
             ? '上次连接的发行版已不可用。'
             : '';
       } catch (error) {
+        wslDistro.dataset.placeholder = '选择发行版';
+        wslDistroPicker.sync();
         wslStatus.textContent = errorMessageOf(error);
         reportTransportMainError(invoke, error, '读取 WSL 发行版失败', 'WSL');
       } finally {
+        clearTimeout(loadingTimer);
         wslRefresh.disabled = false;
         wslLoadPromise = undefined;
       }

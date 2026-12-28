@@ -135,6 +135,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     SelectMenu,
     SettingRow,
     StatusIndicator,
+    useDelayedPending,
   } = ui;
 
   const {
@@ -2346,6 +2347,24 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
 
     useEffect(() => {
       let disposed = false;
+      if (
+        bridge.connectionHistory &&
+        viewCache.get(cacheKeys.savedHosts) === undefined
+      ) {
+        bridge
+          .connectionHistory()
+          .then((items) => {
+            if (!disposed) viewCache.set(cacheKeys.savedHosts, items);
+          })
+          .catch(() => {});
+      }
+      return () => {
+        disposed = true;
+      };
+    }, [bridge]);
+
+    useEffect(() => {
+      let disposed = false;
       let timer;
       async function poll() {
         const reply = await run();
@@ -2393,6 +2412,9 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
     const activeTab = tabs.some((item) => item.value === tab)
       ? tab
       : tabs[0].value;
+    const showLoadingSkeleton = useDelayedPending(
+      activeTab !== 'connect' && !status && !statusError,
+    );
 
     const isBrowserDevice = Boolean(
       status?.devices.some(
@@ -2633,9 +2655,7 @@ export function createConnectionDetails(react, primitives, ui, viewCache) {
           </div>
         ))}
 
-        {activeTab !== 'connect' && !status && !statusError && (
-          <LoadingSkeleton />
-        )}
+        {showLoadingSkeleton && <LoadingSkeleton />}
         {activeTab !== 'connect' && statusError && (
           <StatusIndicator state="error" error>
             {statusError}

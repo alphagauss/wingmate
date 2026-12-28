@@ -153,9 +153,10 @@ function statusPresentation(
   row: BackendStatus | undefined,
   checking: boolean,
   readFailed: boolean | undefined,
+  showInitialLoading: boolean,
 ): {
-  dot: 'done' | 'warning' | 'ongoing' | 'error' | 'idle';
-  tag: { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' };
+  dot?: 'done' | 'warning' | 'ongoing' | 'error' | 'idle';
+  tag?: { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' };
   text: string;
 } {
   if (checking) {
@@ -172,6 +173,9 @@ function statusPresentation(
         tag: { label: '读取失败', tone: 'danger' },
         text: '连接状态未知',
       };
+    }
+    if (!showInitialLoading) {
+      return { text: '' };
     }
     return {
       dot: 'ongoing',
@@ -230,7 +234,8 @@ window.__ModuleLoader__.load({
       useState,
       useSyncExternalStore,
     } = react;
-    const { ContentReveal, LayoutFlow } = createMotionComponents(react);
+    const { ContentReveal, LayoutFlow, useDelayedPending } =
+      createMotionComponents(react);
     const errorCenter = getWindowErrorCenter();
     const { ErrorNotice } = createErrorComponents(react, errorCenter);
     const {
@@ -469,6 +474,7 @@ window.__ModuleLoader__.load({
         function DiagnosticsPanel() {
           const { rows, checking, readFailed, readError } = useDiagnostics();
           const hydrated = rows !== undefined || Boolean(readFailed);
+          const showInitialLoading = useDelayedPending(!hydrated);
           return (
             <LayoutFlow
               className="wm-backends-root"
@@ -494,25 +500,35 @@ window.__ModuleLoader__.load({
                 {agents.map((agent) => {
                   const row = rows?.find((item) => item.id === agent.id);
                   const isChecking = checking === agent.id;
-                  const state = statusPresentation(row, isChecking, readFailed);
+                  const state = statusPresentation(
+                    row,
+                    isChecking,
+                    readFailed,
+                    showInitialLoading,
+                  );
                   return (
                     <div key={agent.id} className="wm-backends-row">
                       <div className="wm-backends-row-head">
                         <div className="wm-backends-row-main">
                           <div className="wm-backends-title">
                             <span>{agent.label}</span>
-                            <Tag tone={state.tag.tone}>{state.tag.label}</Tag>
+                            {state.tag && (
+                              <Tag tone={state.tag.tone}>{state.tag.label}</Tag>
+                            )}
                           </div>
                           <div
-                            role="status"
+                            role={state.text ? 'status' : undefined}
+                            aria-hidden={state.text ? undefined : true}
                             className={
                               state.dot === 'error'
                                 ? 'wm-backends-status wm-backends-status-error'
                                 : 'wm-backends-status'
                             }
                           >
-                            {StateDot && <StateDot state={state.dot} />}
-                            <span>{state.text}</span>
+                            {state.dot && StateDot && (
+                              <StateDot state={state.dot} />
+                            )}
+                            <span>{state.text || '\u00a0'}</span>
                           </div>
                         </div>
                         <Button

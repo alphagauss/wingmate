@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  LOADING_DELAY_MS,
   LayoutMotion,
   MOTION_DURATIONS,
   MOTION_EASINGS,
@@ -15,6 +16,8 @@ import {
   readMotionDurationMs,
   readMotionEasing,
 } from './core.js';
+
+import { createMotionComponents } from './react.js';
 
 function createFakeMediaQuery(matches = false) {
   const listeners = new Set();
@@ -573,4 +576,45 @@ test('attachTabIndicator positions silently on mount, animates on switch, and re
   controller.destroy();
   assert.equal(removed, true);
   assert.equal(container.dataset.wmIndicatorReady, undefined);
+});
+
+test('useDelayedPending waits LOADING_DELAY_MS and hides immediately when pending clears', async () => {
+  assert.equal(LOADING_DELAY_MS, 300);
+  let state;
+  let effectFn = null;
+  let cleanupFn = null;
+  const fakeReact = {
+    useState(init) {
+      if (state === undefined)
+        state = typeof init === 'function' ? init() : init;
+      return [
+        state,
+        (next) => {
+          state = typeof next === 'function' ? next(state) : next;
+        },
+      ];
+    },
+    useEffect(fn) {
+      effectFn = fn;
+    },
+  };
+  const { useDelayedPending } = createMotionComponents(fakeReact);
+
+  const render = (pending, delayMs) => {
+    const result = useDelayedPending(pending, delayMs);
+    cleanupFn?.();
+    cleanupFn = effectFn?.() ?? null;
+    return result;
+  };
+
+  // 短耗时（未达阈值即结束）不展示加载态
+  assert.equal(render(true, 30), false);
+  assert.equal(render(false, 30), false);
+
+  // 超过阈值后展示加载态，pending 结束时同一帧立即隐藏
+  assert.equal(render(true, 20), false);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(useDelayedPending(true, 20), true);
+  assert.equal(render(false, 20), false);
+  cleanupFn?.();
 });

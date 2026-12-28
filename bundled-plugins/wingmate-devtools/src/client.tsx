@@ -126,7 +126,8 @@ function CloseIcon({ size = 14 }: { size?: number }) {
   );
 }
 
-const { ContentReveal, LayoutFlow } = createMotionComponents(React);
+const { ContentReveal, LayoutFlow, useDelayedPending } =
+  createMotionComponents(React);
 const { ErrorNotice } = createErrorComponents(React);
 
 export function apply(ctx: Context) {
@@ -165,6 +166,7 @@ export function apply(ctx: Context) {
       () => cache.report,
     );
     const [loading, setLoading] = useState(() => cache.rows === undefined);
+    const showInitialLoading = useDelayedPending(loading && !rows.length);
     const [logOpen, setLogOpen] = useState(false);
     const [confirmRemove, setConfirmRemove] = useState<Row | null>(null);
     const current = useRef<AbortController | null>(null);
@@ -403,20 +405,20 @@ export function apply(ctx: Context) {
               {loading ? '刷新中…' : '刷新项目'}
             </Button>
           </div>
-          {loading && !rows.length ? (
-            <div className="wingmate-devtools-empty" role="status">
-              <StateDot state="ongoing" />
-              <span>正在读取项目…</span>
-            </div>
-          ) : (
-            !rows.length && (
-              <div className="wingmate-devtools-empty">
-                <ProjectIcon size={20} />
-                <strong>从一个插件项目开始</strong>
-                <p>在创造模式中创建插件，或关联已有的源码目录</p>
-              </div>
-            )
-          )}
+          {loading && !rows.length
+            ? showInitialLoading && (
+                <div className="wingmate-devtools-empty" role="status">
+                  <StateDot state="ongoing" />
+                  <span>正在读取项目…</span>
+                </div>
+              )
+            : !rows.length && (
+                <div className="wingmate-devtools-empty">
+                  <ProjectIcon size={20} />
+                  <strong>从一个插件项目开始</strong>
+                  <p>在创造模式中创建插件，或关联已有的源码目录</p>
+                </div>
+              )}
           {rows.length > 0 && (
             <AnimatedRows
               rowKeys={rows.map((row) => row.name)}

@@ -15,8 +15,16 @@ import {
 } from './transports.js';
 
 const { invoke } = window.__TAURI_INTERNALS__;
-const { theme, address, transport, hostId, anchor, supportsWsl } =
-  window.wingmateConnections;
+const {
+  theme,
+  address,
+  transport,
+  hostId,
+  anchor,
+  supportsWsl,
+  history: initialHistory,
+  profiles: initialProfiles,
+} = window.wingmateConnections;
 const panel = document.querySelector('dialog');
 const tabs = [...document.querySelectorAll('#panel-tabs [role="tab"]')];
 const form = document.querySelector('form');
@@ -55,7 +63,6 @@ document.documentElement.style.setProperty(
   '--anchor-right',
   `${anchor.right}px`,
 );
-if (!panel.open) panel.showModal();
 
 function syncMainError(error, title, source = '远程连接', identity) {
   const problem = normalizeError(error);
@@ -207,10 +214,12 @@ document.addEventListener('pointerdown', (event) => {
   }
 });
 
-const recent = invoke('connection_history').catch((error) => {
-  report(error);
-  return [];
-});
+const recent = Array.isArray(initialHistory)
+  ? Promise.resolve(initialHistory)
+  : invoke('connection_history').catch((error) => {
+      report(error);
+      return [];
+    });
 
 let savedHosts = [];
 let routeProbeGeneration = 0;
@@ -384,7 +393,8 @@ function selectRoute(route, expectedId, auto) {
   );
 }
 
-recent.then(renderSavedHosts);
+if (Array.isArray(initialHistory)) renderSavedHosts(initialHistory);
+else recent.then(renderSavedHosts);
 window.addEventListener('wingmate:connection-records', () =>
   invoke('connection_history').then(renderSavedHosts).catch(report),
 );
@@ -412,6 +422,8 @@ async function forgetHost(key) {
 const current = document.getElementById('current');
 current.textContent = '当前主机 · ' + (address || '本机');
 current.hidden = false;
+// 首帧同步填充当前主机与已保存主机后再打开浮窗，避免出现先空壳闪现再跳动。
+if (!panel.open) panel.showModal();
 
 async function act(button, operation) {
   if (button.disabled) return;
@@ -662,6 +674,7 @@ const tunnelTab = document.getElementById('tunnel-tab');
 transports = setupTransports({
   invoke,
   supportsWsl,
+  initialProfiles,
   currentTarget: { address, transport },
   close,
   passwordEye,
@@ -824,6 +837,52 @@ let shareAutoRefreshing = false;
 let lanPairingId;
 let lanPairingExpires;
 
+function applyShareStatus(status, { action = 'status' } = {}) {
+  if (!status) return;
+  localWebStatus.textContent = status.local_address
+    ? `本机浏览器 · ${status.local_address}`
+    : '本机 Web 入口不可用';
+  localPair.hidden = !status.local_address;
+  shareStatus.textContent =
+    status.web_error ??
+    (status.address ? `局域网分享 · ${status.address}` : '局域网分享已关闭');
+  shareEnable.hidden = Boolean(status.address);
+  sharePair.hidden = !status.address;
+  if (
+    lanPasswordForm.hidden ||
+    status.lan_password_enabled !== lanPasswordEnabled
+  )
+    renderLanPassword(status.lan_password_enabled);
+  if (action === 'pair') {
+    shareAutoRefreshing = false;
+    lanPairingId = status.lan_pairing_id;
+    lanPairingExpires = status.pairing_expires_at;
+    renderPairings(
+      status.pairings ?? [],
+      status.lan_endpoints ?? [],
+      status.pairing_code,
+    );
+  } else if (selectedPairing) {
+    if (!status.address) {
+      renderPairings([]);
+    } else {
+      const nearExpiry =
+        Boolean(lanPairingExpires) &&
+        lanPairingExpires * 1000 - Date.now() <= 2000;
+      const expiredNow =
+        Boolean(lanPairingExpires) && lanPairingExpires * 1000 <= Date.now();
+      const idChanged =
+        Boolean(lanPairingId) && lanPairingId !== status.lan_pairing_id;
+      if (expiredNow || (nearExpiry && !status.lan_pairing_id)) {
+        if (canAutoRefreshShare()) refreshLanPairing();
+        else renderPairings([]);
+      } else if (idChanged) {
+        renderPairings([]);
+      }
+    }
+  }
+}
+
 async function updateShare(action = 'status', { silent = false } = {}) {
   clearTimeout(sharePoll);
   const request = ++shareRequest;
@@ -832,48 +891,7 @@ async function updateShare(action = 'status', { silent = false } = {}) {
   try {
     const status = await invoke('local_share', { command: { action } });
     if (request !== shareRequest) return;
-    localWebStatus.textContent = status.local_address
-      ? `本机浏览器 · ${status.local_address}`
-      : '本机 Web 入口不可用';
-    localPair.hidden = !status.local_address;
-    shareStatus.textContent =
-      status.web_error ??
-      (status.address ? `局域网分享 · ${status.address}` : '局域网分享已关闭');
-    shareEnable.hidden = Boolean(status.address);
-    sharePair.hidden = !status.address;
-    if (
-      lanPasswordForm.hidden ||
-      status.lan_password_enabled !== lanPasswordEnabled
-    )
-      renderLanPassword(status.lan_password_enabled);
-    if (action === 'pair') {
-      shareAutoRefreshing = false;
-      lanPairingId = status.lan_pairing_id;
-      lanPairingExpires = status.pairing_expires_at;
-      renderPairings(
-        status.pairings ?? [],
-        status.lan_endpoints ?? [],
-        status.pairing_code,
-      );
-    } else if (selectedPairing) {
-      if (!status.address) {
-        renderPairings([]);
-      } else {
-        const nearExpiry =
-          Boolean(lanPairingExpires) &&
-          lanPairingExpires * 1000 - Date.now() <= 2000;
-        const expiredNow =
-          Boolean(lanPairingExpires) && lanPairingExpires * 1000 <= Date.now();
-        const idChanged =
-          Boolean(lanPairingId) && lanPairingId !== status.lan_pairing_id;
-        if (expiredNow || (nearExpiry && !status.lan_pairing_id)) {
-          if (canAutoRefreshShare()) refreshLanPairing();
-          else renderPairings([]);
-        } else if (idChanged) {
-          renderPairings([]);
-        }
-      }
-    }
+    applyShareStatus(status, { action });
   } catch (error) {
     if (request === shareRequest) {
       shareAutoRefreshing = false;
@@ -1731,10 +1749,17 @@ const transportRestore = invoke('transport_status')
 invoke('local_share', { command: { action: 'status' } })
   .catch(() => null)
   .then(async (shareStatus) => {
-    if (shareStatus?.tunnel) {
-      tunnel = shareStatus.tunnel;
-      tunnelInviteExpires = shareStatus.tunnel_invite_expires_at;
-      if (tunnel.progress) tunnelTab.dataset.activity = 'running';
+    // 浮窗打开即预水合「局域网」与「公网隧道」隐藏页签，首次切换时直接呈现最终布局。
+    if (shareStatus) {
+      if (shareRequest === 0) applyShareStatus(shareStatus);
+      if (tunnelRequest === 0) {
+        tunnelReadError = undefined;
+        tunnel = shareStatus.tunnel;
+        tunnelInviteExpires = shareStatus.tunnel_invite_expires_at;
+        renderTunnel();
+      } else if (shareStatus.tunnel?.progress) {
+        tunnelTab.dataset.activity = 'running';
+      }
     }
     const restoredTransport = await transportRestore;
     if (!restoredTransport && shareStatus?.tunnel?.progress) {

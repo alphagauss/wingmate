@@ -33,6 +33,7 @@ export interface MotionComponents {
     | ((element: HTMLElement) => () => void)
     | undefined;
   useMotionVisibility: () => void;
+  useDelayedPending: (pending: boolean, delayMs?: number) => boolean;
 }
 
 export declare function createMotionComponents(

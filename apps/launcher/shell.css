@@ -14,7 +14,7 @@
   --ds-transition-duration-fast: 0.1s;
   --wm-duration-feedback: var(--ds-transition-duration-fast, 100ms);
   --wm-duration-popover: 120ms;
-  --wm-duration-popover-exit: 100ms;
+  --wm-duration-popover-exit: 80ms;
   --wm-duration-control: 160ms;
   --wm-duration-surface: var(--ds-transition-duration, 200ms);
   --wm-duration-exit: 120ms;

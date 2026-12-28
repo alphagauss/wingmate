@@ -96,7 +96,7 @@ pub(super) struct Profiles {
 }
 
 impl Profiles {
-    fn read(home: &Path) -> Result<Self> {
+    pub(super) fn read(home: &Path) -> Result<Self> {
         Ok(Self {
             ssh: ssh_profiles(home)?
                 .into_iter()

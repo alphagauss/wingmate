@@ -260,9 +260,13 @@ fn open_or_toggle(
         right: 12.,
         top: 40.,
     });
+    let history = super::remote::read_history(&desktop.home).ok();
+    let profiles = super::remote_profiles::Profiles::read(&desktop.home).ok();
     let args = serde_json::json!({
         "theme": theme, "address": address, "transport": transport, "hostId": host_id, "origin": origin, "anchor": anchor,
         "supportsWsl": cfg!(windows),
+        "history": history,
+        "profiles": profiles,
     });
     let url = desktop.page.connections();
     static NEXT: AtomicU64 = AtomicU64::new(0);

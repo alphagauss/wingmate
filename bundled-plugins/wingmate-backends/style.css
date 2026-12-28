@@ -51,6 +51,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-height: 22px;
   font-size: 14px;
   line-height: 20px;
   font-weight: 500;

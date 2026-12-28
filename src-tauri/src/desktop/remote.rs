@@ -125,7 +125,7 @@ impl SavedHost {
     }
 }
 
-fn read_history(home: &Path) -> Result<Vec<SavedHost>> {
+pub(super) fn read_history(home: &Path) -> Result<Vec<SavedHost>> {
     remote_profiles::read::<HostHistory>(&home.join(HISTORY)).map(|history| history.0)
 }
 

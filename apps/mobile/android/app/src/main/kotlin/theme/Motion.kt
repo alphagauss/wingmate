@@ -17,7 +17,7 @@ import android.view.animation.PathInterpolator
 internal object Motion {
     const val FEEDBACK_MS: Long = 100L
     const val POPOVER_MS: Long = 120L
-    const val POPOVER_EXIT_MS: Long = 100L
+    const val POPOVER_EXIT_MS: Long = 80L
     const val CONTROL_MS: Long = 160L
     const val SURFACE_MS: Long = 200L
     const val PAGE_SLIDE_MS: Long = 240L

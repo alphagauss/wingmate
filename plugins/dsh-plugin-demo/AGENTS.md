@@ -36,11 +36,12 @@ DSH 切换侧栏主面板（`main` keyed slot）时会正常卸载当前页面�
 - DSH 入口使用宿主 React 和 `@deepseek-ai/dsh-client-ui-primitives/client` 的控件。例如弹窗用 `Modal`，由它处理关闭、焦点和浮层行为；下拉选择统一使用宿主 `Menu`（`portal` + `autoFocus`，按场景选用 `compact` / `dense`）搭配触发按钮与 `IconChevronDownOutlineRegular`，不直接暴露未定制的原生 `<select>` 浮层。插件布局使用宿主主题的 `--dsw-*` 变量，样式限定在自己的界面内。另有独立网页入口时，在该入口提供等价的控件、菜单和主题回退。
 - 动效优先复用 DSH 宿主组件与 Token，统一语义档位与曲线（独立网页入口使用一致回退值）：
   - 微反馈：`var(--ds-transition-duration-fast, 100ms)` + `var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1))`（按钮、边框、悬停、透明度）。
-  - 锚定浮层：进入 `--wm-duration-popover: 120ms` + `--wm-ease-popover: cubic-bezier(0.2, 0.9, 0.3, 1)`，退出 `--wm-duration-popover-exit: 100ms` + `ease-in`（下拉菜单、标题栏浮窗、角落错误浮窗；异步拉起的独立浮窗保持高初始不透明度快速落位，不从 `opacity: 0` 慢淡入）。
+  - 锚定浮层：进入 `--wm-duration-popover: 120ms` + `--wm-ease-popover: cubic-bezier(0.2, 0.9, 0.3, 1)`，退出 `--wm-duration-popover-exit: 80ms` + `ease-in`（下拉菜单、标题栏浮窗、角落错误浮窗；异步拉起的独立浮窗保持高初始不透明度快速落位，不从 `opacity: 0` 慢淡入）。
   - 控件与布局补位：`--wm-duration-control: 160ms` + `--wm-ease-emphasized: cubic-bezier(0.16, 1, 0.3, 1)`（箭头旋转、滑块、折叠裁剪揭示、横纵向平滑补位）。
   - 大型浮层与抽屉：进入 `var(--ds-transition-duration, 200ms)`、退出 `--wm-duration-exit: 120ms`。居中弹窗对齐 DSH `Modal` 纯 `opacity` 淡入；抽屉在稳定外壳上仅过渡 `transform` / `opacity`。
   - 持续加载：宿主内优先使用 `StateDot`；非宿主旋转指示统一 `1s linear infinite`、不定进度统一 `1.25s var(--ds-ease-in-out) infinite`、骨架呼吸统一 `2s cubic-bezier(0.36, 0, 0.64, 1) infinite`，同一加载态不叠加多动画。
 - 列表需要展示用户操作引起的增删或重排时，优先用 `AnimatedRows`；首次加载、视图缓存恢复、刷新、实时数据更新与输入过程直接呈现结果，不重新触发入场动画。
+- 异步加载遵循防闪烁策略：优先通过 `ViewCache` 恢复或预取直出；需等待异步数据时不渲染会随后跳变的假空态，按独立性选用**整体延迟显现**（整页留白，`300ms` 未返回再出加载态）或**固定槽位 + 独立延迟加载**（固定区块位置，槽位内留白 `300ms` 后再出局部加载态），使用 `useDelayedPending`（默认 `LOADING_DELAY_MS = 300`），数据到达立即呈现真实内容，不做人为最短加载展示时长拖延。
 - 布局提交与视觉过渡分离，并遵循**上左锚定、下右伸缩**（不拖动上方、左侧或被点击控件）。展开/折叠采用有界裁剪揭示（外框一次提交目标高度，内层视口与内容反向 `translate`，退出立即 `inert` + `aria-hidden`），周围卡片与工具条采用横纵向布局坐标差值合成层 `translate` 补位（屏外截断至可见视口边缘）。不把 `LayoutFlow` 无门控地套在含首次异步加载的整页或懒加载标签根容器上，也不给常规文档流卡片/表单加挂载浮现动画；首次进入、Tab 切换水合、刷新与滚动容器偏移变化均直接落位（异步页面须在首次水合后再传 `active={hydrated}` 或通过 `resetKey` 重置基线），不对容器逐帧过渡 `height`、`width`、`max-height`、`grid-template-rows`、`flex-grow`、`padding`、`margin`，也不缩放文字或克隆昂贵内容树模拟过渡（进度条确定态改用 `transform: scaleX()`）。下拉菜单统一以层叠浮层弹出，不撑开文档流或拉伸浮窗。
 - 避免布局变化或动画帧重复驱动内容工作：不在 `ResizeObserver`、尺寸测量或动画帧中反复触发解析、高亮、列表测量、数据请求或持久化；必要测量在布局边界收敛，保留内容实例、滚动位置与焦点，不用重挂载抵消布局或动画问题。
 - 将必要的重绘限制在局部。遮罩、渐变、阴影、模糊（如 `backdrop-filter`）与图层尺寸必须有界；禁止全局添加 `will-change` 或无依据强制提升合成层，仅在实测证明有收益时局部使用并在动画结束后及时释放。
