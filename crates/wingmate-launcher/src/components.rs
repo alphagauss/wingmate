@@ -110,23 +110,52 @@ fn lease_path(directory: &Path, pid: u32) -> PathBuf {
     directory.join(format!("{pid}.lock"))
 }
 
+#[cfg(target_os = "macos")]
+pub fn is_app_bundle_executable(binary: &Path) -> bool {
+    let Some(macos_dir) = binary
+        .parent()
+        .filter(|dir| dir.file_name() == Some("MacOS".as_ref()))
+    else {
+        return false;
+    };
+    let Some(contents_dir) = macos_dir
+        .parent()
+        .filter(|dir| dir.file_name() == Some("Contents".as_ref()))
+    else {
+        return false;
+    };
+    contents_dir.join("Info.plist").is_file()
+        && contents_dir
+            .parent()
+            .and_then(|app_dir| app_dir.extension())
+            .is_some_and(|ext| ext == "app")
+}
+
 pub fn desktop_lease(home: &Path) -> Result<Option<File>> {
     let binary = std::env::current_exe()?;
     let Some(directory) = binary.parent() else {
         return Ok(None);
     };
-    let Ok(root) = home.join("desktops").canonicalize() else {
-        return Ok(None);
-    };
-    if directory.canonicalize()? != root {
+    let desktops = home.join("desktops");
+    let in_desktops = desktops
+        .canonicalize()
+        .ok()
+        .zip(directory.canonicalize().ok())
+        .is_some_and(|(root, current)| current == root);
+    #[cfg(target_os = "macos")]
+    let managed = in_desktops || (!crate::IS_DEV && is_app_bundle_executable(&binary));
+    #[cfg(not(target_os = "macos"))]
+    let managed = in_desktops;
+    if !managed {
         return Ok(None);
     }
+    fs::create_dir_all(&desktops)?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(lease_path(directory, std::process::id()))?;
+        .open(lease_path(&desktops, std::process::id()))?;
     fs2::FileExt::lock_exclusive(&lock)?;
     Ok(Some(lock))
 }
@@ -134,7 +163,12 @@ pub fn desktop_lease(home: &Path) -> Result<Option<File>> {
 #[cfg(feature = "desktop")]
 pub(crate) fn desktop_pids(home: &Path) -> Result<Vec<u32>> {
     let mut pids = Vec::new();
-    for entry in fs::read_dir(home.join("desktops"))? {
+    let entries = match fs::read_dir(home.join("desktops")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(pids),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
         let entry = entry?;
         let path = entry.path();
         if path.extension().is_none_or(|value| value != "lock") || !entry.file_type()?.is_file() {
@@ -161,20 +195,21 @@ pub fn desktop_reopen_requested(home: &Path) -> Result<bool> {
 
 #[cfg(feature = "desktop")]
 pub(crate) fn desktop_reopen_lock(home: &Path) -> Result<File> {
+    let desktops = home.join("desktops");
+    fs::create_dir_all(&desktops)?;
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(home.join("desktops/reopen.lock"))?;
+        .open(desktops.join("reopen.lock"))?;
     fs2::FileExt::try_lock_exclusive(&lock).context("桌面正在重开")?;
     Ok(lock)
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) fn desktop_ready(binary: &Path, pid: u32) -> Result<bool> {
-    let directory = binary.parent().context("桌面组件目录无效")?;
-    locked(&lease_path(directory, pid))
+pub(crate) fn desktop_ready(home: &Path, pid: u32) -> Result<bool> {
+    locked(&lease_path(&home.join("desktops"), pid))
 }
 
 fn locked(path: &Path) -> Result<bool> {
@@ -192,5 +227,29 @@ fn locked(path: &Path) -> Result<bool> {
             Ok(true)
         }
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::is_app_bundle_executable;
+    use std::fs;
+
+    #[test]
+    fn recognizes_executables_inside_a_valid_macos_app_bundle() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let macos = dir.path().join("Wingmate.app/Contents/MacOS");
+        fs::create_dir_all(&macos)?;
+        let binary = macos.join("wingmate-desktop");
+        fs::write(&binary, b"")?;
+
+        assert!(!is_app_bundle_executable(&binary));
+        fs::write(dir.path().join("Wingmate.app/Contents/Info.plist"), b"")?;
+        assert!(is_app_bundle_executable(&binary));
+
+        let standalone = dir.path().join("wingmate-desktop");
+        fs::write(&standalone, b"")?;
+        assert!(!is_app_bundle_executable(&standalone));
+        Ok(())
     }
 }

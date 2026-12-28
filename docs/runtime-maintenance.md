@@ -40,7 +40,7 @@ Android 本地版与电脑端（开发版与正式版）共用 [Node 下载锁](
 
 Android 本地版新增及升级随包 Ubuntu 系统依赖统一走 [Ubuntu `.deb` 锁定与打包流程](../runtime/android/README.md#ubuntu-系统依赖)。
 
-macOS 的 `pnpm build` 在完整发行入口构建完成后继续生成 `target/release/bundle/macos/Wingmate.app` 和 `target/release/bundle/dmg/` 下包含版本与架构的 DMG，裸 `target/release/wingmate` 同时保留。无 GUI 构建和其他平台不执行此安装包步骤。应用包的主程序必须是携带全部发行组件的 `wingmate`，不能使用仅含界面的 `wingmate-desktop`；因此安装包配置只在最后的 bundle 阶段显式加载，不作为 Tauri 自动合并的平台配置。
+macOS 的 `pnpm build` 在完整发行入口构建完成后继续生成 `target/release/bundle/macos/Wingmate.app` 和 `target/release/bundle/dmg/` 下包含版本与架构的 DMG，裸 `target/release/wingmate` 同时保留。无 GUI 构建和其他平台不执行此安装包步骤。应用包的主程序必须是携带全部发行组件的 `wingmate`，同时在 `Contents/MacOS/` 下并列放入 `wingmate-desktop` 供应用包内直接接管桌面界面，不能将仅含界面的 `wingmate-desktop` 设为主程序；因此安装包配置只在最后的 bundle 阶段显式加载，不作为 Tauri 自动合并的平台配置。
 
 已有完整发行构建时，可单独重新打包：
 

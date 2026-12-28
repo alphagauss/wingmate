@@ -3,6 +3,7 @@
   "mainBinaryName": "wingmate",
   "bundle": {
     "active": true,
+    "externalBin": ["../target/release/wingmate-desktop"],
     "icon": ["icons/icon.icns"],
     "targets": ["app", "dmg"]
   }

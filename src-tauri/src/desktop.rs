@@ -43,32 +43,10 @@ fn activate_app() {
 }
 
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
-fn running_in_app_bundle() -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let Some(macos_dir) = exe
-        .parent()
-        .filter(|dir| dir.file_name() == Some("MacOS".as_ref()))
-    else {
-        return false;
-    };
-    let Some(contents_dir) = macos_dir
-        .parent()
-        .filter(|dir| dir.file_name() == Some("Contents".as_ref()))
-    else {
-        return false;
-    };
-    contents_dir.join("Info.plist").is_file()
-        && contents_dir
-            .parent()
-            .and_then(|app_dir| app_dir.extension())
-            .is_some_and(|ext| ext == "app")
-}
-
-#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 fn set_dock_icon() -> Result<()> {
-    if running_in_app_bundle() {
+    if std::env::current_exe()
+        .is_ok_and(|exe| wingmate_launcher::components::is_app_bundle_executable(&exe))
+    {
         return Ok(());
     }
     use objc2::{AllocAnyThread, MainThreadMarker};

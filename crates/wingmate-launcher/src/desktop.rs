@@ -2,6 +2,8 @@ use crate::{components, service::bootstrap_lock};
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;
+#[cfg(target_os = "macos")]
+use std::{io::IsTerminal, path::PathBuf};
 use std::{
     io::{self, Write},
     path::Path,
@@ -15,10 +17,37 @@ const DESKTOP_READY_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(unix))]
 const DESKTOP_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(target_os = "macos")]
+fn bundled_desktop_binary() -> Option<PathBuf> {
+    let current = std::env::current_exe().ok()?;
+    if !components::is_app_bundle_executable(&current) {
+        return None;
+    }
+    let candidate = current.parent()?.join("wingmate-desktop");
+    candidate.is_file().then_some(candidate)
+}
+
+enum ReopenTarget {
+    #[cfg(target_os = "macos")]
+    Bundled(PathBuf),
+    Prepared(components::PreparedBinary),
+}
+
 pub fn open_desktop(home: &Path) -> Result<()> {
     let _bootstrap = bootstrap_lock(home)?;
     if components::desktop_reopen_requested(home)? {
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(binary) = bundled_desktop_binary() {
+        if !io::stdin().is_terminal() {
+            let mut command = desktop_command(home, &binary, None)?;
+            // 就地替换进程映像前释放引导锁，保持同一 PID 与 .app 归属。
+            drop(_bootstrap);
+            use std::os::unix::process::CommandExt;
+            return Err(command.exec().into());
+        }
+        return spawn_desktop(home, &binary, None);
     }
     let prepared = components::prepare(home, true)?;
     if !components::desktop_pids(home)?.is_empty() && prepared.replaces_file() {
@@ -30,7 +59,13 @@ pub fn open_desktop(home: &Path) -> Result<()> {
 pub fn reopen_desktop(home: &Path) -> Result<()> {
     let bootstrap = bootstrap_lock(home)?;
     anyhow::ensure!(!components::desktop_reopen_requested(home)?, "桌面正在重开");
-    let prepared = components::prepare(home, true)?;
+    #[cfg(target_os = "macos")]
+    let target = match bundled_desktop_binary() {
+        Some(binary) => ReopenTarget::Bundled(binary),
+        None => ReopenTarget::Prepared(components::prepare(home, true)?),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let target = ReopenTarget::Prepared(components::prepare(home, true)?);
     #[cfg(windows)]
     let processes = components::desktop_pids(home)?
         .into_iter()
@@ -57,12 +92,16 @@ pub fn reopen_desktop(home: &Path) -> Result<()> {
     }
 
     let _bootstrap = bootstrap_lock(home)?;
-    let binary = prepared.publish()?;
+    let binary = match target {
+        #[cfg(target_os = "macos")]
+        ReopenTarget::Bundled(binary) => binary,
+        ReopenTarget::Prepared(prepared) => prepared.publish()?,
+    };
     drop(reopen);
     spawn_desktop(home, &binary, Some("reopen"))
 }
 
-fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()> {
+fn desktop_command(home: &Path, binary: &Path, action: Option<&str>) -> Result<Command> {
     let mut command = Command::new(binary);
     command
         .env("WINGMATE_LAUNCHER", std::env::current_exe()?)
@@ -76,6 +115,11 @@ fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()>
     if let Some(action) = action {
         command.env("WINGMATE_DESKTOP_ACTION", action);
     }
+    Ok(command)
+}
+
+fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()> {
+    let mut command = desktop_command(home, binary, action)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -111,7 +155,7 @@ fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()>
     let deadline = Instant::now() + DESKTOP_READY_TIMEOUT;
     let mut poll_ms = 5u64;
     let result = (|| -> Result<()> {
-        while !components::desktop_ready(binary, child.id())? {
+        while !components::desktop_ready(home, child.id())? {
             anyhow::ensure!(child.try_wait()?.is_none(), "桌面进程启动失败");
             anyhow::ensure!(Instant::now() < deadline, "桌面组件登记超时");
             thread::sleep(Duration::from_millis(poll_ms));
