@@ -234,17 +234,27 @@ impl StartupPage {
         self.url.join("connections.html").unwrap()
     }
 
-    fn render(&self, webview: &Webview) {
-        let status = self.status.lock().unwrap().clone();
+    fn render_script(&self, status: &CardStatus) -> String {
         let args = serde_json::to_string(&(self.url.as_str(), status)).unwrap();
-        let _ = webview.eval(&format!(
+        format!(
             r#"(([url, status]) => {{
-                if (location.href === url) window.renderWingmateHome?.(status);
+                if (location.href !== url) return;
+                if (typeof window.renderWingmateHome === 'function') {{
+                    delete window.__WINGMATE_HOME_STATUS__;
+                    window.renderWingmateHome(status);
+                }} else {{
+                    window.__WINGMATE_HOME_STATUS__ = status;
+                }}
             }})({args})"#
-        ));
+        )
     }
 
-    fn update(&self, webview: &Webview, status: CardStatus, show_card: bool) {
+    fn render(&self, webview: &Webview) {
+        let status = self.status.lock().unwrap().clone();
+        let _ = webview.eval(&self.render_script(&status));
+    }
+
+    fn update(&self, webview: Option<&Webview>, status: CardStatus, show_card: bool) {
         let mut current = self.status.lock().unwrap();
         if *current == status {
             return;
@@ -252,6 +262,9 @@ impl StartupPage {
         *current = status;
         drop(current);
 
+        let Some(webview) = webview else {
+            return;
+        };
         if webview.url().as_ref().ok() == Some(&self.url) {
             self.render(webview);
         } else if show_card {
@@ -277,9 +290,7 @@ impl StartupPage {
         let page = self.clone();
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            if let Some(webview) = desktop_webview(&handle) {
-                page.update(&webview, status, show_card);
-            }
+            page.update(desktop_webview(&handle).as_ref(), status, show_card);
         });
     }
 
@@ -289,11 +300,15 @@ impl StartupPage {
         let _ = app.run_on_main_thread(move || {
             if let Some(webview) = desktop_webview(&handle) {
                 if webview.url().as_ref().ok() == Some(&page.url) {
-                    page.update(&webview, CardStatus::delayed("正在打开工作台…"), false);
+                    page.update(
+                        Some(&webview),
+                        CardStatus::delayed("正在打开工作台…"),
+                        false,
+                    );
                 }
                 if webview.navigate(url).is_err() {
                     page.update(
-                        &webview,
+                        Some(&webview),
                         CardStatus {
                             message: "无法打开工作台",
                             hint: "可重试连接后台。",
@@ -358,5 +373,19 @@ mod tests {
 
         let starting = serde_json::to_value(CardStatus::for_stage(StartupStage::Starting)).unwrap();
         assert!(starting.get("progress").is_none());
+    }
+
+    #[test]
+    fn status_update_persists_before_webview_exists_and_buffers_until_home_module_loads() {
+        let page = StartupPage::new(None);
+        let status = CardStatus::update_available(true, true, false, None);
+        page.update(None, status.clone(), true);
+        assert!(*page.status.lock().unwrap() == status);
+
+        let script = page.render_script(&status);
+        assert!(script.contains("window.__WINGMATE_HOME_STATUS__ = status;"));
+        assert!(script.contains("typeof window.renderWingmateHome === 'function'"));
+        assert!(script.contains("delete window.__WINGMATE_HOME_STATUS__;"));
+        assert!(script.contains("管理服务和 DSH 运行包待更新"));
     }
 }

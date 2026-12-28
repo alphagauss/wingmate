@@ -296,6 +296,11 @@ if (local) {
       .invoke('open_connections')
       .catch((error) => showActionError(error, '无法打开远程连接'));
   });
+  if (window.__WINGMATE_HOME_STATUS__) {
+    const pendingStatus = window.__WINGMATE_HOME_STATUS__;
+    delete window.__WINGMATE_HOME_STATUS__;
+    window.renderWingmateHome(pendingStatus);
+  }
 } else {
   document.documentElement.dataset.remoteLauncher = '';
   let phase;
