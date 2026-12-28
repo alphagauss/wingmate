@@ -42,6 +42,6 @@ Windows 首次打开时隐藏系统标题栏。页面导航时维持窗口样式
 
 [品牌母版](icons/logo.svg)使用透明底蓝鲸。[桌面图标](icons/icon.svg)沿用同一鲸形，蓝色圆角底板为不同壁纸上的白鲸提供稳定对比，底板外保持透明。
 
-Windows 桌面程序与[外层发行入口](../crates/wingmate-launcher/README.md)共用 `icon.ico`。Linux 窗口由 Tauri 加载 `icon.png`，macOS 桌面进程启动时用同一 PNG 设置 Dock 图标。
+Windows 桌面程序与[外层发行入口](../crates/wingmate-launcher/README.md)共用 `icon.ico`。Linux 窗口由 Tauri 加载 `icon.png`。macOS 另提供按系统图标规范留出安全边距的[macOS 图标](icons/icon-macos.svg)，应用包使用 `icon.icns`，非应用包兜底启动时由桌面进程加载 `icon-macos.png` 设置 Dock 图标。
 
-更新轮廓或对齐时同步两份 SVG 和 Android 首页、矢量前景。用 `pnpm tauri icon src-tauri/icons/icon.svg --output <临时目录>` 生成 `icon.ico` 和 `icon.png`。Android 旧版系统图标取生成目录中各密度下的 `ic_launcher.png`。
+更新轮廓或对齐时同步三份 SVG 和 Android 首页、矢量前景。用 `pnpm tauri icon src-tauri/icons/icon.svg --output <临时目录>` 生成 `icon.ico` 和 `icon.png`，用 `pnpm tauri icon src-tauri/icons/icon-macos.svg --output <临时目录>` 生成 `icon.icns` 和 `icon-macos.png`（取输出中的 `icon.png`）。Android 旧版系统图标取 `icon.svg` 生成目录中各密度下的 `ic_launcher.png`。

@@ -3,6 +3,7 @@
   "mainBinaryName": "wingmate",
   "bundle": {
     "active": true,
+    "icon": ["icons/icon.icns"],
     "targets": ["app", "dmg"]
   }
 }

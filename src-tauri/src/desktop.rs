@@ -32,14 +32,41 @@ use wingmate_launcher::{
 };
 
 #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
+fn running_in_app_bundle() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(macos_dir) = exe
+        .parent()
+        .filter(|dir| dir.file_name() == Some("MacOS".as_ref()))
+    else {
+        return false;
+    };
+    let Some(contents_dir) = macos_dir
+        .parent()
+        .filter(|dir| dir.file_name() == Some("Contents".as_ref()))
+    else {
+        return false;
+    };
+    contents_dir.join("Info.plist").is_file()
+        && contents_dir
+            .parent()
+            .and_then(|app_dir| app_dir.extension())
+            .is_some_and(|ext| ext == "app")
+}
+
+#[cfg(all(target_os = "macos", feature = "custom-protocol"))]
 fn set_dock_icon() -> Result<()> {
+    if running_in_app_bundle() {
+        return Ok(());
+    }
     use objc2::{AllocAnyThread, MainThreadMarker};
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;
 
     let main_thread =
         MainThreadMarker::new().ok_or_else(|| anyhow::anyhow!("Dock 图标必须在主线程设置"))?;
-    let data = NSData::with_bytes(include_bytes!("../icons/icon.png"));
+    let data = NSData::with_bytes(include_bytes!("../icons/icon-macos.png"));
     let icon = NSImage::initWithData(NSImage::alloc(), &data)
         .ok_or_else(|| anyhow::anyhow!("无法加载 Wingmate Dock 图标"))?;
     unsafe { NSApplication::sharedApplication(main_thread).setApplicationIconImage(Some(&icon)) };
