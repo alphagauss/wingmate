@@ -2,15 +2,18 @@ use crate::{components, service::bootstrap_lock};
 #[cfg(target_os = "linux")]
 use anyhow::Context;
 use anyhow::Result;
-#[cfg(not(target_os = "linux"))]
-use std::process::Stdio;
 use std::{
     io::{self, Write},
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+const DESKTOP_READY_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(unix))]
+const DESKTOP_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn open_desktop(home: &Path) -> Result<()> {
     let _bootstrap = bootstrap_lock(home)?;
@@ -73,6 +76,19 @@ fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()>
     if let Some(action) = action {
         command.env("WINGMATE_DESKTOP_ACTION", action);
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+
+        command.stdin(Stdio::null());
+        // 脱离拉起它的终端会话，避免关闭终端时 SIGHUP 连带结束桌面窗口。
+        unsafe {
+            command.pre_exec(|| {
+                let _ = libc::setsid();
+                Ok(())
+            });
+        }
+    }
     #[cfg(target_os = "linux")]
     let log_path = {
         use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
@@ -92,7 +108,7 @@ fn spawn_desktop(home: &Path, binary: &Path, action: Option<&str>) -> Result<()>
         command.stdout(Stdio::null());
     }
     let mut child = command.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + DESKTOP_READY_TIMEOUT;
     let mut poll_ms = 5u64;
     let result = (|| -> Result<()> {
         while !components::desktop_ready(binary, child.id())? {
