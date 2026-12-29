@@ -173,6 +173,28 @@ pub(super) fn open_dsh_home(
 }
 
 #[tauri::command]
+pub(super) async fn browser_protocol(
+    webview: Webview,
+    desktop: tauri::State<'_, Arc<Desktop>>,
+    instance: String,
+    enabled: Option<bool>,
+) -> Result<serde_json::Value, ErrorInfo> {
+    let url = desktop.main_url(&webview)?;
+    desktop
+        .connection
+        .lock()
+        .unwrap()
+        .connected_workspace(&url, &instance)?;
+    let home = desktop.home.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        wingmate_launcher::integration::protocol::configure(&home, enabled)
+    })
+    .await
+    .map_err(|_| ErrorInfo::new("desktop_error", "浏览器唤起设置失败"))?
+    .map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
+}
+
+#[tauri::command]
 pub(super) fn login_startup(
     webview: Webview,
     desktop: tauri::State<'_, Arc<Desktop>>,
@@ -267,6 +289,7 @@ pub(super) fn expose(
                 dshOrigin,
                 openDshHome: dshHome ? () => invoke('open_dsh_home', {{ instance }}) : undefined,
                 pickWorkspaceDirectory: title => invoke('pick_workspace_directory', {{ instance, title }}),
+                browserProtocol: canRegisterStartup ? enabled => invoke('browser_protocol', {{ instance, enabled }}) : undefined,
                 loginStartup: canRegisterStartup ? enabled => invoke('login_startup', {{ instance, enabled }}) : undefined,
                 dshCommand: canRegisterDsh ? enabled => invoke('dsh_command', {{ instance, enabled }}) : undefined,
                 share: command => invoke('local_share', {{ command, instance }}),

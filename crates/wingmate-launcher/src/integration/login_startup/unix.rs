@@ -49,12 +49,17 @@ fn entry_path() -> Result<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn exec_command(executable: &Path) -> Result<String> {
+    Ok(format!("{} start", quoted_executable(executable)?))
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::integration) fn quoted_executable(executable: &Path) -> Result<String> {
     let path = executable
         .to_str()
         .context("可执行文件路径不是有效的 UTF-8")?;
     anyhow::ensure!(
         !path.contains('=') && !path.chars().any(char::is_control),
-        "可执行文件路径包含登录启动项不支持的字符"
+        "可执行文件路径包含桌面入口不支持的字符"
     );
     // XDG applies desktop-entry string escaping before parsing the quoted Exec argument.
     let mut command = String::new();
@@ -67,7 +72,7 @@ fn exec_command(executable: &Path) -> Result<String> {
         }
         command.push(ch);
     }
-    Ok(format!(r#""{command}" start"#))
+    Ok(format!(r#""{command}""#))
 }
 
 #[cfg(target_os = "linux")]

@@ -853,6 +853,14 @@ window.__ModuleLoader__.load({
               pending,
               updateMessage: '启动项指向的程序路径已变化',
             }),
+          bridge?.browserProtocol &&
+            h(RegistrationRow, {
+              label: '允许浏览器唤起 Wingmate',
+              description:
+                '在远程网页中登录 DeepSeek 时，由本机 Wingmate 接收授权回调',
+              configure: bridge.browserProtocol,
+              pending,
+            }),
           bridge?.dshCommand &&
             h(RegistrationRow, {
               label: '启用终端命令',

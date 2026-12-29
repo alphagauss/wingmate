@@ -6628,6 +6628,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "uuid",
  "windows-sys 0.61.2",
  "wingmate-service",
  "winreg",

@@ -14,6 +14,7 @@ fn main() {
     }
     // A launcher may itself have been invoked by a desktop client.
     std::env::remove_var("WINGMATE_LAUNCHER");
+    std::env::remove_var("WINGMATE_AUTHORIZE");
     if let Err(error) = run() {
         eprintln!("{error:#}");
         std::process::exit(1);
@@ -25,6 +26,8 @@ fn run() -> Result<()> {
     let remaining: Vec<_> = args.collect();
     let max = match command.as_deref() {
         Some("logs") => 3,
+        #[cfg(feature = "desktop")]
+        Some("internal-authorize") => 1,
         Some("install" | "internal-restart") => 2,
         Some(
             "commands" | "login-startup" | "restart" | "share-enable" | "share-revoke"
@@ -169,6 +172,17 @@ fn run() -> Result<()> {
         Some("internal-apply-host-update") => return wingmate_launcher::apply_host_update(&home),
         Some("internal-activate-host-update") => {
             return wingmate_launcher::activate_host_update(&home)
+        }
+        #[cfg(feature = "desktop")]
+        Some("internal-authorize") => {
+            let link = args.next().unwrap_or_default();
+            anyhow::ensure!(
+                integration::protocol::enabled(&home)
+                    && integration::protocol::parse(&link).is_some(),
+                "未启用浏览器唤起或链接无效"
+            );
+            std::env::set_var("WINGMATE_AUTHORIZE", link);
+            return wingmate_launcher::open_desktop(&home);
         }
         #[cfg(feature = "desktop")]
         Some("internal-reopen-desktop") => return wingmate_launcher::reopen_desktop(&home),

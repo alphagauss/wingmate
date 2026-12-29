@@ -20,6 +20,8 @@ Windows 发行入口在链接时内嵌 [桌面图标](../../src-tauri/README.md#
 
 ## 终端命令注册
 
+[浏览器唤起](../../src-tauri/README.md)的用户级注册与命令注册独立。应用链接只携带网关来源、主机和任务标识，不接收配对凭据、授权结果或任意打开目标。
+
 `wingmate install` 为当前用户注册 `wingmate` 启动器，保留注册时的发行文件路径与管理目录。Windows、Linux 和 macOS 的命令入口都通过系统 Shell 调用原生发行文件，和桌面启动共用随包工具的准备流程。注册无需运行管理服务或 DSH。移动发行文件后，用新路径重新执行 `install`。
 
 `wingmate commands on` 在业务运行时同时注册 `wingmate` 和 `dsh`。`dsh` 使用随包 Node、该后台的运行内容和数据目录，并按上游规则启动独立 Profile。`wingmate commands off` 撤销本模块注册的启动器和 PATH 配置，也可撤销单独执行的 `install`。

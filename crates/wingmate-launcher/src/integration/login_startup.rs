@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-mod unix;
+pub(super) mod unix;
 #[cfg(windows)]
 mod windows;
 

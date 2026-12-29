@@ -650,6 +650,7 @@ macro_rules! desktop_commands {
             manage_backend,
             bridge::open_dsh_home,
             bridge::pick_workspace_directory,
+            bridge::browser_protocol,
             bridge::login_startup,
             bridge::dsh_command,
             titlebar::window_chrome,
@@ -758,6 +759,14 @@ pub fn run(home: PathBuf) -> Result<()> {
                     WebviewUrl::App("index.html".into())
                 }
             };
+            if !wingmate_launcher::IS_DEV {
+                let home = desktop.home.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(error) = wingmate_launcher::integration::protocol::restore(&home) {
+                        eprintln!("浏览器唤起注册失败：{error}");
+                    }
+                });
+            }
             let page_load = desktop.clone();
             let popup_app = app.handle().clone();
             let label = desktop.window_label.as_str();
