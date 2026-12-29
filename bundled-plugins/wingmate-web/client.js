@@ -16,6 +16,7 @@ import {
 import { createUiParts } from './ui-parts.jsx';
 import { createViewCache } from './view-cache.ts';
 import styles from './style.css';
+import { installBrowserLogin } from './oauth.js';
 
 // DSH loads browser plugins as lazy factories and supplies the shared React runtime.
 window.__ModuleLoader__.load({
@@ -1177,6 +1178,7 @@ window.__ModuleLoader__.load({
 
         const desktop =
           typeof window.__TAURI_INTERNALS__?.invoke === 'function';
+        if (!desktop) ctx.effect(installBrowserLogin, 'Wingmate browser login');
         ctx.slots.inject('shell.overlay', () =>
           ctx.slots.register(
             {

@@ -5,6 +5,7 @@ use hyper::{body::Bytes, header, service::service_fn, Method, Request, Response,
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::convert::Infallible;
 use tokio::net::TcpListener;
+use wingmate_launcher::integration::protocol::{self, Authorization};
 
 pub(super) struct Listener {
     cancel: CancellationToken,
@@ -173,9 +174,28 @@ pub(in crate::desktop) async fn oauth_origin(
         return Ok(String::new());
     }
     let url = Url::parse(&origin).map_err(|_| "无效的网关地址")?;
-    let http = client(url.scheme() == "http")?;
     let name = name.unwrap_or_else(|| routes::cookie_name(&url));
-    let cookie = routes::cookie_for(&webview, webview.label(), url, name)
+    let listener = Listener::start(paired_target(&webview, url, host_id, name).await?).await?;
+    routes::with_current(&webview, |remote| {
+        if remote.oauth.as_ref().is_none_or(|current| {
+            current.cancel.is_cancelled() || current.instance != listener.instance
+        }) {
+            remote.oauth = Some(listener);
+        }
+        format!("http://127.0.0.1:{}", remote.oauth.as_ref().unwrap().port)
+    })
+    .ok_or_else(|| "工作台已切换".into())
+}
+
+async fn paired_target(
+    webview: &Webview,
+    url: Url,
+    host_id: String,
+    name: String,
+) -> Result<Target, ErrorInfo> {
+    let origin = url.origin().ascii_serialization();
+    let http = client(url.scheme() == "http")?;
+    let cookie = routes::cookie_for(webview, webview.label(), url, name)
         .await
         .ok_or("请重新连接主机")?;
     #[derive(Deserialize)]
@@ -197,26 +217,143 @@ pub(in crate::desktop) async fn oauth_origin(
         .map_err(|_| "业务后台未就绪")?;
     if !status.oauth_callback {
         let message = "请更新目标主机的 Wingmate 后重新登录";
-        routes::notice(&webview, None, message);
+        routes::notice(webview, None, message);
         return Err(message.into());
     }
-    let listener = Listener::start(Target {
+    Ok(Target {
         client: http,
         origin,
         host_id,
         instance: status.instance,
         cookie,
     })
-    .await?;
-    routes::with_current(&webview, |remote| {
-        if remote.oauth.as_ref().is_none_or(|current| {
-            current.cancel.is_cancelled() || current.instance != listener.instance
-        }) {
-            remote.oauth = Some(listener);
+}
+
+pub(in crate::desktop) fn open_link(app: &AppHandle, link: &str) {
+    let desktop = app.state::<Arc<Desktop>>().inner().clone();
+    if !protocol::enabled(&desktop.home) {
+        return;
+    }
+    let Some(request) = protocol::parse(link) else {
+        return;
+    };
+    let Some(view) = app.get_webview(&desktop.window_label) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = accept(&view, &desktop, request).await {
+            message(&view, &error.to_string(), false).await;
         }
-        format!("http://127.0.0.1:{}", remote.oauth.as_ref().unwrap().port)
-    })
-    .ok_or_else(|| "工作台已切换".into())
+    });
+}
+
+async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Result<()> {
+    let url = target(&request.origin)?;
+    anyhow::ensure!(
+        url.scheme() == "https"
+            || url
+                .host_str()
+                .and_then(|host| host.parse().ok())
+                .is_some_and(lan::is_lan_ip),
+        "登录仅支持局域网或 HTTPS 入口"
+    );
+    let host_id = request.host.to_string();
+    let known = read_history(&desktop.home)?.iter().any(|entry| {
+        entry.host_id == host_id && entry.origins().any(|origin| origin == request.origin)
+    });
+    anyhow::ensure!(known, "请先在桌面连接该主机，然后重新登录");
+    if !message(
+        view,
+        &format!(
+            "请核对浏览器中的目标主机\n{}\n\nDeepSeek 账号凭据将保存在该主机上。是否继续？",
+            request.origin
+        ),
+        true,
+    )
+    .await
+    {
+        return Ok(());
+    }
+    let http = client(url.scheme() == "http")?;
+    let identity = probe(&http, &url, Duration::from_secs(5))
+        .await
+        .context("无法确认目标主机")?;
+    anyhow::ensure!(identity.host_id == host_id, "主机身份已变化，请重新连接");
+    let paired = web_session(view, desktop, &http, &url, &identity, None)
+        .await
+        .map_err(|_| anyhow::anyhow!("无法验证配对状态"))?;
+    anyhow::ensure!(paired, "请先在桌面连接该主机，然后重新登录");
+    let name = routes::cookie_name(&url);
+    let target = paired_target(view, url, host_id, name).await?;
+    let connect = http
+        .post(format!("{}/_wingmate/oauth/handoff", request.origin))
+        .header(header::ORIGIN, &request.origin)
+        .header(header::COOKIE, &target.cookie);
+    let listener = Listener::start(target).await?;
+    let response = connect
+        .json(&serde_json::json!({
+            "action":"connect","task":request.task,"port":listener.port,"instance":listener.instance
+        }))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("无法交接登录"))?;
+    anyhow::ensure!(
+        response.status() == StatusCode::NO_CONTENT,
+        "登录请求已失效，请返回浏览器重试"
+    );
+    listener.cancel.cancelled().await;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn message(view: &Webview, text: &str, confirm: bool) -> bool {
+    use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult};
+    let buttons = if confirm {
+        MessageButtons::OkCancel
+    } else {
+        MessageButtons::Ok
+    };
+    AsyncMessageDialog::new()
+        .set_parent(&view.window())
+        .set_title("登录 DeepSeek")
+        .set_description(text)
+        .set_buttons(buttons)
+        .show()
+        .await
+        == MessageDialogResult::Ok
+}
+
+#[cfg(target_os = "linux")]
+async fn message(view: &Webview, text: &str, confirm: bool) -> bool {
+    use gtk::prelude::*;
+    let window = view.window();
+    let text = text.to_owned();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = view.app_handle().run_on_main_thread(move || {
+        let Ok(parent) = window.gtk_window() else {
+            return;
+        };
+        let dialog = gtk::MessageDialog::builder()
+            .transient_for(&parent)
+            .modal(true)
+            .text("登录 DeepSeek")
+            .secondary_text(text)
+            .buttons(if confirm {
+                gtk::ButtonsType::OkCancel
+            } else {
+                gtk::ButtonsType::Ok
+            })
+            .build();
+        let tx = std::cell::Cell::new(Some(tx));
+        dialog.connect_response(move |dialog, response| {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(response == gtk::ResponseType::Ok);
+            }
+            dialog.close();
+        });
+        dialog.show();
+    });
+    rx.await.unwrap_or(false)
 }
 
 #[cfg(test)]

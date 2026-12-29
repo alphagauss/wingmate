@@ -1489,6 +1489,96 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
 }
 
 #[test]
+fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
+    use host::ShareCommand::{Enable, Pair, Status};
+    use serde_json::{json, Value};
+    let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());
+    let home = tempfile::tempdir()?;
+    runtime(home.path())?;
+    let child = spawn(home.path())?;
+    let guard = Host { home, child };
+    let endpoint = wait(guard.home.path())?;
+    let share = |action| host::share(&endpoint, &action);
+    let status = share(Status)?;
+    let gateway = share(Enable {
+        address: status.suggested_address,
+    })?;
+    let origin = format!("http://{}", gateway.address.context("缺少内网入口")?);
+    let http = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()?;
+    let pair = |desktop: bool| -> Result<String> {
+        let link = share(Pair)?.pairing_url.unwrap();
+        let mut request = http
+            .post(format!("{origin}/?auth"))
+            .header("Origin", &origin);
+        if desktop {
+            request = request
+                .header("x-wingmate-host-id", status.host_id.to_string())
+                .header(
+                    "x-wingmate-device",
+                    format!("desktop:{}", uuid::Uuid::new_v4()),
+                );
+        }
+        let reply = request
+            .body(link.split_once("?auth=").unwrap().1.to_owned())
+            .send()?
+            .error_for_status()?;
+        Ok(reply.headers()["set-cookie"]
+            .to_str()?
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned())
+    };
+    let browser = pair(false)?;
+    let desktop = pair(true)?;
+    host::call(&endpoint, "start", None)?;
+    let business: Value = http
+        .get(format!("{origin}/_wingmate/status"))
+        .header("Cookie", &browser)
+        .send()?
+        .json()?;
+    let send = |cookie: &str, body: Value| {
+        http.post(format!("{origin}/_wingmate/oauth/handoff"))
+            .header("Origin", &origin)
+            .header("Cookie", cookie)
+            .json(&body)
+            .send()
+    };
+    let begin = || -> Result<Value> {
+        Ok(send(&browser, json!({"action":"start"}))?
+            .error_for_status()?
+            .json()?)
+    };
+    let job = begin()?;
+    assert_eq!(job["host"], status.host_id.to_string());
+    let task = &job["task"];
+    let poll = || send(&browser, json!({"action":"poll","task":task}));
+    let connect = |cookie: &str, instance: &str| {
+        send(
+            cookie,
+            json!({"action":"connect","task":task,"port":52681,"instance":instance}),
+        )
+    };
+    let instance = business["instance"].as_str().unwrap();
+    assert_eq!(poll()?.status(), 204);
+    assert_eq!(connect(&browser, instance)?.status(), 410);
+    assert_eq!(connect(&desktop, "stale")?.status(), 410);
+    assert_eq!(connect(&desktop, instance)?.status(), 204);
+    assert_eq!(connect(&desktop, instance)?.status(), 410);
+    assert_eq!(
+        send(&desktop, json!({"action":"poll","task":task}))?.status(),
+        410
+    );
+    assert_eq!(poll()?.json::<Value>()?["port"], 52681);
+    assert_eq!(poll()?.status(), 410);
+    Ok(())
+}
+
+#[test]
 fn loopback_web_keeps_its_own_pairing_when_lan_is_disabled() -> Result<()> {
     use host::ShareCommand::{DesktopSession, Disable, Enable, Pair, PairLocal, Status};
     let _serial = TEST_HOSTS.lock().unwrap_or_else(|error| error.into_inner());

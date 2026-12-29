@@ -34,7 +34,7 @@
   },
   "scripts": {
     "build": "tsc && node build.mjs",
-    "test": "pnpm run build && node --test directory-picker.test.mjs",
+    "test": "pnpm run build && node --test directory-picker.test.mjs oauth.test.mjs",
     "typecheck": "tsc"
   },
   "devDependencies": {

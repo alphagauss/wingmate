@@ -1,4 +1,5 @@
 //! Serve the managed DSH Web through local, LAN and public listeners.
+mod oauth;
 mod password;
 mod proxy;
 mod routes;
@@ -845,6 +846,7 @@ struct Gateway {
     auth: Arc<Mutex<Auth>>,
     closed: CancellationToken,
     upstream: proxy::Credentials,
+    handoffs: Mutex<HashMap<Uuid, oauth::Handoff>>,
     host_name: Arc<str>,
     login_workers: Arc<tokio::sync::Semaphore>,
 }
@@ -1251,6 +1253,7 @@ impl Control {
             auth: self.auth.clone(),
             closed: CancellationToken::new(),
             upstream: proxy::Credentials::new(access)?,
+            handoffs: Mutex::default(),
             host_name: self.host_name.clone(),
             login_workers: self.login_workers.clone(),
         }))
@@ -1919,6 +1922,7 @@ impl Gateway {
                     "text/javascript; charset=utf-8",
                     Bytes::from_static(include_bytes!("../../../apps/launcher/home.js")),
                 ),
+                (&Method::POST, "/_wingmate/oauth/handoff") => self.handoff(request, session).await,
                 (&Method::POST, "/_wingmate/oauth/callback") => {
                     self.oauth_callback(request, session).await
                 }

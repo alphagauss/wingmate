@@ -702,6 +702,8 @@ pub fn run(home: PathBuf) -> Result<()> {
         .ok()
         .filter(|revision| !revision.is_empty())
         .or_else(|| RUNTIME_REVISION.map(str::to_owned));
+    let authorization = std::env::var("WINGMATE_AUTHORIZE").ok();
+    std::env::remove_var("WINGMATE_AUTHORIZE");
     let desktop_action = std::env::var("WINGMATE_DESKTOP_ACTION").unwrap_or_default();
     let primary = window_state::PrimaryWindow::claim(&home)?;
     let window_label = if primary.is_some() {
@@ -852,6 +854,9 @@ pub fn run(home: PathBuf) -> Result<()> {
             titlebar::watch(window.app_handle(), 0);
             titlebar::observe(&window);
             let handle = app.handle().clone();
+            if let Some(link) = authorization {
+                remote::oauth::open_link(&handle, &link);
+            }
             let popup_app = handle.clone();
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::Focused(focused) => {
@@ -934,6 +939,10 @@ pub fn run(home: PathBuf) -> Result<()> {
                         let _ = window.set_focus();
                         activate_app();
                     }
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Opened { urls } => {
+                    for url in urls { remote::oauth::open_link(app,url.as_str()); }
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => {
