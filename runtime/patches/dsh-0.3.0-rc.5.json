@@ -1,5 +1,15 @@
 [
   {
+    "id": "resolve-wingmate-oauth-origin",
+    "package": "@deepseek-ai/dsh-client-ui-settings-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
+    "file": "lib/client.js",
+    "sha256": "b97a0415e5e5ef345018d45c9bcdd92a58fcdf9dd4dcc12048c0b815e90a45c0",
+    "before": "desktop&&transport?.streamBaseUrl!==void 0?new URL(transport.streamBaseUrl).origin:window.location.origin,desktop?`desktop`:`web`);if(!result.ok)throw new Error(`account start failed`);return result.value};try{if(desktop)await request();else await browser.start(request,()=>snapshot.view)}catch(error){publish({...snapshot,loginFailed:true});throw error}},async cancel(id){if(!(await ctx.remote.account.cancelSignIn(id)).ok)throw new Error(`account cancel failed`)}",
+    "after": "desktop&&transport?.streamBaseUrl!==void 0?new URL(transport.streamBaseUrl).origin:(await globalThis.__WINGMATE_OAUTH__?.(false)??window.location.origin),desktop?`desktop`:`web`);if(!result.ok)throw new Error(`account start failed`);return result.value};try{if(desktop)await request();else await browser.start(request,()=>snapshot.view)}catch(error){globalThis.__WINGMATE_OAUTH__?.(true);publish({...snapshot,loginFailed:true});throw error}},async cancel(id){if(!(await ctx.remote.account.cancelSignIn(id)).ok)throw new Error(`account cancel failed`);globalThis.__WINGMATE_OAUTH__?.(true)}"
+  },
+  {
     "id": "render-registered-plugin-detail-while-loading-inventory",
     "package": "@deepseek-ai/dsh-client-ui-plugin-manager",
     "version": "0.3.0-rc.5",

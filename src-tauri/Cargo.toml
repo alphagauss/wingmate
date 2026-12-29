@@ -12,6 +12,7 @@ anyhow = "1"
 wingmate-launcher = { path = "../crates/wingmate-launcher", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_urlencoded = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "system-proxy"] }
 fs2 = "0.4"
 tempfile = "3"

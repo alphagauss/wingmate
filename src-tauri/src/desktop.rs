@@ -678,6 +678,7 @@ macro_rules! desktop_commands {
             remote_profiles::save_ssh_profile,
             remote_profiles::delete_ssh_profile,
             connection_panel::open_tunnel_settings,
+            remote::oauth::oauth_origin,
             remote::return_local,
             remote::local_share
         ]
@@ -766,7 +767,7 @@ pub fn run(home: PathBuf) -> Result<()> {
                     .initialization_script(format!(
                         "if (window === window.top && location.href === {home_url}) window.__WINGMATE_LOCAL_HOME__ = true;"
                     ))
-                    .on_new_window(move |url, features| popup::open(&popup_app, url, features))
+                    .on_new_window(move |url, features| popup::open(&popup_app, None, url, features))
                     .on_page_load(move |window, event| {
                         match event.event() {
                             PageLoadEvent::Started => {

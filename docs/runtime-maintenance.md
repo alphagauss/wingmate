@@ -157,6 +157,8 @@ pnpm tauri bundle --config src-tauri/tauri.bundle.macos.conf.json
 
 Wingmate 的 DSH 仅监听回环地址，由网关提供共享访问。DSH 的自动目录选择器在启动时为整个后台选定一种交互，有图形会话时可能选中宿主系统对话框，导致远程和网页端无法使用。电脑端启动配置禁用 `directory-picker` 并挂载 `directory-picker-browse` 宿主后端，`wingmate-web` 注册统一 `directory.browser` Factory 并以默认优先级把工作区目录流路由到常驻的 `directory.browser.web` 供浏览器、移动端和远程连接工作台使用；本机桌面主工作台由 `wingmate-web` 经桌面桥接以更高优先级覆盖目录选择插槽，直接调用桌面宿主的系统文件夹选择对话框。升级时如果上游能识别这种网关部署并支持按客户端区分交互，可以撤掉该配置或客户端覆盖。
 
+DSH 账号界面默认把页面来源作为授权回调，无法表达远程工作台所在设备的回环地址。账号补丁在发起登录时优先使用 Wingmate 的临时回调入口，保留本机默认行为，不修改 DSH 的来源、state 和 PKCE 校验。上游提供客户端回调地址选择与取消接口后撤销此补丁。
+
 共用启动补丁禁用 DSH 内置的 `remote-connection`（设置页「远程连接」二维码/登录链接与设备管理），避免在非官方 Electron 宿主（Tauri WebView 与浏览器网关）中与 Wingmate 自有的局域网/公网分享和「已配对设备」重叠，同时防止向已配对客户端暴露无意义的回环原始登录链接。Android 本地版通过 `runtime/android/cordis.patch.yml` 为 `connection` 设置 `recovery.followBrowserNetwork: false`，替代原先针对回环离线状态的代码补丁，并将内置 `deepseek-chat-import` 的 `stagingDirectory` 指向 PRoot 私有目录 `/tmp/dsh-deepseek-chat-import`，避免在 Android 共享存储上对已打开的暂存文件执行 `unlink`。
 
 Linux 首次创建默认工作区时，缺少 `xdg-user-dir` 或 Documents 未启用会触发随包补丁，使用 `~/Documents`。补丁保留显式 `documentsDirectory` 和已配置的 XDG 路径，因此 Android 仍使用它的共享工作区挂载点。上游支持可配置的 Documents 回退路径后可移除此补丁。[验证记录](records/2026-11-29-linux-default-workspace.md)

@@ -56,7 +56,20 @@ fn allow_external_link() -> bool {
     limiter.allow(Instant::now())
 }
 
-fn workspace_instance(app: &AppHandle) -> Option<String> {
+fn workspace_instance(app: &AppHandle, remote_label: Option<&str>) -> Option<String> {
+    if let Some(label) = remote_label {
+        let origin = app
+            .get_webview(label)?
+            .url()
+            .ok()?
+            .origin()
+            .ascii_serialization();
+        let desktop = app.state::<Arc<Desktop>>();
+        let connection = desktop.connection.lock().unwrap();
+        let remote = connection.remote.as_ref()?;
+        return (remote.view.label() == label && remote.origin == origin)
+            .then(|| remote.host_id.clone());
+    }
     let origin = desktop_window(app)?.url().ok()?.origin();
     let desktop = app.state::<Arc<Desktop>>();
     let connection = desktop.connection.lock().unwrap();
@@ -97,10 +110,11 @@ fn forward_link(url: Url) {
 
 pub(super) fn open(
     app: &AppHandle,
+    remote_label: Option<String>,
     url: Url,
     features: NewWindowFeatures,
 ) -> NewWindowResponse<tauri::Wry> {
-    let Some(instance) = workspace_instance(app) else {
+    let Some(instance) = workspace_instance(app, remote_label.as_deref()) else {
         return NewWindowResponse::Deny;
     };
     if url.as_str() != "about:blank" {
@@ -129,7 +143,8 @@ pub(super) fn open(
             if !finished.swap(true, Ordering::Relaxed) {
                 close(&navigation_app, &navigation_label);
                 if is_login_url(url)
-                    && workspace_instance(&navigation_app).as_deref() == Some(instance.as_str())
+                    && workspace_instance(&navigation_app, remote_label.as_deref()).as_deref()
+                        == Some(instance.as_str())
                 {
                     open_in_browser(url.clone());
                 }

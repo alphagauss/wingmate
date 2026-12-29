@@ -108,7 +108,12 @@ pub(super) fn cookie_name(url: &Url) -> String {
     }
 }
 
-async fn cookie_for(view: &Webview, store_label: &str, url: Url, name: String) -> Option<String> {
+pub(super) async fn cookie_for(
+    view: &Webview,
+    store_label: &str,
+    url: Url,
+    name: String,
+) -> Option<String> {
     let value = session_cookie(view, store_label, url, name.clone())
         .await
         .ok()??;
@@ -197,7 +202,10 @@ async fn fetch(
     Update::Snapshot(snapshot)
 }
 
-fn with_current<T>(view: &Webview, update: impl FnOnce(&mut Workbench) -> T) -> Option<T> {
+pub(super) fn with_current<T>(
+    view: &Webview,
+    update: impl FnOnce(&mut Workbench) -> T,
+) -> Option<T> {
     let desktop = view.app_handle().state::<Arc<Desktop>>();
     let mut current = desktop.connection.lock().unwrap();
     let remote = current
@@ -207,7 +215,7 @@ fn with_current<T>(view: &Webview, update: impl FnOnce(&mut Workbench) -> T) -> 
     Some(update(remote))
 }
 
-fn notice(view: &Webview, offer: Option<Route>, notice: &'static str) {
+pub(super) fn notice(view: &Webview, offer: Option<Route>, notice: &'static str) {
     let changed = with_current(view, |remote| {
         let changed = remote.monitor.offer != offer || remote.monitor.notice != notice;
         remote.monitor.offer = offer;

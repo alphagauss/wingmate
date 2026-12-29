@@ -32,6 +32,8 @@ mod cookie_store;
 mod lan;
 #[cfg(windows)]
 use cookie_store::session_cookie;
+#[path = "oauth.rs"]
+pub(super) mod oauth;
 #[path = "remote_routes.rs"]
 pub(super) mod routes;
 
@@ -314,6 +316,7 @@ pub(super) struct Workbench {
     pub(super) transport: String,
     address: String,
     _relay: Option<Relay>,
+    oauth: Option<oauth::Listener>,
     pub(super) host_id: String,
     pub(super) monitor: routes::Monitor,
 }
@@ -1921,7 +1924,8 @@ pub(super) async fn open_workbench(
             .webview(&label)
             .local(false)
             .remote(format!("{origin}/*"))
-            .permission("allow-return-local"),
+            .permission("allow-return-local")
+            .permission("allow-oauth-origin"),
     )
     .map_err(|error| error.to_string())?;
     let expected_origin = serde_json::json!(origin);
@@ -1930,6 +1934,7 @@ pub(super) async fn open_workbench(
     let connection_info = serde_json::json!(connection_info);
     let switch_guard = include_str!("../../../packages/workbench-web/route-page.js");
     let popup_app = app.clone();
+    let popup_label = label.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .focused(false)
         .incognito(relay.is_some())
@@ -1937,6 +1942,12 @@ pub(super) async fn open_workbench(
             r#"if (window === window.top && location.origin === {expected_origin}) {{
                 Object.defineProperty(window, '__WINGMATE_RETURN_LOCAL__', {{
                     value: () => window.__TAURI_INTERNALS__.invoke('return_local')
+                }});
+                Object.defineProperty(window, '__WINGMATE_OAUTH__', {{
+                    value: cancel => {{
+                        const request = window.__TAURI_INTERNALS__.invoke('oauth_origin', {{ cancel }});
+                        return cancel ? request.catch(() => {{}}) : request;
+                    }}
                 }});
                 {switch_guard}
                 const info = {connection_info};
@@ -1946,7 +1957,9 @@ pub(super) async fn open_workbench(
             }}"#,
         ))
         .on_navigation(move |target| target.origin() == origin_guard)
-        .on_new_window(move |url, features| super::popup::open(&popup_app, url, features));
+        .on_new_window(move |url, features| {
+            super::popup::open(&popup_app, Some(popup_label.clone()), url, features)
+        });
     let builder = if wingmate_launcher::IS_DEV {
         builder.data_directory(desktop.home.join("webview"))
     } else {
@@ -2033,6 +2046,7 @@ pub(super) async fn open_workbench(
             transport,
             address,
             _relay: relay,
+            oauth: None,
             host_id: host_id.clone(),
             monitor,
         })
