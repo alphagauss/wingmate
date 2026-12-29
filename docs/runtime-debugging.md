@@ -101,7 +101,7 @@ Linux 发行版的桌面进程及其 WebKit 子进程将标准输出和错误输
 
 | 位置 | 清理策略 | 保留边界与说明 |
 | --- | --- | --- |
-| `work/cache/` | 默认保留，升级后清旧指纹 | 存放桌面与 Android 随包上游缓存（DSH 依赖树、Node、CLI 工具、Android Ubuntu/Python/PRoot 等）。升级 DSH 后可删除 `work/cache/runtime-dependencies/` 中较旧的指纹目录（仅留当前版本）以及 `work/cache/npm/`。 |
+| `work/cache/` | 默认保留，旧版本自动回收 | 存放桌面与 Android 随包上游缓存（各模块独立目录，准备成功后自动按当前锁白名单清理旧版本及中断残留）。跨版本复用的 `work/cache/npm/` 与 Android 源码缓存按需手动清理。 |
 | `work/build/` | 默认保留，缺空间时可清 | 存放桌面与 Android 的构建载荷归档。保留可加速增量打包；删除后只要 `work/cache/` 仍在，即可快速重新生成。 |
 | `work/dev/` | 保留数据与配置，运行态可清 | 保留 `work/dev/dsh/`（开发态会话与设置）和 `work/dev/wingmate/*.json`（配对与端口配置）。`work/dev/components/`、`work/dev/wingmate/runtimes/` 与 `work/dev/wingmate/webview/` 属于可自动重建的运行态，换版或空间紧张时可删除。 |
 | `work/` 其余目录与文件 | 直接清理 | 包括 `work/tests/`、临时调试目录、日志与截图等一次性测试残留。 |

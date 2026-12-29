@@ -59,15 +59,59 @@ fetch() {
   shift 2
   mkdir -p "$(dirname "$dest")"
   if [[ -f "$dest" && "$(sha256 "$dest")" == "$want" ]]; then return 0; fi
+  local -a curl_progress=(-sS)
+  if [[ -t 2 ]]; then curl_progress=(--progress-bar); fi
   for url in "$@"; do
     log "download $url"
-    if curl -fL --retry 1 --connect-timeout 10 --max-time 120 -sS -o "$dest.part" "$url"; then
+    if curl -fL --retry 1 --connect-timeout 10 --max-time 120 "${curl_progress[@]}" -o "$dest.part" "$url"; then
       [[ "$(sha256 "$dest.part")" == "$want" ]] || die "sha256 mismatch for $url"
       mv "$dest.part" "$dest"
       return
     fi
   done
+  rm -f "$dest.part"
   die "download failed for $dest"
+}
+
+prune_dir() (
+  local dir="$1"
+  shift
+  [[ -d "$dir" && $# -gt 0 ]] || exit 0
+  local -A keep=()
+  local item entry name
+  for item in "$@"; do keep["$item"]=1; done
+  shopt -s nullglob dotglob
+  for entry in "$dir"/*; do
+    name="$(basename "$entry")"
+    if [[ -z "${keep[$name]:-}" ]]; then rm -rf "$entry"; fi
+  done
+)
+
+prune_cache() {
+  local host_node_name="$1"
+  local node_lines deb_lines
+  node_lines="$(python3 -I -c 'import json,sys; lock=json.load(open(sys.argv[1])); ver=lock["version"]; [print(f"node-v{ver}-{a}") for a in lock["archives"]]' "$NODE_LOCK")"
+  deb_lines="$(python3 -I -c 'import json,os,sys; [print(os.path.basename(p["filename"])) for p in json.load(open(sys.argv[1]))["packages"]]' "$LOCKS/ubuntu-noble-arm64.json")"
+  local -a node_keep=() deb_keep=()
+  mapfile -t node_keep <<< "$node_lines"
+  mapfile -t deb_keep <<< "$deb_lines"
+
+  prune_dir "$CACHE/node" "${node_keep[@]}"
+  prune_dir "$CACHE/ubuntu" "debs" "ubuntu-base-$UBUNTU_VERSION-base-arm64.tar.gz"
+  prune_dir "$CACHE/ubuntu/debs" "${deb_keep[@]}"
+  prune_dir "$CACHE/python" "${!PIN[@]}"
+  prune_dir "$CACHE/termux" "${!PIN[@]}"
+  prune_dir "$CACHE/sharp" "${!PIN[@]}"
+
+  local entry
+  shopt -s nullglob
+  for entry in "$CACHE"/host-node-*; do
+    if [[ "$(basename "$entry")" != "$host_node_name" ]]; then rm -rf "$entry"; fi
+  done
+  for entry in "$OUT"/runtime-*.part; do
+    rm -f "$entry"
+  done
+  shopt -u nullglob
 }
 
 node_dist() {
@@ -114,6 +158,7 @@ install_npm_tree() {
   (
     cd "$prefix"
     npm ci --omit=dev --cpu=arm64 --os=linux --libc=glibc --ignore-scripts \
+      --prefer-offline \
       --userconfig="$WORK/user.npmrc" --globalconfig="$WORK/global.npmrc" --no-audit --no-fund \
       --cache="$CACHE/npm" --registry="$NPM_REGISTRY" --replace-registry-host=always
   )
@@ -336,6 +381,7 @@ with zipfile.ZipFile(temporary, "w") as bundle:
 os.replace(temporary, dest)
 print(dest)
 PYEOF
+  prune_cache "$(basename "$host_node")"
 }
 
 mkdir -p "$CACHE" "$OUT"

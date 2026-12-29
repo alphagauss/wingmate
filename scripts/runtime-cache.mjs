@@ -77,12 +77,11 @@ export async function prunePreparedCache({
         (asset) => `node-v${nodeLock.version}-${asset}`,
       ),
     );
-    removed.push(
-      ...(await pruneDirectory(
-        nodeCacheDir,
-        (name) => name.startsWith('node-v') && !keep.has(name),
-      )),
-    );
+    if (keep.size) {
+      removed.push(
+        ...(await pruneDirectory(nodeCacheDir, (name) => !keep.has(name))),
+      );
+    }
   }
 
   if (cliToolsCacheDir && cliToolsLock) {
@@ -92,12 +91,11 @@ export async function prunePreparedCache({
         if (asset?.file) keep.add(asset.file);
       }
     }
-    removed.push(
-      ...(await pruneDirectory(
-        cliToolsCacheDir,
-        (name) => /^(?:ripgrep-|jq-)/.test(name) && !keep.has(name),
-      )),
-    );
+    if (keep.size) {
+      removed.push(
+        ...(await pruneDirectory(cliToolsCacheDir, (name) => !keep.has(name))),
+      );
+    }
   }
 
   return removed;

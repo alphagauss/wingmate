@@ -43,7 +43,6 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
       writeFile(join(outputDir, 'notes.txt'), 'keep'),
       writeFile(join(nodeCacheDir, 'node-v24.24.0-win-x64.zip'), 'cur'),
       writeFile(join(nodeCacheDir, 'node-v24.22.0-win-x64.zip'), 'old'),
-      writeFile(join(nodeCacheDir, 'README.txt'), 'keep'),
       writeFile(
         join(cliToolsCacheDir, 'ripgrep-16.0.0-x86_64-pc-windows-msvc.zip'),
         'cur',
@@ -53,8 +52,14 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
         'old',
       ),
       writeFile(join(cliToolsCacheDir, 'jq-windows-amd64.exe'), 'cur'),
-      writeFile(join(cliToolsCacheDir, 'jq-legacy.exe'), 'old'),
-      writeFile(join(cliToolsCacheDir, 'custom.bin'), 'keep'),
+      writeFile(
+        join(cliToolsCacheDir, 'fd-v9.0.0-x86_64-pc-windows-msvc.zip'),
+        'old',
+      ),
+      writeFile(
+        join(cliToolsCacheDir, 'fd-v10.0.0-x86_64-pc-windows-msvc.zip'),
+        'cur',
+      ),
     ]);
 
     const removed = await prunePreparedCache({
@@ -80,6 +85,11 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
             'win-x64': { file: 'jq-windows-amd64.exe' },
           },
         },
+        fd: {
+          assets: {
+            'win-x64': { file: 'fd-v10.0.0-x86_64-pc-windows-msvc.zip' },
+          },
+        },
       },
     });
 
@@ -98,14 +108,13 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
       (await readdir(dependenciesDir)).sort(),
       ['custom-keep', curDep].sort(),
     );
-    assert.deepEqual(
-      (await readdir(nodeCacheDir)).sort(),
-      ['README.txt', 'node-v24.24.0-win-x64.zip'].sort(),
-    );
+    assert.deepEqual((await readdir(nodeCacheDir)).sort(), [
+      'node-v24.24.0-win-x64.zip',
+    ]);
     assert.deepEqual(
       (await readdir(cliToolsCacheDir)).sort(),
       [
-        'custom.bin',
+        'fd-v10.0.0-x86_64-pc-windows-msvc.zip',
         'jq-windows-amd64.exe',
         'ripgrep-16.0.0-x86_64-pc-windows-msvc.zip',
       ].sort(),
