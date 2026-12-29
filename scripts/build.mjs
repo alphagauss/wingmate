@@ -27,7 +27,6 @@ function rustHostTarget() {
 if (headless) {
   run('cargo', [
     'run',
-    '--quiet',
     '-p',
     'wingmate-launcher',
     '--no-default-features',

@@ -23,7 +23,14 @@ fn build_lock(root: &Path) -> Result<File> {
         .read(true)
         .write(true)
         .open(root.join("work/build/prepare.lock"))?;
-    lock.lock_exclusive()?;
+    match lock.try_lock_exclusive() {
+        Ok(()) => {}
+        Err(error) if error.kind() == fs2::lock_contended_error().kind() => {
+            eprintln!("等待其他运行包准备任务释放构建锁...");
+            lock.lock_exclusive()?;
+        }
+        Err(error) => return Err(error.into()),
+    }
     Ok(lock)
 }
 
@@ -39,7 +46,6 @@ pub fn prepare(dev: bool) -> Result<()> {
         None
     };
     let mut command = Command::new(crate::runtime::node()?);
-    crate::runtime::quiet(&mut command);
     command
         .arg(root.join("scripts/prepare-runtime.mjs"))
         .current_dir(root)

@@ -10,9 +10,11 @@ import {
   writeFile,
   copyFile,
   rename,
+  stat,
 } from 'node:fs/promises';
 import { existsSync, createReadStream, createWriteStream } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { createZstdCompress, constants } from 'node:zlib';
@@ -112,12 +114,19 @@ const output = dev ? join(root, 'work/dev/components') : out;
 const dependencies = join(root, 'work/cache/runtime-dependencies');
 const inputs = await toolchainInputs();
 const nodeLock = JSON.parse(inputs[0]);
+const installFlags = [
+  '--omit=dev',
+  '--ignore-scripts',
+  '--no-audit',
+  '--no-fund',
+  '--replace-registry-host=always',
+];
 const dependencyKey = createHash('sha256')
   .update(manifest)
   .update(lock)
   .update(hostTarget)
   .update(inputs[0])
-  .update(install.toString())
+  .update(JSON.stringify(installFlags))
   .digest('hex');
 const base = join(dependencies, dependencyKey);
 const archiveOptions = {
@@ -134,7 +143,7 @@ const archiveRecipe = digest(
   compression.toString(),
   String(compressionLevel),
   process.versions.node,
-  archiveComponent.toString(),
+  'tar-zstd-v1',
 );
 const patchFiles = patches.map((patch) => ({
   target: join('node_modules', patch.package, patch.file).replaceAll('\\', '/'),
@@ -173,6 +182,7 @@ components.toolchains = await archiveComponent(
       registry,
       join(root, 'work/cache/cli-tools'),
     ),
+  { showProgress: true },
 );
 components.base = await archiveComponent(
   'base',
@@ -187,6 +197,7 @@ components.base = await archiveComponent(
     await prepareDependencies();
     return { cwd: base, filter: baseFilter };
   },
+  { showProgress: true },
 );
 
 if (targets.length) {
@@ -378,7 +389,43 @@ function baseFilter(path, entry) {
   return dev || !entry.isFile() || !excludedRuntimeFile(normalized);
 }
 
-async function archiveComponent(name, input, paths, prepare) {
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+function createLineProgress(stream = process.stderr) {
+  const terminal = Boolean(stream.isTTY);
+  let active = false;
+  let lastUpdate = 0;
+
+  function clear() {
+    if (!active) return;
+    stream.cursorTo(0);
+    stream.clearLine(0);
+    active = false;
+  }
+
+  function update(text, { force = false, final = false } = {}) {
+    const now = Date.now();
+    if (!force && !final && now - lastUpdate < (terminal ? 120 : 5000)) return;
+    clear();
+    active = terminal && !final;
+    stream.write(`${text}${active ? '' : '\n'}`);
+    lastUpdate = now;
+  }
+
+  return { clear, update, terminal };
+}
+
+async function archiveComponent(
+  name,
+  input,
+  paths,
+  prepare,
+  { showProgress = false } = {},
+) {
   const key = digest(
     archiveRecipe,
     input,
@@ -402,15 +449,43 @@ async function archiveComponent(name, input, paths, prepare) {
   }
   const options = await prepare();
   const partial = join(scratch.path, `${name}.tar.zst`);
-  await pipeline(
-    tar.create({ ...archiveOptions, ...options }, paths),
-    compression(),
-    createWriteStream(partial),
-  );
+  const progress = showProgress ? createLineProgress() : null;
+  const startedAt = Date.now();
+  let rawBytes = 0;
+  const statusLine = () =>
+    `打包运行组件: ${name} · 已读取 ${formatBytes(rawBytes)} · 已用 ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  const streams = [tar.create({ ...archiveOptions, ...options }, paths)];
+  let heartbeat = null;
+  if (progress) {
+    progress.update(`正在打包运行组件: ${name}...`, { force: true });
+    streams.push(
+      new Transform({
+        transform(chunk, _encoding, callback) {
+          rawBytes += chunk.length;
+          progress.update(statusLine());
+          callback(null, chunk);
+        },
+      }),
+    );
+    if (progress.terminal) {
+      heartbeat = setInterval(() => {
+        if (rawBytes > 0) progress.update(statusLine(), { force: true });
+      }, 1000);
+      heartbeat.unref();
+    }
+  }
+  streams.push(compression(), createWriteStream(partial));
+  try {
+    await pipeline(...streams);
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    progress?.clear();
+  }
   const sha256 = await archiveDigest(partial);
+  const size = (await stat(partial)).size;
   await rename(partial, join(output, `${name}-${sha256}.tar.zst`));
   await publish(stamp, `${key}\n${sha256}\n`);
-  console.log(`已打包运行组件: ${name}`);
+  console.log(`已打包运行组件: ${name} (${formatBytes(size)})`);
   return { sha256, paths };
 }
 
@@ -443,14 +518,11 @@ async function install(stage) {
   const command = lock ? 'ci' : 'install';
   const args = [
     command,
-    '--omit=dev',
-    '--ignore-scripts',
-    '--no-audit',
-    '--no-fund',
+    ...installFlags,
+    '--prefer-offline',
     '--cache',
     cache,
     `--registry=${registry}`,
-    '--replace-registry-host=always',
     '--progress',
     `--loglevel=${loglevel || 'http'}`,
   ];
@@ -465,46 +537,45 @@ async function install(stage) {
     windowsHide: true,
     stdio: ['ignore', outputMode, outputMode],
   });
-  const terminal = process.stderr.isTTY;
+  const progress = createLineProgress();
+  const startedAt = Date.now();
   let fetched = 0;
   let cacheChecks = 0;
-  let lastUpdate = 0;
-  let showingProgress = false;
-  function clearProgress() {
-    if (!showingProgress) return;
-    process.stderr.cursorTo(0);
-    process.stderr.clearLine(0);
-    showingProgress = false;
-  }
-  function showProgress(final = false) {
-    const now = Date.now();
-    if (!final && now - lastUpdate < (terminal ? 100 : 5000)) return;
-    clearProgress();
-    showingProgress = terminal && !final;
-    process.stderr.write(
-      `依赖获取 · 下载请求 ${fetched} 次 · 缓存检查 ${cacheChecks} 次${showingProgress ? '' : '\n'}`,
-    );
-    lastUpdate = now;
-  }
+  const statusLine = () =>
+    `依赖获取 · 下载请求 ${fetched} 次 · 缓存检查 ${cacheChecks} 次 · 已用 ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  const heartbeat =
+    !loglevel && progress.terminal
+      ? setInterval(() => {
+          if (fetched || cacheChecks)
+            progress.update(statusLine(), { force: true });
+        }, 1000)
+      : null;
+  heartbeat?.unref();
   if (!loglevel) {
     createInterface({ input: installProcess.stderr }).on('line', (line) => {
       const message = stripVTControlCharacters(line);
-      if (/^npm http fetch GET 2\d\d /.test(message)) fetched++;
+      if (/^npm http fetch GET (?:2\d\d|304) /.test(message)) fetched++;
       else if (message.startsWith('npm http cache ')) cacheChecks++;
       else {
-        clearProgress();
+        progress.clear();
         console.error(line);
         return;
       }
-      showProgress();
+      progress.update(statusLine());
     });
     createInterface({ input: installProcess.stdout }).on('line', (line) => {
-      clearProgress();
+      progress.clear();
       console.log(line);
     });
   }
-  const [status] = await once(installProcess, 'close');
-  if (fetched || cacheChecks) showProgress(true);
+  let status;
+  try {
+    [status] = await once(installProcess, 'close');
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    if (fetched || cacheChecks) progress.update(statusLine(), { final: true });
+    else progress.clear();
+  }
   if (status !== 0) throw new Error('DSH 运行依赖安装失败');
   if (!lock) await copyFile(join(stage, 'package-lock.json'), lockPath);
   const installedDsh = JSON.parse(

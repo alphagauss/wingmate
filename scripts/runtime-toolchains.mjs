@@ -62,10 +62,12 @@ async function downloadVerified(cache, stage, filename, sha256, urls) {
   await mkdir(cache, { recursive: true });
   if ((await checksum(archive)) === sha256) return archive;
   const partial = join(stage, filename);
+  const interactive = Boolean(process.stderr.isTTY);
   for (const url of urls) {
+    console.log(`下载随包工具: ${filename} (${new URL(url).host})`);
     if (
       !run('curl', [
-        '-fsSL',
+        ...(interactive ? ['-fL', '--progress-bar'] : ['-fsSL']),
         '--retry',
         '1',
         '--connect-timeout',
@@ -146,6 +148,7 @@ export async function prepareToolchains(
   await mkdir(install);
   for (const filename of ['package.json', 'package-lock.json'])
     await copyFile(new URL(filename, pnpmLock), join(install, filename));
+  console.log(`准备随包 pnpm (npm 源 ${new URL(registry).host})`);
   if (
     !run(
       node,
@@ -156,6 +159,7 @@ export async function prepareToolchains(
         '--ignore-scripts',
         '--no-audit',
         '--no-fund',
+        '--prefer-offline',
         '--cache',
         npmCache,
         `--registry=${registry}`,
