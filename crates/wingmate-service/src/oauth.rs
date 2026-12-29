@@ -2,9 +2,12 @@
 use hyper::{header, HeaderMap};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU16;
+use std::time::Duration;
 use uuid::Uuid;
 
 pub const CALLBACK_PATH: &str = "/oauth/callback";
+pub const HANDOFF_APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+pub const CALLBACK_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Serialize, Deserialize)]
 pub struct Callback {

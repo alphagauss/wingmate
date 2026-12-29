@@ -1557,18 +1557,25 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
     assert_eq!(job["host"], status.host_id.to_string());
     let task = &job["task"];
     let poll = || send(&browser, json!({"action":"poll","task":task}));
-    let connect = |cookie: &str, instance: &str| {
-        send(
-            cookie,
-            json!({"action":"connect","task":task,"port":52681,"instance":instance}),
-        )
+    let claim = |task: &Value, cookie: Option<&str>| {
+        let request = http
+            .post(format!("{origin}/_wingmate/oauth/claim"))
+            .header("Origin", &origin)
+            .header("x-wingmate-host-id", status.host_id.to_string())
+            .json(&json!({"task":task,"port":52681}));
+        match cookie {
+            Some(cookie) => request.header("Cookie", cookie),
+            None => request,
+        }
+        .send()
     };
     let instance = business["instance"].as_str().unwrap();
     assert_eq!(poll()?.status(), 204);
-    assert_eq!(connect(&browser, instance)?.status(), 410);
-    assert_eq!(connect(&desktop, "stale")?.status(), 410);
-    assert_eq!(connect(&desktop, instance)?.status(), 204);
-    assert_eq!(connect(&desktop, instance)?.status(), 410);
+    assert_eq!(claim(task, Some(&browser))?.status(), 410);
+    assert_eq!(claim(task, Some("unknown=1"))?.status(), 410);
+    let paired: Value = claim(task, Some(&desktop))?.error_for_status()?.json()?;
+    assert_eq!(paired, json!({"instance":instance}));
+    assert_eq!(claim(task, Some(&desktop))?.status(), 410);
     assert_eq!(
         send(&desktop, json!({"action":"poll","task":task}))?.status(),
         410
@@ -1595,17 +1602,11 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
         Ok(())
     })?;
 
-    let claim = |task: &Value| {
-        http.post(format!("{origin}/_wingmate/oauth/claim"))
-            .header("Origin", &origin)
-            .header("x-wingmate-host-id", status.host_id.to_string())
-            .json(&json!({"task":task,"port":52681}))
-            .send()
-    };
     let job = begin()?;
     let task = &job["task"];
-    let ticket: Value = claim(task)?.error_for_status()?.json()?;
-    assert_eq!(claim(task)?.status(), 410);
+    let ticket: Value = claim(task, None)?.error_for_status()?.json()?;
+    assert_eq!(ticket["instance"], instance);
+    assert_eq!(claim(task, None)?.status(), 410);
     let permit = ticket["permit"].as_str().unwrap();
     let complete = |key: &str, port: u16, state: &str| {
         http.post(format!("{origin}/_wingmate/oauth/callback"))
@@ -1637,19 +1638,26 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
     assert_eq!(complete(permit, 52681, "test+state")?.status(), 302);
     assert_eq!(complete(permit, 52681, "test+state")?.status(), 401);
     let task = &begin()?["task"];
-    assert_eq!(claim(task)?.status(), 200);
+    assert_eq!(claim(task, None)?.status(), 200);
     for expected in [200, 200, 200, 200, 410] {
         let wrong = json!({"action":"poll","task":task,"code":"wrong"});
         assert_eq!(send(&browser, wrong)?.status(), expected);
     }
-    assert_eq!(claim(task)?.status(), 410);
+    assert_eq!(claim(task, None)?.status(), 410);
     let task = &begin()?["task"];
     assert_eq!(
         send(&browser, json!({"action":"cancel","task":task}))?.status(),
         204
     );
-    assert_eq!(claim(task)?.status(), 410);
+    assert_eq!(claim(task, None)?.status(), 410);
     assert_eq!(share(Status)?.devices.len(), 2);
+    let stale = &begin()?["task"];
+    let restarted = host::call(&endpoint, "restart", Some(instance))?
+        .business
+        .unwrap();
+    assert_ne!(restarted.instance, instance);
+    assert_eq!(claim(stale, Some(&desktop))?.status(), 410);
+    assert_eq!(claim(stale, None)?.status(), 410);
     let task = &begin()?["task"];
     assert_eq!(
         http.post(format!("{origin}/_wingmate/logout"))
@@ -1659,7 +1667,7 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
             .status(),
         204
     );
-    assert_eq!(claim(task)?.status(), 410);
+    assert_eq!(claim(task, None)?.status(), 410);
     Ok(())
 }
 

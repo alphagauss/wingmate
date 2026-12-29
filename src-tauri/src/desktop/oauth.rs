@@ -6,7 +6,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{convert::Infallible, num::NonZeroU16};
 use tokio::net::TcpListener;
 use wingmate_launcher::integration::protocol::{self, Authorization};
-use wingmate_launcher::oauth::{completion, Callback, Submission, CALLBACK_PATH};
+use wingmate_launcher::oauth::{
+    completion, Callback, Submission, CALLBACK_PATH, CALLBACK_TIMEOUT, HANDOFF_APPROVAL_TIMEOUT,
+};
 
 pub(super) struct Listener {
     cancel: CancellationToken,
@@ -57,16 +59,20 @@ struct Target {
 }
 
 impl Target {
+    fn post(&self, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.origin))
+            .header(header::ORIGIN, &self.origin)
+            .header(&self.credential.0, &self.credential.1)
+    }
+
     async fn wait_for_end(&self) {
         let Some(task) = self.task else {
             return std::future::pending().await;
         };
         loop {
             let reply = self
-                .client
-                .post(format!("{}/_wingmate/oauth/watch", self.origin))
-                .header(header::ORIGIN, &self.origin)
-                .header(&self.credential.0, &self.credential.1)
+                .post("/_wingmate/oauth/watch")
                 .timeout(Duration::from_secs(35))
                 .body(task.to_string())
                 .send()
@@ -79,10 +85,7 @@ impl Target {
 
     async fn submit(&self, port: u16, callback: Callback) -> Response<Full<Bytes>> {
         let result = self
-            .client
-            .post(format!("{}/_wingmate/oauth/callback", self.origin))
-            .header(header::ORIGIN, &self.origin)
-            .header(&self.credential.0, &self.credential.1)
+            .post("/_wingmate/oauth/callback")
             .timeout(Duration::from_secs(65))
             .json(&Submission {
                 host_id: self.host_id,
@@ -124,6 +127,12 @@ impl Listener {
             cancel: cancel.clone(),
             instance: target.instance.clone(),
         };
+        // For a handoff the gateway owns both deadlines. The local timeout is only a ceiling.
+        let timeout = if target.task.is_some() {
+            HANDOFF_APPROVAL_TIMEOUT + CALLBACK_TIMEOUT
+        } else {
+            CALLBACK_TIMEOUT
+        };
         tokio::spawn(async move {
             let done = CancellationToken::new();
             let serve = async {
@@ -161,7 +170,7 @@ impl Listener {
                 }
             };
             let _ = cancel
-                .run_until_cancelled(tokio::time::timeout(Duration::from_secs(600), serve))
+                .run_until_cancelled(tokio::time::timeout(timeout, serve))
                 .await;
             cancel.cancel();
         });
@@ -315,57 +324,39 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
     } else {
         None
     };
-    let Some(cookie) = cookie else {
-        return temporary(view, request, http).await;
-    };
-    let connect = http
-        .post(format!("{}/_wingmate/oauth/handoff", request.origin))
-        .header(header::ORIGIN, &request.origin)
-        .header(header::COOKIE, &cookie);
-    let mut target = paired_target(view, http, request.origin, host_id, cookie).await?;
-    target.task = Some(request.task);
-    let socket = Listener::bind()?;
-    let response = connect
-        .json(&serde_json::json!({
-            "action":"connect","task":request.task,"port":socket.local_addr()?.port(),"instance":target.instance
-        }))
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("无法交接登录"))?;
-    anyhow::ensure!(
-        response.status() == StatusCode::NO_CONTENT,
-        "登录请求已失效，请返回浏览器重试"
-    );
-    let listener = Listener::listen(socket, target)?;
-    listener.cancel.cancelled().await;
-    Ok(())
-}
-
-async fn temporary(view: &Webview, request: Authorization, http: reqwest::Client) -> Result<()> {
     #[derive(Deserialize)]
     struct Claim {
-        code: String,
-        permit: uuid::Uuid,
         instance: String,
+        code: Option<String>,
+        permit: Option<uuid::Uuid>,
     }
     let socket = Listener::bind()?;
-    let host_id = request.host.to_string();
     let claim = http
         .post(format!("{}/_wingmate/oauth/claim", request.origin))
         .header(header::ORIGIN, &request.origin)
-        .header("x-wingmate-host-id", &host_id)
+        .header("x-wingmate-host-id", host_id);
+    let claim = match &cookie {
+        Some(cookie) => claim.header(header::COOKIE, cookie),
+        None => claim,
+    };
+    let claim = claim
         .json(&serde_json::json!({"task":request.task,"port":socket.local_addr()?.port()}))
         .send()
         .await
         .and_then(|response| response.error_for_status())
-        .map_err(|_| anyhow::anyhow!("临时登录请求已失效，请返回浏览器重试"))?
+        .map_err(|_| anyhow::anyhow!("登录请求已失效，请返回浏览器重试"))?
         .json::<Claim>()
         .await
-        .map_err(|_| anyhow::anyhow!("临时登录响应无效"))?;
-    anyhow::ensure!(
-        claim.code.len() == 6 && claim.code.bytes().all(|b| b.is_ascii_digit()),
-        "核对码无效"
-    );
+        .map_err(|_| anyhow::anyhow!("登录响应无效"))?;
+    let credential = match (cookie, claim.permit, claim.code.as_deref()) {
+        (Some(cookie), None, None) => (header::COOKIE, cookie),
+        (None, Some(permit), Some(code))
+            if code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            (header::AUTHORIZATION, format!("Bearer {permit}"))
+        }
+        _ => anyhow::bail!("登录响应无效"),
+    };
     let listener = Listener::listen(
         socket,
         Target {
@@ -373,19 +364,21 @@ async fn temporary(view: &Webview, request: Authorization, http: reqwest::Client
             origin: request.origin.clone(),
             host_id: request.host,
             instance: claim.instance,
-            credential: (header::AUTHORIZATION, format!("Bearer {}", claim.permit)),
+            credential,
             task: Some(request.task),
         },
     )?;
-    message(
-        view,
-        &format!(
-            "请在 {} 的登录窗口中输入核对码\n\n{}\n\n仅用于本次登录，不会配对设备。",
-            request.origin, claim.code
-        ),
-        false,
-    )
-    .await;
+    if let Some(code) = claim.code {
+        message(
+            view,
+            &format!(
+                "请在 {} 的登录窗口中输入核对码\n\n{code}\n\n仅用于本次登录，不会配对设备。",
+                request.origin
+            ),
+            false,
+        )
+        .await;
+    }
     listener.cancel.cancelled().await;
     Ok(())
 }

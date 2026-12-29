@@ -1842,7 +1842,7 @@ impl Gateway {
             .filter(Session::active);
         if request.method() == Method::POST {
             if path == "/_wingmate/oauth/claim" {
-                return self.claim(request).await;
+                return self.claim(request, session).await;
             }
             if path == "/_wingmate/oauth/watch" {
                 return self.watch_oauth(request, session).await;

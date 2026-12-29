@@ -1,7 +1,7 @@
 //! A browser hands one sign-in attempt to a desktop. Only the original browser may
 //! release the callback port. A public task ID alone cannot submit a callback.
 use super::*;
-use crate::oauth::Submission;
+use crate::oauth::{Submission, CALLBACK_TIMEOUT, HANDOFF_APPROVAL_TIMEOUT};
 use std::num::NonZeroU16;
 
 pub(super) struct Handoff {
@@ -35,24 +35,18 @@ impl Handoff {
     fn active(&self) -> bool {
         self.browser.active() && Instant::now() < self.deadline
     }
+
+    fn awaiting_receiver(&self) -> bool {
+        self.active() && self.receiver.is_none()
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Action {
     Start,
-    Poll {
-        task: Uuid,
-        code: Option<String>,
-    },
-    Connect {
-        task: Uuid,
-        port: NonZeroU16,
-        instance: String,
-    },
-    Cancel {
-        task: Uuid,
-    },
+    Poll { task: Uuid, code: Option<String> },
+    Cancel { task: Uuid },
 }
 
 fn expired() -> Response<Body> {
@@ -60,7 +54,11 @@ fn expired() -> Response<Body> {
 }
 
 impl Gateway {
-    pub(super) async fn claim(&self, request: Request<Incoming>) -> Response<Body> {
+    pub(super) async fn claim(
+        &self,
+        request: Request<Incoming>,
+        session: Option<Session>,
+    ) -> Response<Body> {
         #[derive(Deserialize)]
         struct Claim {
             task: Uuid,
@@ -72,28 +70,56 @@ impl Gateway {
         {
             return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
         }
+        if request.headers().contains_key(header::COOKIE)
+            && !session
+                .as_ref()
+                .is_some_and(|s| s.grant.kind == DeviceKind::Desktop)
+        {
+            return expired();
+        }
         let Some(Claim { task, port }) = bounded(request.into_body(), 1024)
             .await
             .and_then(|body| serde_json::from_slice(&body).ok())
         else {
             return response(StatusCode::BAD_REQUEST, "登录请求无效");
         };
+        // An anonymous request without a live task should not trigger a business status lookup.
+        if !self
+            .handoffs
+            .lock()
+            .unwrap()
+            .get(&task)
+            .is_some_and(Handoff::awaiting_receiver)
+        {
+            return expired();
+        }
+        let Ok(Some(state)) = self.snapshot().await else {
+            return expired();
+        };
         let mut jobs = self.handoffs.lock().unwrap();
         let Some(job) = jobs
             .get_mut(&task)
-            .filter(|job| job.active() && job.receiver.is_none())
+            .filter(|job| job.awaiting_receiver() && job.instance == state.instance)
         else {
             return expired();
         };
-        let code = generate_short_code();
-        let permit = Uuid::new_v4().to_string();
-        let reply = json(serde_json::json!({"instance":job.instance,"code":code,"permit":permit}));
-        job.receiver = Some(Receiver {
-            port,
-            proof: digest(&permit),
-            stage: Stage::Verify { code, failures: 0 },
-        });
-        reply
+        let (proof, stage, reply) = match session {
+            Some(session) if session.active() => (
+                session.key,
+                Stage::Ready,
+                serde_json::json!({"instance":job.instance}),
+            ),
+            Some(_) => return expired(),
+            None => {
+                let code = generate_short_code();
+                let permit = Uuid::new_v4().to_string();
+                let reply =
+                    serde_json::json!({"instance":job.instance,"code":code,"permit":permit});
+                (digest(&permit), Stage::Verify { code, failures: 0 }, reply)
+            }
+        };
+        job.receiver = Some(Receiver { port, proof, stage });
+        json(reply)
     }
 
     fn start_handoff(&self, session: Session, instance: String) -> Response<Body> {
@@ -112,7 +138,7 @@ impl Gateway {
                 browser: session.clone(),
                 instance,
                 receiver: None,
-                deadline: Instant::now() + Duration::from_secs(120),
+                deadline: Instant::now() + HANDOFF_APPROVAL_TIMEOUT,
                 closed: closed.clone(),
             },
         );
@@ -163,23 +189,6 @@ impl Gateway {
         }
         let mut jobs = self.handoffs.lock().unwrap();
         match action {
-            Action::Connect {
-                task,
-                port,
-                instance,
-            } if session.grant.kind == DeviceKind::Desktop => {
-                let Some(job) = jobs.get_mut(&task).filter(|job| {
-                    job.active() && job.instance == instance && job.receiver.is_none()
-                }) else {
-                    return expired();
-                };
-                job.receiver = Some(Receiver {
-                    port,
-                    proof: session.key,
-                    stage: Stage::Ready,
-                });
-                response(StatusCode::NO_CONTENT, "")
-            }
             Action::Poll { task, code } => {
                 let Some(job) = jobs
                     .get_mut(&task)
@@ -211,7 +220,7 @@ impl Gateway {
                     _ => return expired(),
                 }
                 receiver.stage = Stage::Authorized;
-                job.deadline = Instant::now() + Duration::from_secs(600);
+                job.deadline = Instant::now() + CALLBACK_TIMEOUT;
                 json(serde_json::json!({"port":receiver.port}))
             }
             Action::Cancel { task }
