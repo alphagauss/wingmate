@@ -18,11 +18,17 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { stripVTControlCharacters } from 'node:util';
 import { createZstdCompress, constants } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { basename, join, dirname } from 'node:path';
 import * as tar from 'tar';
+import { prunePreparedCache } from './runtime-cache.mjs';
 import { excludedRuntimeFile } from './runtime-files.mjs';
 import { npmEnv, spawnNpm } from './runtime-npm.mjs';
+import {
+  fitTerminalWidth,
+  formatBytes,
+  formatInstallProgress,
+} from './runtime-npm-progress.mjs';
 import { applyRuntimePatches } from './runtime-patches.mjs';
 import { validatePluginArchive } from './runtime-plugins.mjs';
 import {
@@ -112,8 +118,11 @@ const plugins = JSON.parse(
 if (!lock) throw new Error('准备运行包需要 runtime/package-lock.json');
 const output = dev ? join(root, 'work/dev/components') : out;
 const dependencies = join(root, 'work/cache/runtime-dependencies');
+const nodeCache = join(root, 'work/cache/node');
+const cliToolsCache = join(root, 'work/cache/cli-tools');
 const inputs = await toolchainInputs();
 const nodeLock = JSON.parse(inputs[0]);
+const cliToolsLock = JSON.parse(inputs[1]);
 const installFlags = [
   '--omit=dev',
   '--ignore-scripts',
@@ -128,7 +137,8 @@ const dependencyKey = createHash('sha256')
   .update(inputs[0])
   .update(JSON.stringify(installFlags))
   .digest('hex');
-const base = join(dependencies, dependencyKey);
+const baseDirName = `dsh-${selected}-${dependencyKey.slice(0, 12)}`;
+const base = join(dependencies, baseDirName);
 const archiveOptions = {
   portable: true,
   mtime: new Date('2026-01-01T00:00:00Z'),
@@ -162,11 +172,7 @@ await using scratch = await mkdtempDisposable(join(output, '.prepare-'));
 // 随包工具归档与 DSH 安装树独立命中缓存。任一需要 Node 时才解包，同次准备只解包一次。
 let stagedNode;
 function runtimeNode() {
-  return (stagedNode ??= prepareNode(
-    join(root, 'work/cache/node'),
-    scratch.path,
-    nodeLock,
-  ));
+  return (stagedNode ??= prepareNode(nodeCache, scratch.path, nodeLock));
 }
 
 const components = {};
@@ -180,7 +186,7 @@ components.toolchains = await archiveComponent(
       scratch.path,
       cache,
       registry,
-      join(root, 'work/cache/cli-tools'),
+      cliToolsCache,
     ),
   { showProgress: true },
 );
@@ -309,6 +315,20 @@ await publish(
     2,
   ) + '\n',
 );
+const pruned = await prunePreparedCache({
+  outputDir: output,
+  components,
+  activeScratchName: basename(scratch.path),
+  dependenciesDir: dependencies,
+  keepDependencyDir: baseDirName,
+  nodeCacheDir: nodeCache,
+  nodeLock,
+  cliToolsCacheDir: cliToolsCache,
+  cliToolsLock,
+});
+if (pruned.length) {
+  console.log(`已清理旧缓存: ${pruned.length} 项`);
+}
 
 function digest(...values) {
   const hash = createHash('sha256');
@@ -389,16 +409,13 @@ function baseFilter(path, entry) {
   return dev || !entry.isFile() || !excludedRuntimeFile(normalized);
 }
 
-function formatBytes(bytes) {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
-
-function createLineProgress(stream = process.stderr) {
+function createLineProgress(
+  stream = process.stderr,
+  { nonTtyIntervalMs = 5000 } = {},
+) {
   const terminal = Boolean(stream.isTTY);
   let active = false;
-  let lastUpdate = 0;
+  let lastUpdate = terminal ? 0 : Date.now();
 
   function clear() {
     if (!active) return;
@@ -409,10 +426,18 @@ function createLineProgress(stream = process.stderr) {
 
   function update(text, { force = false, final = false } = {}) {
     const now = Date.now();
-    if (!force && !final && now - lastUpdate < (terminal ? 120 : 5000)) return;
+    if (
+      !force &&
+      !final &&
+      now - lastUpdate < (terminal ? 120 : nonTtyIntervalMs)
+    )
+      return;
     clear();
     active = terminal && !final;
-    stream.write(`${text}${active ? '' : '\n'}`);
+    const outputText = active
+      ? fitTerminalWidth(text, Math.max(20, (stream.columns || 80) - 2))
+      : text;
+    stream.write(`${outputText}${active ? '' : '\n'}`);
     lastUpdate = now;
   }
 
@@ -531,27 +556,61 @@ async function install(stage) {
     `安装 DSH ${selected} 运行依赖 (随包 Node ${nodeLock.version}, npm ${command}, npm 源 ${new URL(registry).host})`,
   );
   const outputMode = loglevel ? 'inherit' : 'pipe';
-  const installProcess = spawn(node, [cli, ...args], {
+  const progressHook = pathToFileURL(
+    fileURLToPath(new URL('./runtime-npm-progress.mjs', import.meta.url)),
+  ).href;
+  const spawnArgs = loglevel
+    ? [cli, ...args]
+    : ['--import', progressHook, cli, ...args];
+  const installProcess = spawn(node, spawnArgs, {
     cwd: stage,
-    env: npmEnv(),
+    env: loglevel ? npmEnv() : { ...npmEnv(), WINGMATE_NPM_PROGRESS_IPC: '1' },
     windowsHide: true,
-    stdio: ['ignore', outputMode, outputMode],
+    stdio: loglevel
+      ? ['ignore', outputMode, outputMode]
+      : ['ignore', outputMode, outputMode, 'ipc'],
   });
-  const progress = createLineProgress();
+  const progress = createLineProgress(process.stderr, {
+    nonTtyIntervalMs: 3000,
+  });
   const startedAt = Date.now();
   let fetched = 0;
   let cacheChecks = 0;
-  const statusLine = () =>
-    `依赖获取 · 下载请求 ${fetched} 次 · 缓存检查 ${cacheChecks} 次 · 已用 ${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  let downloadState = {
+    activeCount: 0,
+    primary: null,
+    speed: 0,
+    completedPackages: 0,
+    completedBytes: 0,
+  };
+  const statusLine = (final = false) =>
+    formatInstallProgress({
+      ...downloadState,
+      completedPackages: Math.max(downloadState.completedPackages, fetched),
+      cacheChecks,
+      elapsedSec: Math.floor((Date.now() - startedAt) / 1000),
+      final,
+    });
+  const hasProgress = () =>
+    Boolean(
+      downloadState.activeCount ||
+        downloadState.completedPackages ||
+        fetched ||
+        cacheChecks,
+    );
   const heartbeat =
     !loglevel && progress.terminal
       ? setInterval(() => {
-          if (fetched || cacheChecks)
-            progress.update(statusLine(), { force: true });
+          if (hasProgress()) progress.update(statusLine(), { force: true });
         }, 1000)
       : null;
   heartbeat?.unref();
   if (!loglevel) {
+    installProcess.on('message', (message) => {
+      if (message?.type !== 'npm-download-progress') return;
+      downloadState = message;
+      progress.update(statusLine());
+    });
     createInterface({ input: installProcess.stderr }).on('line', (line) => {
       const message = stripVTControlCharacters(line);
       if (/^npm http fetch GET (?:2\d\d|304) /.test(message)) fetched++;
@@ -573,7 +632,7 @@ async function install(stage) {
     [status] = await once(installProcess, 'close');
   } finally {
     if (heartbeat) clearInterval(heartbeat);
-    if (fetched || cacheChecks) progress.update(statusLine(), { final: true });
+    if (hasProgress()) progress.update(statusLine(true), { final: true });
     else progress.clear();
   }
   if (status !== 0) throw new Error('DSH 运行依赖安装失败');
