@@ -1258,6 +1258,19 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     assert_eq!(restarted["phase"], "running");
     assert_ne!(restarted["instance"], recovered["instance"]);
     assert!(restarted["dsh_origin"].is_null());
+    let submit = |session: &str, instance: &str, port: u16| {
+        client.post(url("/_wingmate/oauth/callback"))
+            .header("Cookie",session)
+            .header("Origin",&origin)
+            .json(&json!({"host_id":initial.host_id,"instance":instance,"port":port,"callback":{"code":"52681","state":"test+state"}}))
+            .send()
+    };
+    let instance = restarted["instance"].as_str().unwrap();
+    assert_eq!(submit("", instance, 52681)?.status(), 401);
+    assert_eq!(submit(cookie, "stale", 52681)?.status(), 409);
+    assert_eq!(submit(cookie, instance, 0)?.status(), 400);
+    assert_eq!(submit(cookie, instance, 52000)?.status(), 400);
+    assert_eq!(submit(cookie, instance, 52681)?.status(), 302);
     let callback = format!("/oauth/callback?code={}&state=test%2Bstate", address.port());
     let redirect = client
         .get(format!("{local}{callback}"))
