@@ -1,38 +1,38 @@
-//! The browser starts DSH sign-in only after the desktop has bound a loopback port.
-//! A task ID can be seen by a protocol handler. It never authorizes a callback.
+//! A browser hands one sign-in attempt to a desktop. Only the original browser may
+//! release the callback port. A public task ID alone cannot submit a callback.
 use super::*;
 use std::num::NonZeroU16;
 
 pub(super) struct Handoff {
     browser: Session,
     instance: String,
-    created: Instant,
+    receiver: Option<Receiver>,
+    deadline: Instant,
+    closed: CancellationToken,
+}
+
+struct Receiver {
+    port: NonZeroU16,
+    proof: String,
     stage: Stage,
 }
 
 enum Stage {
-    Waiting,
-    Paired(NonZeroU16),
-    Verify {
-        port: NonZeroU16,
-        code: String,
-        permit: String,
-        failures: u8,
-    },
-    Authorized {
-        port: NonZeroU16,
-        permit: String,
-    },
+    Verify { code: String, failures: u8 },
+    Ready,
+    Authorized,
+    Submitting,
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
 }
 
 impl Handoff {
     fn active(&self) -> bool {
-        let seconds = if matches!(self.stage, Stage::Authorized { .. }) {
-            600
-        } else {
-            120
-        };
-        self.browser.active() && self.created.elapsed() < Duration::from_secs(seconds)
+        self.browser.active() && Instant::now() < self.deadline
     }
 }
 
@@ -80,20 +80,64 @@ impl Gateway {
         let mut jobs = self.handoffs.lock().unwrap();
         let Some(job) = jobs
             .get_mut(&task)
-            .filter(|job| job.active() && matches!(job.stage, Stage::Waiting))
+            .filter(|job| job.active() && job.receiver.is_none())
         else {
             return expired();
         };
         let code = generate_short_code();
         let permit = Uuid::new_v4().to_string();
         let reply = json(serde_json::json!({"instance":job.instance,"code":code,"permit":permit}));
-        job.stage = Stage::Verify {
+        job.receiver = Some(Receiver {
             port,
-            code,
-            permit: digest(&permit),
-            failures: 0,
-        };
+            proof: digest(&permit),
+            stage: Stage::Verify { code, failures: 0 },
+        });
         reply
+    }
+
+    fn start_handoff(&self, session: Session, instance: String) -> Response<Body> {
+        let mut jobs = self.handoffs.lock().unwrap();
+        if jobs
+            .values()
+            .any(|job| job.instance == instance && job.browser.key == session.key && job.active())
+        {
+            return response(StatusCode::CONFLICT, "此浏览器已有登录任务，请先完成或取消");
+        }
+        let task = Uuid::new_v4();
+        let closed = CancellationToken::new();
+        jobs.insert(
+            task,
+            Handoff {
+                browser: session.clone(),
+                instance,
+                receiver: None,
+                deadline: Instant::now() + Duration::from_secs(120),
+                closed: closed.clone(),
+            },
+        );
+        let pending = Arc::clone(&self.handoffs);
+        let shutdown = self.closed.clone();
+        tokio::spawn(async move {
+            // The browser can disappear without sending Cancel. Approval extends the deadline once.
+            loop {
+                let Some(deadline) = pending.lock().unwrap().get(&task).map(|job| job.deadline)
+                else {
+                    return;
+                };
+                tokio::select! {
+                    _=closed.cancelled()=>return,
+                    _=shutdown.cancelled()=>return,
+                    _=session.ended()=>{},
+                    _=tokio::time::sleep_until(deadline.into())=>{},
+                }
+                let mut jobs = pending.lock().unwrap();
+                if jobs.get(&task).is_none_or(|job| !job.active()) {
+                    jobs.remove(&task);
+                    return;
+                }
+            }
+        });
+        json(serde_json::json!({"host":self.manager.host_id,"task":task}))
     }
 
     pub(super) async fn handoff(
@@ -114,55 +158,41 @@ impl Gateway {
             let Ok(Some(state)) = self.snapshot().await else {
                 return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
             };
-            let mut jobs = self.handoffs.lock().unwrap();
-            jobs.retain(|_, job| job.active() && job.browser.key != session.key);
-            let task = Uuid::new_v4();
-            jobs.insert(
-                task,
-                Handoff {
-                    browser: session,
-                    instance: state.instance,
-                    created: Instant::now(),
-                    stage: Stage::Waiting,
-                },
-            );
-            return json(serde_json::json!({"host":self.manager.host_id,"task":task}));
+            return self.start_handoff(session, state.instance);
         }
         let mut jobs = self.handoffs.lock().unwrap();
-        jobs.retain(|_, job| job.active());
         match action {
             Action::Connect {
                 task,
                 port,
                 instance,
             } if session.grant.kind == DeviceKind::Desktop => {
-                let Some(job) = jobs
-                    .get_mut(&task)
-                    .filter(|job| job.instance == instance && matches!(job.stage, Stage::Waiting))
-                else {
+                let Some(job) = jobs.get_mut(&task).filter(|job| {
+                    job.active() && job.instance == instance && job.receiver.is_none()
+                }) else {
                     return expired();
                 };
-                job.stage = Stage::Paired(port);
+                job.receiver = Some(Receiver {
+                    port,
+                    proof: session.key,
+                    stage: Stage::Ready,
+                });
                 response(StatusCode::NO_CONTENT, "")
             }
             Action::Poll { task, code } => {
                 let Some(job) = jobs
                     .get_mut(&task)
-                    .filter(|job| job.browser.key == session.key)
+                    .filter(|job| job.active() && job.browser.key == session.key)
                 else {
                     return expired();
                 };
-                let port = match &mut job.stage {
-                    Stage::Waiting => return response(StatusCode::NO_CONTENT, ""),
-                    Stage::Paired(port) => {
-                        let port = *port;
-                        jobs.remove(&task);
-                        port
-                    }
+                let Some(receiver) = &mut job.receiver else {
+                    return response(StatusCode::NO_CONTENT, "");
+                };
+                match &mut receiver.stage {
+                    Stage::Ready => {}
                     Stage::Verify {
-                        port,
                         code: expected,
-                        permit,
                         failures,
                     } => {
                         let Some(code) = code else {
@@ -176,17 +206,12 @@ impl Gateway {
                             }
                             return json(serde_json::json!({"verify":true,"incorrect":true}));
                         }
-                        let port = *port;
-                        job.stage = Stage::Authorized {
-                            port,
-                            permit: std::mem::take(permit),
-                        };
-                        job.created = Instant::now();
-                        port
                     }
-                    Stage::Authorized { .. } => return expired(),
-                };
-                json(serde_json::json!({"port":port}))
+                    _ => return expired(),
+                }
+                receiver.stage = Stage::Authorized;
+                job.deadline = Instant::now() + Duration::from_secs(600);
+                json(serde_json::json!({"port":receiver.port}))
             }
             Action::Cancel { task }
                 if jobs
@@ -200,30 +225,41 @@ impl Gateway {
         }
     }
 
-    fn consume(
+    // The desktop waits on the same lifetime as the browser even after port delivery.
+    pub(super) async fn watch_oauth(
         &self,
-        task: Uuid,
-        permit: &str,
-        instance: &str,
-        port: NonZeroU16,
-    ) -> Option<Session> {
-        let mut jobs = self.handoffs.lock().unwrap();
-        let job = jobs.get(&task)?;
-        let Stage::Authorized {
-            port: expected,
-            permit: hash,
-        } = &job.stage
-        else {
-            return None;
-        };
-        if job.active()
-            && job.instance == instance
-            && *expected == port
-            && constant_time_eq(&digest(permit), hash)
-        {
-            return jobs.remove(&task).map(|job| job.browser);
+        request: Request<Incoming>,
+        session: Option<Session>,
+    ) -> Response<Body> {
+        let (parts, body) = request.into_parts();
+        if !parts.headers.contains_key(header::ORIGIN) {
+            return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
         }
-        None
+        let Some(task) = bounded(body, 64)
+            .await
+            .and_then(|b| Uuid::try_parse_ascii(&b).ok())
+        else {
+            return expired();
+        };
+        let Some(proof) = proof(&parts.headers, session.as_ref()) else {
+            return expired();
+        };
+        let closed = {
+            let jobs = self.handoffs.lock().unwrap();
+            let Some(job) = jobs.get(&task).filter(|j| {
+                j.active()
+                    && j.receiver
+                        .as_ref()
+                        .is_some_and(|r| constant_time_eq(&r.proof, &proof))
+            }) else {
+                return expired();
+            };
+            job.closed.clone()
+        };
+        tokio::select! {
+            _=closed.cancelled()=>expired(),
+            _=tokio::time::sleep(Duration::from_secs(25))=>response(StatusCode::NO_CONTENT,""),
+        }
     }
 
     pub(super) async fn oauth_callback(
@@ -249,31 +285,67 @@ impl Gateway {
         else {
             return response(StatusCode::BAD_REQUEST, "授权回调无效");
         };
-        let session = match submission.task {
-            Some(task) => parts
-                .headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
-                .and_then(|permit| {
-                    self.consume(task, permit, &submission.instance, submission.port)
-                }),
-            None => session,
+        let mut closed = CancellationToken::new();
+        let owner = if let Some(task) = submission.task {
+            let mut jobs = self.handoffs.lock().unwrap();
+            let job = jobs
+                .get_mut(&task)
+                .filter(|job| job.active() && job.instance == submission.instance);
+            job.and_then(|job| {
+                let receiver = job.receiver.as_mut()?;
+                let key = proof(&parts.headers, session.as_ref())?;
+                if receiver.port != submission.port
+                    || !matches!(receiver.stage, Stage::Authorized)
+                    || !constant_time_eq(&receiver.proof, &key)
+                {
+                    return None;
+                }
+                receiver.stage = Stage::Submitting;
+                closed = job.closed.clone();
+                Some(job.browser.clone())
+            })
+        } else {
+            session.clone()
         };
-        let Some(session) = session else {
+        let Some(owner) = owner else {
             return response(StatusCode::UNAUTHORIZED, "授权已失效，请重新登录");
         };
-        let Ok(Some(state)) = self.snapshot().await else {
-            return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
-        };
-        if submission.host_id != self.manager.host_id || state.instance != submission.instance {
-            return response(StatusCode::CONFLICT, "主机或后台实例已变化，请重新登录");
+        let reply = async {
+            let Ok(Some(state)) = self.snapshot().await else {
+                return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
+            };
+            if submission.host_id != self.manager.host_id || state.instance != submission.instance {
+                return response(StatusCode::CONFLICT, "主机或后台实例已变化，请重新登录");
+            }
+            let authority = format!("127.0.0.1:{}", submission.port);
+            let desktop = session.as_ref().unwrap_or(&owner);
+            tokio::select! {
+                biased;
+                _=closed.cancelled()=>expired(),
+                _=owner.ended()=>expired(),
+                _=desktop.ended()=>expired(),
+                reply=self.upstream.callback(&state,&authority,submission.callback)=>reply,
+            }
         }
-        // The browser port identifies the expected Host only. Never dial a supplied address.
-        let authority = format!("127.0.0.1:{}", submission.port);
-        tokio::select! {
-            biased;
-            _ = session.ended() => response(StatusCode::UNAUTHORIZED, "连接已撤销或过期"),
-            reply = self.upstream.callback(&state, &authority, submission.callback) => reply,
+        .await;
+        if let Some(task) = submission.task {
+            let mut jobs = self.handoffs.lock().unwrap();
+            // Only a rejected input leaves DSH waiting. Never replay an uncertain exchange.
+            if reply.status() == StatusCode::BAD_REQUEST {
+                if let Some(receiver) = jobs.get_mut(&task).and_then(|job| job.receiver.as_mut()) {
+                    receiver.stage = Stage::Authorized;
+                }
+            } else {
+                jobs.remove(&task);
+            }
         }
+        reply
     }
+}
+
+fn proof(headers: &header::HeaderMap, session: Option<&Session>) -> Option<String> {
+    if let Some(value) = headers.get(header::AUTHORIZATION) {
+        return Some(digest(value.to_str().ok()?.strip_prefix("Bearer ")?));
+    }
+    session.map(|s| s.key.clone())
 }

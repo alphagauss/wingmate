@@ -846,7 +846,7 @@ struct Gateway {
     auth: Arc<Mutex<Auth>>,
     closed: CancellationToken,
     upstream: proxy::Credentials,
-    handoffs: Mutex<HashMap<Uuid, oauth::Handoff>>,
+    handoffs: Arc<Mutex<HashMap<Uuid, oauth::Handoff>>>,
     host_name: Arc<str>,
     login_workers: Arc<tokio::sync::Semaphore>,
 }
@@ -1253,7 +1253,7 @@ impl Control {
             auth: self.auth.clone(),
             closed: CancellationToken::new(),
             upstream: proxy::Credentials::new(access)?,
-            handoffs: Mutex::default(),
+            handoffs: Arc::default(),
             host_name: self.host_name.clone(),
             login_workers: self.login_workers.clone(),
         }))
@@ -1845,6 +1845,9 @@ impl Gateway {
         if request.method() == Method::POST {
             if path == "/_wingmate/oauth/claim" {
                 return self.claim(request).await;
+            }
+            if path == "/_wingmate/oauth/watch" {
+                return self.watch_oauth(request, session).await;
             }
             if path == "/_wingmate/oauth/callback" {
                 return self.oauth_callback(request, session).await;

@@ -1178,7 +1178,17 @@ window.__ModuleLoader__.load({
 
         const desktop =
           typeof window.__TAURI_INTERNALS__?.invoke === 'function';
-        if (!desktop) ctx.effect(installBrowserLogin, 'Wingmate browser login');
+        ctx.effect(
+          () =>
+            installBrowserLogin((message) =>
+              errorCenter.reportFailure(
+                '无法发起登录',
+                new Error(message),
+                'Wingmate',
+              ),
+            ),
+          'Wingmate browser login',
+        );
         ctx.slots.inject('shell.overlay', () =>
           ctx.slots.register(
             {

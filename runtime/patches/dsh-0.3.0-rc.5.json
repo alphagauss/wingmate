@@ -1,13 +1,73 @@
 [
   {
-    "id": "resolve-wingmate-oauth-origin",
+    "id": "wingmate-login-busy",
+    "package": "@deepseek-ai/dsh-deepseek-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/account/deepseek-account/src/index.ts",
+    "file": "lib/index.js",
+    "sha256": "23f282775261fc30c27c6283245f57a03db6bd2c0916ddc6dda2828e4c689742",
+    "before": "].includes(this.attempt.view.phase)) return this.getState();",
+    "after": "].includes(this.attempt.view.phase)) return { ...await this.getState(), attempt: null };"
+  },
+  {
+    "id": "wingmate-login-racing-start",
+    "package": "@deepseek-ai/dsh-deepseek-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/account/deepseek-account/src/index.ts",
+    "file": "lib/index.js",
+    "sha256": "270d2bce4c9c1145f7daf7f80a0d57bcfd44ae2c3800893fc5c80c0f62613c10",
+    "before": "if (this.attempt !== previous) return this.getState();",
+    "after": "if (this.attempt !== previous) return { ...await this.getState(), attempt: null };"
+  },
+  {
+    "id": "wingmate-login-dismiss",
     "package": "@deepseek-ai/dsh-client-ui-settings-account",
     "version": "0.3.0-rc.5",
     "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
     "file": "lib/client.js",
     "sha256": "b97a0415e5e5ef345018d45c9bcdd92a58fcdf9dd4dcc12048c0b815e90a45c0",
-    "before": "desktop&&transport?.streamBaseUrl!==void 0?new URL(transport.streamBaseUrl).origin:window.location.origin,desktop?`desktop`:`web`);if(!result.ok)throw new Error(`account start failed`);return result.value};try{if(desktop)await request();else await browser.start(request,()=>snapshot.view)}catch(error){publish({...snapshot,loginFailed:true});throw error}},async cancel(id){if(!(await ctx.remote.account.cancelSignIn(id)).ok)throw new Error(`account cancel failed`)}",
-    "after": "desktop&&transport?.streamBaseUrl!==void 0?new URL(transport.streamBaseUrl).origin:(await globalThis.__WINGMATE_OAUTH__?.(false,browser.popup)??window.location.origin),desktop?`desktop`:`web`);if(!result.ok)throw new Error(`account start failed`);return result.value};try{if(desktop)await request();else await browser.start(request,()=>snapshot.view)}catch(error){globalThis.__WINGMATE_OAUTH__?.(true);publish({...snapshot,loginFailed:true});throw error}},async cancel(id){if(!(await ctx.remote.account.cancelSignIn(id)).ok)throw new Error(`account cancel failed`);globalThis.__WINGMATE_OAUTH__?.(true)}"
+    "before": "showLogin(visible){publish(",
+    "after": "showLogin(visible){if(!visible)globalThis.__WINGMATE_LOGIN__?.dismiss();publish("
+  },
+  {
+    "id": "wingmate-login-observe",
+    "package": "@deepseek-ai/dsh-client-ui-settings-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
+    "file": "lib/client.js",
+    "sha256": "0a55a6317e15fbe23d051fbcd0238b76f67cd1fdbd0d049774bcf8bb607f4da5",
+    "before": "browser.update(view);",
+    "after": "browser.update(view);globalThis.__WINGMATE_LOGIN__?.update(view.attempt);"
+  },
+  {
+    "id": "wingmate-login-origin",
+    "package": "@deepseek-ai/dsh-client-ui-settings-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
+    "file": "lib/client.js",
+    "sha256": "674ac1f00cbbb22f8ce9a6b7e51d72ebf657f116469e2d007d4e1d88f729c4bb",
+    "before": "const request=async()=>{const result=await ctx.remote.account.startSignIn(",
+    "after": "const request=async(origin)=>{const result=await ctx.remote.account.startSignIn("
+  },
+  {
+    "id": "wingmate-login-loopback",
+    "package": "@deepseek-ai/dsh-client-ui-settings-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
+    "file": "lib/client.js",
+    "sha256": "e52bc66f32c2aafc719b77327a6f842c4a1f51aa873ba3a7dbffd6e47c1a0cce",
+    "before": "new URL(transport.streamBaseUrl).origin:window.location.origin,desktop?",
+    "after": "new URL(transport.streamBaseUrl).origin:origin??window.location.origin,desktop?"
+  },
+  {
+    "id": "wingmate-login-start",
+    "package": "@deepseek-ai/dsh-client-ui-settings-account",
+    "version": "0.3.0-rc.5",
+    "source": "https://github.com/deepseek-ai/deepseek-harness/blob/42235f1263a2e7bd2e07617d27f498dcbb77a261/packages/client/ui-settings-account/src/client/index.ts",
+    "file": "lib/client.js",
+    "sha256": "256edf93c1942063bb3894e4001f3ea985f9e0f038bba7726e8fcd505c826ba2",
+    "before": "else await browser.start(request,()=>snapshot.view)",
+    "after": "else if(globalThis.__WINGMATE_LOGIN__){if(!await globalThis.__WINGMATE_LOGIN__.start(browser,request,()=>snapshot.view,id=>ctx.remote.account.cancelSignIn(id)))publish({...snapshot,loginVisible:false})}else await browser.start(request,()=>snapshot.view)"
   },
   {
     "id": "render-registered-plugin-detail-while-loading-inventory",

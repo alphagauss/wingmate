@@ -1575,6 +1575,25 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
     );
     assert_eq!(poll()?.json::<Value>()?["port"], 52681);
     assert_eq!(poll()?.status(), 410);
+    assert_eq!(send(&browser, json!({"action":"start"}))?.status(), 409);
+    let watch = || {
+        http.post(format!("{origin}/_wingmate/oauth/watch"))
+            .header("Origin", &origin)
+            .header("Cookie", &desktop)
+            .body(task.as_str().unwrap().to_string())
+            .send()
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        let waiting = scope.spawn(watch);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished());
+        assert_eq!(
+            send(&browser, json!({"action":"cancel","task":task}))?.status(),
+            204
+        );
+        assert_eq!(waiting.join().unwrap()?.status(), 410);
+        Ok(())
+    })?;
 
     let claim = |task: &Value| {
         http.post(format!("{origin}/_wingmate/oauth/claim"))
@@ -1588,17 +1607,17 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
     let ticket: Value = claim(task)?.error_for_status()?.json()?;
     assert_eq!(claim(task)?.status(), 410);
     let permit = ticket["permit"].as_str().unwrap();
-    let complete = |key: &str, port: u16| {
+    let complete = |key: &str, port: u16, state: &str| {
         http.post(format!("{origin}/_wingmate/oauth/callback"))
             .header("Origin", &origin)
             .bearer_auth(key)
             .json(
                 &json!({"host_id":status.host_id,"instance":instance,"task":task,"port":port,
-            "callback":{"code":"52681","state":"test+state"}}),
+            "callback":{"code":"52681","state":state}}),
             )
             .send()
     };
-    assert_eq!(complete(permit, 52681)?.status(), 401);
+    assert_eq!(complete(permit, 52681, "test+state")?.status(), 401);
     assert_eq!(
         http.get(format!("{origin}/_wingmate/status"))
             .bearer_auth(permit)
@@ -1612,10 +1631,11 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
         verify(ticket["code"].as_str().unwrap())?.json::<Value>()?["port"],
         52681
     );
-    assert_eq!(complete("wrong", 52681)?.status(), 401);
-    assert_eq!(complete(permit, 52682)?.status(), 401);
-    assert_eq!(complete(permit, 52681)?.status(), 302);
-    assert_eq!(complete(permit, 52681)?.status(), 401);
+    assert_eq!(complete("wrong", 52681, "test+state")?.status(), 401);
+    assert_eq!(complete(permit, 52682, "test+state")?.status(), 401);
+    assert_eq!(complete(permit, 52681, "wrong-state")?.status(), 400);
+    assert_eq!(complete(permit, 52681, "test+state")?.status(), 302);
+    assert_eq!(complete(permit, 52681, "test+state")?.status(), 401);
     let task = &begin()?["task"];
     assert_eq!(claim(task)?.status(), 200);
     for expected in [200, 200, 200, 200, 410] {

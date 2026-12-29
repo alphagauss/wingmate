@@ -63,6 +63,26 @@ struct Target {
 }
 
 impl Target {
+    async fn wait_for_end(&self) {
+        let Some(task) = self.task else {
+            return std::future::pending().await;
+        };
+        loop {
+            let reply = self
+                .client
+                .post(format!("{}/_wingmate/oauth/watch", self.origin))
+                .header(header::ORIGIN, &self.origin)
+                .header(&self.credential.0, &self.credential.1)
+                .timeout(Duration::from_secs(35))
+                .body(task.to_string())
+                .send()
+                .await;
+            if !reply.is_ok_and(|r| r.status() == StatusCode::NO_CONTENT) {
+                return;
+            }
+        }
+    }
+
     async fn submit(&self, port: u16, callback: Callback) -> Response<Full<Bytes>> {
         let result = self
             .client
@@ -115,8 +135,15 @@ impl Listener {
         tokio::spawn(async move {
             let done = CancellationToken::new();
             let serve = async {
+                let end = target.wait_for_end();
+                tokio::pin!(end);
                 while !done.is_cancelled() {
-                    let Ok((stream, _)) = socket.accept().await else {
+                    // Do not interrupt a callback while flushing the final browser redirect.
+                    let accepted = tokio::select! {
+                        _=&mut end=>break,
+                        result=socket.accept()=>result,
+                    };
+                    let Ok((stream, _)) = accepted else {
                         break;
                     };
                     let (target, done) = (&target, &done);
@@ -297,15 +324,16 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         return temporary(view, request, http).await;
     }
     let name = routes::cookie_name(&url);
-    let target = paired_target(view, url, host_id, name).await?;
+    let mut target = paired_target(view, url, host_id, name).await?;
+    target.task = Some(request.task);
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let connect = http
         .post(format!("{}/_wingmate/oauth/handoff", request.origin))
         .header(header::ORIGIN, &request.origin)
         .header(header::COOKIE, &target.credential.1);
-    let listener = Listener::start(target).await?;
     let response = connect
         .json(&serde_json::json!({
-            "action":"connect","task":request.task,"port":listener.port,"instance":listener.instance
+            "action":"connect","task":request.task,"port":socket.local_addr()?.port(),"instance":target.instance
         }))
         .send()
         .await
@@ -314,6 +342,7 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         response.status() == StatusCode::NO_CONTENT,
         "登录请求已失效，请返回浏览器重试"
     );
+    let listener = Listener::listen(socket, target)?;
     listener.cancel.cancelled().await;
     Ok(())
 }

@@ -16,13 +16,39 @@ async function smokeRuntime(runtime, work, env) {
     ),
     'utf8',
   );
-  assert.match(account, /__WINGMATE_OAUTH__/);
+  assert.match(account, /__WINGMATE_LOGIN__/);
   const web = await readFile(
     join(runtime, 'plugins/wingmate-web/dist/client.js'),
     'utf8',
   );
   assert.match(web, /_wingmate\/oauth\/handoff/);
-  checks.push('账号入口与预装工作台均包含浏览器授权适配');
+  const { DeepSeekAccount } = await import(
+    pathToFileURL(
+      join(
+        runtime,
+        'node_modules/@deepseek-ai/dsh-deepseek-account/lib/index.js',
+      ),
+    )
+  );
+  // Exercise the installed guard without contacting Platform or reading user credentials.
+  const active = { view: { phase: 'waiting-browser', id: 'other' } };
+  const host = {
+    attempt: active,
+    getState: async () => ({ attempt: active.view }),
+  };
+  const start = () =>
+    DeepSeekAccount.prototype.startSignIn.call(
+      host,
+      {},
+      'http://127.0.0.1:52681',
+      'web',
+    );
+  assert.equal((await start()).attempt, null);
+  host.attempt = { view: { phase: 'cancelled' }, done: Promise.resolve() };
+  const racing = start();
+  host.attempt = active;
+  assert.equal((await racing).attempt, null);
+  checks.push('账号入口与网页插件已适配，重复和并发登录不会接管已有授权');
   const backend = join(runtime, 'plugins/wingmate-backends');
   const manifest = JSON.parse(
     await readFile(join(backend, 'package.json'), 'utf8'),
