@@ -1813,6 +1813,21 @@ impl Gateway {
                 Bytes::from_static(include_bytes!("../../../src-tauri/icons/logo.svg")),
             );
         }
+        if self.access == Access::Local
+            && request.method() == Method::GET
+            && path == "/oauth/callback"
+            && !headers.contains_key(header::UPGRADE)
+        {
+            let Ok(callback) =
+                serde_urlencoded::from_str::<proxy::Callback>(query.unwrap_or_default())
+            else {
+                return response(StatusCode::BAD_REQUEST, "授权回调无效");
+            };
+            let Ok(Some(state)) = self.snapshot().await else {
+                return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
+            };
+            return self.upstream.callback(&state, authority, callback).await;
+        }
         let session = request_cookie(headers, &self.cookie)
             .and_then(|token| {
                 self.auth
@@ -1919,9 +1934,7 @@ impl Gateway {
                 _ => response(StatusCode::NOT_FOUND, ""),
             };
         }
-        let manager = self.manager.clone();
-        let snapshot = tokio::task::spawn_blocking(move || manager.business_status()).await;
-        let Ok(Ok(snapshot)) = snapshot else {
+        let Ok(snapshot) = self.snapshot().await else {
             return response(StatusCode::BAD_GATEWAY, "无法读取业务后台状态");
         };
         if path == "/_wingmate/status" {
@@ -1941,6 +1954,11 @@ impl Gateway {
             return recovery();
         }
         response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪")
+    }
+
+    async fn snapshot(&self) -> Result<Option<engine::Snapshot>> {
+        let manager = self.manager.clone();
+        tokio::task::spawn_blocking(move || manager.business_status()).await?
     }
 
     async fn share(&self, request: Request<Incoming>, session: Session) -> Response<Body> {

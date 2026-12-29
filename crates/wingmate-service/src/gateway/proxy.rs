@@ -12,6 +12,12 @@ use std::{io::Write, time::Duration};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Callback {
+    code: String,
+    state: String,
+}
+
 pub(super) struct Credentials {
     access: Access,
     client: reqwest::Client,
@@ -50,6 +56,58 @@ impl Credentials {
         let cookie: header::HeaderValue = cookie.parse()?;
         *cached = Some((instance.to_owned(), cookie.clone()));
         Ok(cookie)
+    }
+
+    // DSH verifies the browser's exact authority before routing or authenticating.
+    // Build a fresh request so neither side's session nor the bootstrap token crosses this boundary.
+    pub(super) async fn callback(
+        &self,
+        state: &Snapshot,
+        authority: &str,
+        callback: Callback,
+    ) -> Response<Body> {
+        if callback.code.is_empty() || callback.state.is_empty() {
+            return response(StatusCode::BAD_REQUEST, "授权回调无效");
+        }
+        let Some(url) = state
+            .url
+            .as_deref()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .and_then(|url| url.join("/oauth/callback").ok())
+        else {
+            return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
+        };
+        let Ok(reply) = self
+            .client
+            .get(url)
+            .header(header::HOST, authority)
+            .query(&callback)
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await
+        else {
+            return response(StatusCode::BAD_GATEWAY, "无法连接业务后台，请重试");
+        };
+        match reply.status() {
+            StatusCode::FOUND => {
+                let location = reply.headers().get(header::LOCATION).filter(|value| {
+                    value.to_str().is_ok_and(|s| {
+                        s.split('?').next() == Some("https://platform.deepseek.com/dsh/authorized")
+                    })
+                });
+                let Some(location) = location else {
+                    return response(StatusCode::BAD_GATEWAY, "授权跳转地址无效");
+                };
+                let mut result = response(StatusCode::FOUND, "");
+                result
+                    .headers_mut()
+                    .insert(header::LOCATION, location.clone());
+                result
+            }
+            StatusCode::NO_CONTENT => response(StatusCode::NO_CONTENT, ""),
+            StatusCode::BAD_REQUEST => response(StatusCode::BAD_REQUEST, "授权回调无效"),
+            _ => response(StatusCode::GONE, "授权未完成，请返回工作台重新登录"),
+        }
     }
 
     pub(super) async fn forward(

@@ -898,6 +898,18 @@ const server = createServer(async (request, response) => {
     response.end();
     return;
   }
+  if (request.url.startsWith('/oauth/callback?')) {
+    const params = new URL(request.url, 'http://localhost').searchParams;
+    if (request.method !== 'GET' || request.headers.host !== '127.0.0.1:' + params.get('code')
+      || params.get('state') !== 'test+state' || request.headers.cookie || request.headers.authorization
+      || Object.keys(request.headers).some(key => key.includes('forwarded'))) {
+      response.writeHead(400).end();
+      return;
+    }
+    response.writeHead(302, { location: 'https://platform.deepseek.com/dsh/authorized?result=test',
+      'set-cookie': 'secret=test' }).end();
+    return;
+  }
   if (request.headers.cookie !== 'dsh_test=owner') {
     response.writeHead(401).end();
     return;
@@ -1246,6 +1258,66 @@ fn gateway_pairs_proxies_and_revokes_without_exposing_upstream_credentials() -> 
     assert_eq!(restarted["phase"], "running");
     assert_ne!(restarted["instance"], recovered["instance"]);
     assert!(restarted["dsh_origin"].is_null());
+    let callback = format!("/oauth/callback?code={}&state=test%2Bstate", address.port());
+    let redirect = client
+        .get(format!("{local}{callback}"))
+        .header("sec-fetch-site", "cross-site")
+        .header("sec-fetch-mode", "navigate")
+        .header("authorization", "Bearer test")
+        .header("x-forwarded-host", "example.org")
+        .header("forwarded", "test")
+        .send()?;
+    assert_eq!(redirect.status(), 302);
+    assert_eq!(
+        redirect.headers()["location"],
+        "https://platform.deepseek.com/dsh/authorized?result=test"
+    );
+    assert_eq!(redirect.headers()["cache-control"], "no-store");
+    assert!(!redirect.headers().contains_key("set-cookie"));
+    assert_eq!(
+        client
+            .get(format!("{local}{callback}"))
+            .header("cookie", &local_cookie)
+            .send()?
+            .status(),
+        302
+    );
+    assert_eq!(client.get(url(&callback)).send()?.status(), 401);
+    assert_eq!(
+        client.post(format!("{local}{callback}")).send()?.status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(format!("{local}{callback}"))
+            .header("upgrade", "websocket")
+            .send()?
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(format!("{local}{callback}"))
+            .header("sec-fetch-site", "cross-site")
+            .header("sec-fetch-mode", "cors")
+            .send()?
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .get(format!("{local}/oauth/callback/"))
+            .send()?
+            .status(),
+        401
+    );
+    assert_eq!(
+        client
+            .get(format!("{local}{callback}&code=bad"))
+            .send()?
+            .status(),
+        400
+    );
     let root = client
         .post(url("/"))
         .header("Cookie", cookie)
