@@ -679,6 +679,17 @@ try {
   assert.equal(startResponse.status, 200);
   const remoteStarted = await startResponse.json();
   assert.equal(remoteStarted.phase, 'running');
+  assert.equal(remoteStarted.oauth_callback, true);
+  const orphan = await fetch(
+    gateway + '/oauth/callback?code=unused&state=unused',
+    {
+      redirect: 'manual',
+    },
+  );
+  assert.equal(orphan.status, 410);
+  assert.equal(orphan.headers.get('cache-control'), 'no-store');
+  assert.equal(orphan.headers.has('set-cookie'), false);
+  checks.push('未发起授权的本机回调不会获得工作台会话或页面');
   assert.equal((await cli('status')).runtime_revision, a.runtime_revision);
   assert.equal((await manage('stop', restarted.instance)).status, 409);
   const sharedPage = await remote('/');

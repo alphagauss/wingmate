@@ -43,6 +43,12 @@ export function installBrowserLogin() {
           <p class="wm-subtitle" role="status">在 Wingmate 中确认目标主机。登录后，凭据会保存在该主机上。</p>
           <strong class="wm-detail"></strong>
         </div>
+        <form class="wm-form" hidden>
+          <label class="wm-label" for="code">本机 Wingmate 显示的 6 位核对码</label>
+          <input id="code" class="wm-input wm-input-otp" inputmode="numeric" autocomplete="off" pattern="[0-9]{6}" maxlength="6" required>
+          <p role="alert" class="wm-alert"></p>
+          <button class="wm-btn wm-btn-primary wm-btn-block">继续登录</button>
+        </form>
         <a class="wm-btn wm-btn-primary wm-btn-block">打开 Wingmate</a>
         <a class="wm-btn wm-btn-block" target="_blank" rel="noopener noreferrer" href="https://github.com/alphagauss/wingmate/releases/latest">下载 Wingmate</a>
       </main>`;
@@ -56,8 +62,29 @@ export function installBrowserLogin() {
         '?origin=' +
         encodeURIComponent(location.origin);
       open.click();
+      let code;
+      const form = doc.querySelector('form');
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        code = doc.querySelector('input').value;
+        form.querySelector('button').disabled = true;
+      };
       while (!popup.closed && current === popup) {
-        const result = await handoff('poll', { task });
+        const submitted = code;
+        code = undefined;
+        const result = await handoff('poll', { task, code: submitted });
+        if (result?.verify && !popup.closed) {
+          if (form.hidden) {
+            form.hidden = false;
+            open.hidden = true;
+            doc.querySelector('input').focus();
+          }
+          if (result.incorrect) {
+            form.querySelector('button').disabled = false;
+            form.querySelector('[role="alert"]').textContent =
+              '核对码不正确，请重新输入';
+          }
+        }
         if (result?.port && !popup.closed && current === popup) {
           delivered = true;
           return 'http://127.0.0.1:' + result.port;

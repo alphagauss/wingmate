@@ -1575,6 +1575,71 @@ fn browser_handoff_is_bound_to_session_and_business() -> Result<()> {
     );
     assert_eq!(poll()?.json::<Value>()?["port"], 52681);
     assert_eq!(poll()?.status(), 410);
+
+    let claim = |task: &Value| {
+        http.post(format!("{origin}/_wingmate/oauth/claim"))
+            .header("Origin", &origin)
+            .header("x-wingmate-host-id", status.host_id.to_string())
+            .json(&json!({"task":task,"port":52681}))
+            .send()
+    };
+    let job = begin()?;
+    let task = &job["task"];
+    let ticket: Value = claim(task)?.error_for_status()?.json()?;
+    assert_eq!(claim(task)?.status(), 410);
+    let permit = ticket["permit"].as_str().unwrap();
+    let complete = |key: &str, port: u16| {
+        http.post(format!("{origin}/_wingmate/oauth/callback"))
+            .header("Origin", &origin)
+            .bearer_auth(key)
+            .json(
+                &json!({"host_id":status.host_id,"instance":instance,"task":task,"port":port,
+            "callback":{"code":"52681","state":"test+state"}}),
+            )
+            .send()
+    };
+    assert_eq!(complete(permit, 52681)?.status(), 401);
+    assert_eq!(
+        http.get(format!("{origin}/_wingmate/status"))
+            .bearer_auth(permit)
+            .send()?
+            .status(),
+        401
+    );
+    let verify = |code: &str| send(&browser, json!({"action":"poll","task":task,"code":code}));
+    assert_eq!(verify("wrong")?.json::<Value>()?["incorrect"], true);
+    assert_eq!(
+        verify(ticket["code"].as_str().unwrap())?.json::<Value>()?["port"],
+        52681
+    );
+    assert_eq!(complete("wrong", 52681)?.status(), 401);
+    assert_eq!(complete(permit, 52682)?.status(), 401);
+    assert_eq!(complete(permit, 52681)?.status(), 302);
+    assert_eq!(complete(permit, 52681)?.status(), 401);
+    let task = &begin()?["task"];
+    assert_eq!(claim(task)?.status(), 200);
+    for expected in [200, 200, 200, 200, 410] {
+        let wrong = json!({"action":"poll","task":task,"code":"wrong"});
+        assert_eq!(send(&browser, wrong)?.status(), expected);
+    }
+    assert_eq!(claim(task)?.status(), 410);
+    let task = &begin()?["task"];
+    assert_eq!(
+        send(&browser, json!({"action":"cancel","task":task}))?.status(),
+        204
+    );
+    assert_eq!(claim(task)?.status(), 410);
+    assert_eq!(share(Status)?.devices.len(), 2);
+    let task = &begin()?["task"];
+    assert_eq!(
+        http.post(format!("{origin}/_wingmate/logout"))
+            .header("Cookie", &browser)
+            .header("Origin", &origin)
+            .send()?
+            .status(),
+        204
+    );
+    assert_eq!(claim(task)?.status(), 410);
     Ok(())
 }
 

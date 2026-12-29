@@ -58,7 +58,8 @@ struct Target {
     origin: String,
     host_id: String,
     instance: String,
-    cookie: String,
+    credential: (header::HeaderName, String),
+    task: Option<uuid::Uuid>,
 }
 
 impl Target {
@@ -67,11 +68,11 @@ impl Target {
             .client
             .post(format!("{}/_wingmate/oauth/callback", self.origin))
             .header(header::ORIGIN, &self.origin)
-            .header(header::COOKIE, &self.cookie)
+            .header(&self.credential.0, &self.credential.1)
             .timeout(Duration::from_secs(65))
             .json(&serde_json::json!({
                 "host_id": self.host_id, "instance": self.instance,
-                "port": port, "callback": callback
+                "port": port, "callback": callback, "task": self.task
             }))
             .send()
             .await;
@@ -100,6 +101,10 @@ impl Target {
 impl Listener {
     async fn start(target: Target) -> Result<Self> {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        Self::listen(socket, target)
+    }
+
+    fn listen(socket: TcpListener, target: Target) -> Result<Self> {
         let port = socket.local_addr()?.port();
         let cancel = CancellationToken::new();
         let listener = Self {
@@ -225,7 +230,8 @@ async fn paired_target(
         origin,
         host_id,
         instance: status.instance,
-        cookie,
+        credential: (header::COOKIE, cookie),
+        task: None,
     })
 }
 
@@ -258,10 +264,14 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         "登录仅支持局域网或 HTTPS 入口"
     );
     let host_id = request.host.to_string();
-    let known = read_history(&desktop.home)?.iter().any(|entry| {
-        entry.host_id == host_id && entry.origins().any(|origin| origin == request.origin)
-    });
-    anyhow::ensure!(known, "请先在桌面连接该主机，然后重新登录");
+    let history = read_history(&desktop.home)?;
+    let known = history
+        .iter()
+        .find(|entry| entry.origins().any(|origin| origin == request.origin));
+    anyhow::ensure!(
+        known.is_none_or(|entry| entry.host_id == host_id),
+        HOST_CHANGED
+    );
     if !message(
         view,
         &format!(
@@ -279,16 +289,19 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         .await
         .context("无法确认目标主机")?;
     anyhow::ensure!(identity.host_id == host_id, "主机身份已变化，请重新连接");
-    let paired = web_session(view, desktop, &http, &url, &identity, None)
-        .await
-        .map_err(|_| anyhow::anyhow!("无法验证配对状态"))?;
-    anyhow::ensure!(paired, "请先在桌面连接该主机，然后重新登录");
+    let paired = known.is_some()
+        && web_session(view, desktop, &http, &url, &identity, None)
+            .await
+            .map_err(|_| anyhow::anyhow!("无法验证配对状态"))?;
+    if !paired {
+        return temporary(view, request, http).await;
+    }
     let name = routes::cookie_name(&url);
     let target = paired_target(view, url, host_id, name).await?;
     let connect = http
         .post(format!("{}/_wingmate/oauth/handoff", request.origin))
         .header(header::ORIGIN, &request.origin)
-        .header(header::COOKIE, &target.cookie);
+        .header(header::COOKIE, &target.credential.1);
     let listener = Listener::start(target).await?;
     let response = connect
         .json(&serde_json::json!({
@@ -301,6 +314,55 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         response.status() == StatusCode::NO_CONTENT,
         "登录请求已失效，请返回浏览器重试"
     );
+    listener.cancel.cancelled().await;
+    Ok(())
+}
+
+async fn temporary(view: &Webview, request: Authorization, http: reqwest::Client) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Claim {
+        code: String,
+        permit: uuid::Uuid,
+        instance: String,
+    }
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let host_id = request.host.to_string();
+    let claim = http
+        .post(format!("{}/_wingmate/oauth/claim", request.origin))
+        .header(header::ORIGIN, &request.origin)
+        .header("x-wingmate-host-id", &host_id)
+        .json(&serde_json::json!({"task":request.task,"port":socket.local_addr()?.port()}))
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|_| anyhow::anyhow!("临时登录请求已失效，请返回浏览器重试"))?
+        .json::<Claim>()
+        .await
+        .map_err(|_| anyhow::anyhow!("临时登录响应无效"))?;
+    anyhow::ensure!(
+        claim.code.len() == 6 && claim.code.bytes().all(|b| b.is_ascii_digit()),
+        "核对码无效"
+    );
+    let listener = Listener::listen(
+        socket,
+        Target {
+            client: http,
+            origin: request.origin.clone(),
+            host_id,
+            instance: claim.instance,
+            credential: (header::AUTHORIZATION, format!("Bearer {}", claim.permit)),
+            task: Some(request.task),
+        },
+    )?;
+    message(
+        view,
+        &format!(
+            "请在 {} 的登录窗口中输入核对码\n\n{}\n\n仅用于本次登录，不会配对设备。",
+            request.origin, claim.code
+        ),
+        false,
+    )
+    .await;
     listener.cancel.cancelled().await;
     Ok(())
 }
@@ -369,7 +431,8 @@ mod tests {
             origin: origin.clone(),
             host_id: "host".into(),
             instance: "instance".into(),
-            cookie: "session=test".into(),
+            credential: (header::COOKIE, "session=test".into()),
+            task: None,
         };
         let listener = Listener::start(target()).await.unwrap();
         let port = listener.port;
@@ -383,7 +446,7 @@ mod tests {
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(
                     body,
-                    serde_json::json!({"host_id":"host","instance":"instance","port":port,"callback":{"code":"a+b","state":"ok"}})
+                    serde_json::json!({"host_id":"host","instance":"instance","port":port,"callback":{"code":"a+b","state":"ok"},"task":null})
                 );
                 Ok::<_, Infallible>(
                     Response::builder()

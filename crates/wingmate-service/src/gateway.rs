@@ -1842,6 +1842,14 @@ impl Gateway {
                     .cloned()
             })
             .filter(Session::active);
+        if request.method() == Method::POST {
+            if path == "/_wingmate/oauth/claim" {
+                return self.claim(request).await;
+            }
+            if path == "/_wingmate/oauth/callback" {
+                return self.oauth_callback(request, session).await;
+            }
+        }
         if request.method() == Method::GET && path == "/_wingmate/session" {
             return if session.is_some() {
                 self.session_status()
@@ -1923,9 +1931,6 @@ impl Gateway {
                     Bytes::from_static(include_bytes!("../../../apps/launcher/home.js")),
                 ),
                 (&Method::POST, "/_wingmate/oauth/handoff") => self.handoff(request, session).await,
-                (&Method::POST, "/_wingmate/oauth/callback") => {
-                    self.oauth_callback(request, session).await
-                }
                 (&Method::POST, "/_wingmate/manage") => self.manage(request, session).await,
                 (&Method::GET, "/_wingmate/update") => {
                     match crate::update::view(&self.manager.home) {
@@ -2122,39 +2127,6 @@ impl Gateway {
         let mut reply = response(StatusCode::NO_CONTENT, "");
         self.session_cookie(&mut reply, "", 0);
         reply
-    }
-
-    async fn oauth_callback(&self, request: Request<Incoming>, session: Session) -> Response<Body> {
-        #[derive(Deserialize)]
-        struct Submission {
-            host_id: Uuid,
-            instance: String,
-            port: std::num::NonZeroU16,
-            callback: proxy::Callback,
-        }
-
-        if !request.headers().contains_key(header::ORIGIN) {
-            return response(StatusCode::FORBIDDEN, "不接受此来源的请求");
-        }
-        let Some(submission) = bounded(request.into_body(), 16384)
-            .await
-            .and_then(|bytes| serde_json::from_slice::<Submission>(&bytes).ok())
-        else {
-            return response(StatusCode::BAD_REQUEST, "授权回调无效");
-        };
-        let Ok(Some(state)) = self.snapshot().await else {
-            return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
-        };
-        if submission.host_id != self.manager.host_id || state.instance != submission.instance {
-            return response(StatusCode::CONFLICT, "主机或后台实例已变化，请重新登录");
-        }
-        // The browser port identifies the expected Host only. Never dial a supplied address.
-        let authority = format!("127.0.0.1:{}", submission.port);
-        tokio::select! {
-            biased;
-            _ = session.ended() => response(StatusCode::UNAUTHORIZED, "连接已撤销或过期"),
-            reply = self.upstream.callback(&state, &authority, submission.callback) => reply,
-        }
     }
 
     async fn manage(&self, request: Request<Incoming>, session: Session) -> Response<Body> {

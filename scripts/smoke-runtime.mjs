@@ -9,6 +9,20 @@ import { pathToFileURL } from 'node:url';
 async function smokeRuntime(runtime, work, env) {
   const require = createRequire(join(runtime, 'package.json'));
   const checks = [];
+  const account = await readFile(
+    join(
+      runtime,
+      'node_modules/@deepseek-ai/dsh-client-ui-settings-account/lib/client.js',
+    ),
+    'utf8',
+  );
+  assert.match(account, /__WINGMATE_OAUTH__/);
+  const web = await readFile(
+    join(runtime, 'plugins/wingmate-web/dist/client.js'),
+    'utf8',
+  );
+  assert.match(web, /_wingmate\/oauth\/handoff/);
+  checks.push('账号入口与预装工作台均包含浏览器授权适配');
   const backend = join(runtime, 'plugins/wingmate-backends');
   const manifest = JSON.parse(
     await readFile(join(backend, 'package.json'), 'utf8'),
