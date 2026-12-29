@@ -4,7 +4,7 @@ use tauri::{ipc::CapabilityBuilder, AppHandle, Manager, Url, Webview, WebviewWin
 use tokio::sync::{Mutex, MutexGuard};
 use wingmate_launcher::{
     errors::ErrorInfo,
-    integration::{dsh_command as cli, login_startup as startup},
+    integration::{dsh_command as cli, login_startup as startup, protocol},
 };
 
 const DEFAULT_PICKER_TITLE: &str = "选择工作区目录";
@@ -178,7 +178,7 @@ pub(super) async fn browser_protocol(
     desktop: tauri::State<'_, Arc<Desktop>>,
     instance: String,
     enabled: Option<bool>,
-) -> Result<serde_json::Value, ErrorInfo> {
+) -> Result<protocol::Status, ErrorInfo> {
     let url = desktop.main_url(&webview)?;
     desktop
         .connection
@@ -186,12 +186,10 @@ pub(super) async fn browser_protocol(
         .unwrap()
         .connected_workspace(&url, &instance)?;
     let home = desktop.home.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        wingmate_launcher::integration::protocol::configure(&home, enabled)
-    })
-    .await
-    .map_err(|_| ErrorInfo::new("desktop_error", "浏览器唤起设置失败"))?
-    .map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
+    tauri::async_runtime::spawn_blocking(move || protocol::configure(&home, enabled))
+        .await
+        .map_err(|_| ErrorInfo::new("desktop_error", "浏览器唤起设置失败"))?
+        .map_err(|error| ErrorInfo::from_error(&error, "desktop_error"))
 }
 
 #[tauri::command]

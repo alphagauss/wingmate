@@ -252,20 +252,22 @@ async fn paired_target(
     })
 }
 
-pub(in crate::desktop) fn open_link(app: &AppHandle, link: &str) {
-    let desktop = app.state::<Arc<Desktop>>().inner().clone();
-    if !protocol::enabled(&desktop.home) {
-        return;
-    }
-    let Some(request) = protocol::parse(link) else {
-        return;
-    };
-    let Some(view) = app.get_webview(&desktop.window_label) else {
-        return;
-    };
+pub(in crate::desktop) fn open_link(app: &AppHandle, link: String, standalone: bool) {
+    let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = accept(&view, &desktop, request).await {
-            message(&view, &error.to_string(), false).await;
+        let desktop = app.state::<Arc<Desktop>>();
+        if protocol::enabled(&desktop.home) {
+            if let (Some(view), Some(request)) = (
+                app.get_webview(&desktop.window_label),
+                protocol::parse(&link),
+            ) {
+                if let Err(error) = accept(&view, &desktop, request).await {
+                    message(&view, &error.to_string(), false).await;
+                }
+            }
+        }
+        if standalone {
+            app.exit(0);
         }
     });
 }
@@ -396,8 +398,11 @@ async fn message(view: &Webview, text: &str, confirm: bool) -> bool {
     } else {
         MessageButtons::Ok
     };
-    AsyncMessageDialog::new()
-        .set_parent(&view.window())
+    let mut dialog = AsyncMessageDialog::new();
+    if view.window().is_visible().unwrap_or(false) {
+        dialog = dialog.set_parent(&view.window());
+    }
+    dialog
         .set_title("登录 DeepSeek")
         .set_description(text)
         .set_buttons(buttons)
@@ -416,8 +421,11 @@ async fn message(view: &Webview, text: &str, confirm: bool) -> bool {
         let Ok(parent) = window.gtk_window() else {
             return;
         };
-        let dialog = gtk::MessageDialog::builder()
-            .transient_for(&parent)
+        let mut builder = gtk::MessageDialog::builder();
+        if parent.is_visible() {
+            builder = builder.transient_for(&parent);
+        }
+        let dialog = builder
             .modal(true)
             .text("登录 DeepSeek")
             .secondary_text(text)

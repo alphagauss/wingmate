@@ -499,6 +499,7 @@ struct Desktop {
     service_revision: String,
     runtime_revision: Option<String>,
     window_label: String,
+    startup_link: Mutex<Option<String>>,
     title: &'static str,
     page: StartupPage,
     connection: Mutex<ConnectionState>,
@@ -705,7 +706,11 @@ pub fn run(home: PathBuf) -> Result<()> {
     let authorization = std::env::var("WINGMATE_AUTHORIZE").ok();
     std::env::remove_var("WINGMATE_AUTHORIZE");
     let desktop_action = std::env::var("WINGMATE_DESKTOP_ACTION").unwrap_or_default();
-    let primary = window_state::PrimaryWindow::claim(&home)?;
+    let primary = if authorization.is_none() {
+        window_state::PrimaryWindow::claim(&home)?
+    } else {
+        None
+    };
     let window_label = if primary.is_some() {
         "main".into()
     } else {
@@ -732,6 +737,7 @@ pub fn run(home: PathBuf) -> Result<()> {
         service_revision,
         runtime_revision,
         window_label,
+        startup_link: Mutex::new(authorization),
         title,
         page: StartupPage::new(dev_url),
         connection: Mutex::new(connection),
@@ -745,6 +751,17 @@ pub fn run(home: PathBuf) -> Result<()> {
         .setup(move |app| {
             #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
             set_dock_icon()?;
+            // The callback helper needs the desktop cookie store, not a local workspace.
+            let startup_link = desktop.startup_link.lock().unwrap().take();
+            if let Some(link) = startup_link {
+                WebviewWindowBuilder::new(app, &desktop.window_label, WebviewUrl::External(Url::parse("about:blank")?))
+                    .visible(false)
+                    .focused(false)
+                    .skip_taskbar(true)
+                    .build()?;
+                remote::oauth::open_link(app.handle(), link, true);
+                return Ok(());
+            }
             // 在初始化 WebView 之前先尝试热启动直连；否则立即并行拉起后台，避免串行等待窗口创建。
             let initial_url = {
                 let mut current = desktop.connection.lock().unwrap();
@@ -854,9 +871,6 @@ pub fn run(home: PathBuf) -> Result<()> {
             titlebar::watch(window.app_handle(), 0);
             titlebar::observe(&window);
             let handle = app.handle().clone();
-            if let Some(link) = authorization {
-                remote::oauth::open_link(&handle, &link);
-            }
             let popup_app = handle.clone();
             window.on_window_event(move |event| match event {
                 tauri::WindowEvent::Focused(focused) => {
@@ -935,18 +949,25 @@ pub fn run(home: PathBuf) -> Result<()> {
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Ready => {
-                    if let Some(window) = app.get_window(&exit_state.window_label) {
+                    if let Some(window) = app.get_window(&exit_state.window_label).filter(|window|window.is_visible().unwrap_or(false)) {
                         let _ = window.set_focus();
                         activate_app();
                     }
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Opened { urls } => {
-                    for url in urls { remote::oauth::open_link(app,url.as_str()); }
+                    if let Some(url) = urls.into_iter().find(|url| url.scheme()=="wingmate") {
+                        if app.get_webview(&exit_state.window_label).is_some() {
+                            remote::oauth::open_link(app,url.to_string(),false);
+                        } else {
+                            // Launch Services may deliver the first URL before Ready/setup.
+                            *exit_state.startup_link.lock().unwrap()=Some(url.to_string());
+                        }
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 tauri::RunEvent::Reopen { .. } => {
-                    if let Some(window) = app.get_window(&exit_state.window_label) {
+                    if let Some(window) = app.get_window(&exit_state.window_label).filter(|window|window.is_visible().unwrap_or(false)) {
                         let _ = window.unminimize();
                         let _ = window.show();
                         let _ = window.set_focus();

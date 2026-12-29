@@ -6,22 +6,9 @@ mod windows;
 pub const SUPPORTED: bool =
     cfg!(any(windows, target_os = "macos", target_os = "linux")) && !crate::IS_DEV;
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Status {
-    registered: bool,
-    enabled: bool,
-    needs_update: bool,
-}
-
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn optional<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
+use super::optional;
+pub use super::Status;
 
 pub fn configure(enabled: Option<bool>) -> anyhow::Result<Status> {
     anyhow::ensure!(SUPPORTED, "登录启动仅适用于支持此功能的发行版");

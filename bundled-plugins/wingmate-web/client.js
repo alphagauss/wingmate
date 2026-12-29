@@ -257,7 +257,8 @@ window.__ModuleLoader__.load({
           ),
         status?.registered &&
           !status.enabled &&
-          h('span', { className: 'wm-muted' }, '此启动项当前未启用'),
+          !status.needsUpdate &&
+          h('span', { className: 'wm-muted' }, '此项当前未启用'),
         h(ErrorNotice, {
           active: Boolean(error),
           identity: error?.id,
@@ -860,6 +861,7 @@ window.__ModuleLoader__.load({
               description:
                 '在远程网页中登录 DeepSeek 时，由本机 Wingmate 接收授权回调',
               configure: bridge.browserProtocol,
+              updateMessage: '浏览器唤起未生效，请重新注册并检查系统默认应用',
               pending,
             }),
           bridge?.dshCommand &&
