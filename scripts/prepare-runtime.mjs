@@ -10,6 +10,7 @@ import {
   writeFile,
   copyFile,
   rename,
+  rm,
   stat,
 } from 'node:fs/promises';
 import { existsSync, createReadStream, createWriteStream } from 'node:fs';
@@ -123,6 +124,7 @@ const cliToolsCache = join(root, 'work/cache/cli-tools');
 const inputs = await toolchainInputs();
 const nodeLock = JSON.parse(inputs[0]);
 const cliToolsLock = JSON.parse(inputs[1]);
+const nodeMajor = String(nodeLock.version).split('.')[0];
 const installFlags = [
   '--omit=dev',
   '--ignore-scripts',
@@ -134,11 +136,12 @@ const dependencyKey = createHash('sha256')
   .update(manifest)
   .update(lock)
   .update(hostTarget)
-  .update(inputs[0])
+  .update(nodeMajor)
   .update(JSON.stringify(installFlags))
   .digest('hex');
-const baseDirName = `dsh-${selected}-${dependencyKey.slice(0, 12)}`;
+const baseDirName = `dsh-${selected}`;
 const base = join(dependencies, baseDirName);
+const baseFingerprint = join(base, '.fingerprint');
 const archiveOptions = {
   portable: true,
   mtime: new Date('2026-01-01T00:00:00Z'),
@@ -389,13 +392,18 @@ async function buildPlugin(name, source) {
 }
 
 async function prepareDependencies() {
-  if (existsSync(join(base, 'node_modules/@deepseek-ai/dsh/lib/bin.js')))
+  if (
+    existsSync(join(base, 'node_modules/@deepseek-ai/dsh/lib/bin.js')) &&
+    (await readOptional(baseFingerprint)) === dependencyKey
+  )
     return;
   await mkdir(dependencies, { recursive: true });
   await using installTree = await mkdtempDisposable(
     join(dependencies, '.install-'),
   );
   await install(installTree.path);
+  await writeFile(join(installTree.path, '.fingerprint'), dependencyKey);
+  await rm(base, { recursive: true, force: true });
   await rename(installTree.path, base);
 }
 
@@ -429,7 +437,7 @@ function createLineProgress(
     if (
       !force &&
       !final &&
-      now - lastUpdate < (terminal ? 120 : nonTtyIntervalMs)
+      now - lastUpdate < (terminal ? 350 : nonTtyIntervalMs)
     )
       return;
     clear();

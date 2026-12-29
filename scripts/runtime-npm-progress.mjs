@@ -1,8 +1,9 @@
 // 通过 diagnostics_channel 无侵入观测 npm 子进程的 tarball 实时下载进度。
 import { subscribe } from 'node:diagnostics_channel';
 
-const SPEED_WINDOW_MS = 2000;
-const EMIT_INTERVAL_MS = 120;
+const SPEED_WINDOW_MS = 2500;
+const SPEED_BUCKET_MS = 250;
+const EMIT_INTERVAL_MS = 350;
 
 export function formatBytes(bytes) {
   if (bytes >= 1024 * 1024 * 1024)
@@ -115,7 +116,7 @@ function attachNpmProgressHook() {
     if (!samples.length) return 0;
     let total = 0;
     for (const sample of samples) total += sample.bytes;
-    const spanMs = Math.max(250, now - samples[0].time);
+    const spanMs = Math.max(500, now - samples[0].time);
     return (total * 1000) / spanMs;
   }
 
@@ -196,7 +197,8 @@ function attachNpmProgressHook() {
       res.push = function (chunk, encoding) {
         if (chunk?.length) {
           entry.loaded += chunk.length;
-          const bucket = Math.floor(Date.now() / 100) * 100;
+          const bucket =
+            Math.floor(Date.now() / SPEED_BUCKET_MS) * SPEED_BUCKET_MS;
           const tail = samples.at(-1);
           if (tail && tail.time === bucket) tail.bytes += chunk.length;
           else samples.push({ time: bucket, bytes: chunk.length });

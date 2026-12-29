@@ -15,8 +15,9 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
   const curHash = 'a'.repeat(64);
   const oldHash = 'b'.repeat(64);
   const legacyDep = 'c'.repeat(64);
-  const curDep = `dsh-0.3.0-rc.5-${'1'.repeat(12)}`;
-  const oldDep = `dsh-0.2.2-rc.5-${'2'.repeat(12)}`;
+  const curDep = 'dsh-0.3.0-rc.5';
+  const oldDep = 'dsh-0.2.2-rc.5';
+  const oldHashedDep = `dsh-0.3.0-rc.5-${'2'.repeat(12)}`;
 
   try {
     await Promise.all([
@@ -24,6 +25,7 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
       mkdir(join(outputDir, '.prepare-stale'), { recursive: true }),
       mkdir(join(dependenciesDir, curDep), { recursive: true }),
       mkdir(join(dependenciesDir, oldDep), { recursive: true }),
+      mkdir(join(dependenciesDir, oldHashedDep), { recursive: true }),
       mkdir(join(dependenciesDir, legacyDep), { recursive: true }),
       mkdir(join(dependenciesDir, '.install-stale'), { recursive: true }),
       mkdir(join(dependenciesDir, 'custom-keep'), { recursive: true }),
@@ -81,7 +83,7 @@ test('prunePreparedCache 只清理旧版本受管缓存与中断残留并保留�
       },
     });
 
-    assert.equal(removed.length, 11);
+    assert.equal(removed.length, 12);
     assert.deepEqual(
       (await readdir(outputDir)).sort(),
       [

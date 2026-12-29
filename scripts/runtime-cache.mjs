@@ -3,7 +3,6 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const LEGACY_HASH_DIR = /^[0-9a-f]{64}$/;
-const VERSIONED_DEPS_DIR = /^dsh-.+-[0-9a-f]{12}$/;
 const COMPONENT_ARCHIVE = /^[a-z0-9-]+-[0-9a-f]{64}\.tar\.zst$/;
 const COMPONENT_STAMP = /^[a-z0-9-]+\.sha256$/;
 
@@ -66,8 +65,8 @@ export async function prunePreparedCache({
         (name) =>
           name !== keepDependencyDir &&
           (name.startsWith('.install-') ||
-            LEGACY_HASH_DIR.test(name) ||
-            VERSIONED_DEPS_DIR.test(name)),
+            name.startsWith('dsh-') ||
+            LEGACY_HASH_DIR.test(name)),
       )),
     );
   }
