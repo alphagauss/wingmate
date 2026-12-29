@@ -1,6 +1,7 @@
 //! A browser hands one sign-in attempt to a desktop. Only the original browser may
 //! release the callback port. A public task ID alone cannot submit a callback.
 use super::*;
+use crate::oauth::Submission;
 use std::num::NonZeroU16;
 
 pub(super) struct Handoff {
@@ -267,14 +268,6 @@ impl Gateway {
         request: Request<Incoming>,
         session: Option<Session>,
     ) -> Response<Body> {
-        #[derive(Deserialize)]
-        struct Submission {
-            host_id: Uuid,
-            instance: String,
-            port: NonZeroU16,
-            callback: proxy::Callback,
-            task: Option<Uuid>,
-        }
         let (parts, body) = request.into_parts();
         if !parts.headers.contains_key(header::ORIGIN) {
             return response(StatusCode::FORBIDDEN, "不接受此来源的请求");

@@ -51,12 +51,12 @@ pub(in crate::desktop) struct Monitor {
     network: Arc<Notify>,
     pub(in crate::desktop) offer: Option<Route>,
     pub(in crate::desktop) notice: &'static str,
-    pub(super) pending: Option<(String, watch::Receiver<bool>)>,
+    pub(super) pending: Option<watch::Receiver<bool>>,
     last_network_hint: Option<Instant>,
 }
 
 impl Monitor {
-    pub(super) fn new(focused: bool, cookie: String) -> Self {
+    pub(super) fn new(focused: bool) -> Self {
         let (foreground, receiver) = watch::channel(focused);
         Self {
             foreground,
@@ -64,7 +64,7 @@ impl Monitor {
             offer: None,
             notice: "",
             last_network_hint: None,
-            pending: Some((cookie, receiver)),
+            pending: Some(receiver),
         }
     }
 
@@ -95,29 +95,6 @@ pub(in crate::desktop) fn remote_network_changed(
         }
     }
     Ok(())
-}
-
-pub(super) fn cookie_name(url: &Url) -> String {
-    if url.scheme() == "https" {
-        "wingmate_public".into()
-    } else {
-        format!(
-            "wingmate_share_{}",
-            url.port_or_known_default().unwrap_or(80)
-        )
-    }
-}
-
-pub(super) async fn cookie_for(
-    view: &Webview,
-    store_label: &str,
-    url: Url,
-    name: String,
-) -> Option<String> {
-    let value = session_cookie(view, store_label, url, name.clone())
-        .await
-        .ok()??;
-    Some(format!("{name}={}", uuid::Uuid::parse_str(&value).ok()?))
 }
 
 #[derive(Deserialize)]
@@ -330,28 +307,13 @@ async fn verified(view: &Webview, host: &str, route: &Route) -> Option<(Url, Ide
     if identity.host_id != host {
         return None;
     }
-    if let Some(cookie) =
-        cookie_for(view, &desktop.window_label, url.clone(), cookie_name(&url)).await
-    {
-        if let Ok(response) = http
-            .get(url.join("/_wingmate/session").ok()?)
-            .header(header::COOKIE, cookie)
-            .header("x-wingmate-host-id", host)
-            .send()
-            .await
-        {
-            if response.status() == StatusCode::NO_CONTENT
-                && check_session_host(&response, &identity).is_ok()
-            {
-                return Some((url, identity));
-            }
-        }
-    }
-    if exchange_session(view, &desktop, &http, &url, &identity)
-        .await
-        .ok()
-        == Some(true)
-    {
+    if matches!(
+        verified_session(view, &desktop, &http, &url, &identity, None).await,
+        Ok(Some(_))
+    ) || matches!(
+        exchange_session(view, &desktop, &http, &url, &identity).await,
+        Ok(Some(_))
+    ) {
         return Some((url, identity));
     }
     None
@@ -633,7 +595,7 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
         let Some((origin, pinned, network)) = with_current(&view, |remote| {
             (
                 remote.origin.clone(),
-                remote._relay.is_some() || remote.transport == "local",
+                remote.relay.is_some() || remote.transport == "local",
                 remote.monitor.network.clone(),
             )
         }) else {
@@ -654,7 +616,10 @@ pub(super) fn start(view: Webview, host: String, name: String, mut focused: watc
                 return;
             }
             let cycle = async {
-                let cookie = cookie_for(&view, view.label(), url.clone(), name.clone()).await;
+                let cookie = cookie_header(&view, view.label(), &url, &name)
+                    .await
+                    .ok()
+                    .flatten();
                 if !key_synced {
                     if let Some(cookie) = cookie.as_deref() {
                         key_synced = true;

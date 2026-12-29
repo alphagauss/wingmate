@@ -315,7 +315,8 @@ pub(super) struct Workbench {
     pub origin: String,
     pub(super) transport: String,
     address: String,
-    _relay: Option<Relay>,
+    relay: Option<Relay>,
+    cookie_name: String,
     oauth: Option<oauth::Listener>,
     pub(super) host_id: String,
     pub(super) monitor: routes::Monitor,
@@ -323,7 +324,7 @@ pub(super) struct Workbench {
 
 impl Workbench {
     pub(super) fn display_address(&self) -> &str {
-        if self._relay.is_none() {
+        if self.relay.is_none() {
             return self
                 .address
                 .split_once("://")
@@ -1194,39 +1195,59 @@ fn session_cookie_name(url: &Url) -> String {
     }
 }
 
-pub(super) async fn has_active_session(
+async fn cookie_header(
+    view: &Webview,
+    store_label: &str,
+    url: &Url,
+    name: &str,
+) -> Result<Option<String>> {
+    let cookie = session_cookie(view, store_label, url.clone(), name.to_owned()).await?;
+    Ok(cookie
+        .and_then(|value| uuid::Uuid::parse_str(&value).ok())
+        .map(|value| format!("{name}={value}")))
+}
+
+async fn verified_session(
     webview: &Webview,
     desktop: &Desktop,
     client: &reqwest::Client,
     url: &Url,
     identity: &Identity,
-) -> bool {
-    use reqwest::{header, StatusCode};
-
-    let cookie_name = session_cookie_name(url);
-    let Ok(Some(cookie)) = session_cookie(
+    timeout: Option<Duration>,
+) -> Result<Option<String>> {
+    let Some(cookie) = cookie_header(
         webview,
         &desktop.window_label,
-        url.clone(),
-        cookie_name.clone(),
+        url,
+        &session_cookie_name(url),
     )
-    .await
+    .await?
     else {
-        return false;
+        return Ok(None);
     };
-    let Ok(session) = url.join("/_wingmate/session") else {
-        return false;
-    };
-    let Ok(reply) = client
-        .get(session)
-        .header(header::COOKIE, format!("{cookie_name}={cookie}"))
-        .timeout(Duration::from_millis(950))
-        .send()
-        .await
-    else {
-        return false;
-    };
-    reply.status() == StatusCode::NO_CONTENT && check_session_host(&reply, identity).is_ok()
+    verify_cookie(client, url, identity, cookie, timeout).await
+}
+
+async fn verify_cookie(
+    client: &reqwest::Client,
+    url: &Url,
+    identity: &Identity,
+    cookie: String,
+    timeout: Option<Duration>,
+) -> Result<Option<String>> {
+    let mut request = client
+        .get(url.join("/_wingmate/session")?)
+        .header(reqwest::header::COOKIE, &cookie)
+        .header("x-wingmate-host-id", &identity.host_id);
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let reply = request.send().await?;
+    if reply.status() != reqwest::StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
+    check_session_host(&reply, identity)?;
+    Ok(Some(cookie))
 }
 
 fn valid_device_key(value: &str) -> bool {
@@ -1392,8 +1413,8 @@ async fn save_verified_cookie(
     url: &Url,
     identity: &Identity,
     reply: &reqwest::Response,
-) -> Result<()> {
-    use reqwest::{header, StatusCode};
+) -> Result<String> {
+    use reqwest::header;
     use tauri::webview::Cookie;
 
     let host = url.host_str().context("缺少主机地址")?;
@@ -1410,18 +1431,15 @@ async fn save_verified_cookie(
     let max_age = parsed
         .max_age()
         .unwrap_or_else(|| cookie::time::Duration::days(30));
-    let session = url.join("/_wingmate/session")?;
-    let verify_reply = client
-        .get(session)
-        .header(header::COOKIE, format!("{cookie_name}={confirmed}"))
-        .header("x-wingmate-host-id", &identity.host_id)
-        .send()
-        .await?;
-    anyhow::ensure!(
-        verify_reply.status() == StatusCode::NO_CONTENT,
-        "主机返回的会话无效"
-    );
-    check_session_host(&verify_reply, identity)?;
+    let header_value = verify_cookie(
+        client,
+        url,
+        identity,
+        format!("{cookie_name}={confirmed}"),
+        None,
+    )
+    .await?
+    .context("主机返回的会话无效")?;
     let cookie = Cookie::build((cookie_name, confirmed))
         .domain(host.to_owned())
         .path("/")
@@ -1434,7 +1452,7 @@ async fn save_verified_cookie(
         main.set_cookie(cookie)
     })
     .await?;
-    Ok(())
+    Ok(header_value)
 }
 
 pub(super) async fn exchange_session(
@@ -1443,14 +1461,14 @@ pub(super) async fn exchange_session(
     client: &reqwest::Client,
     url: &Url,
     identity: &Identity,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     use reqwest::{header, StatusCode};
 
     if identity.transport == "local" {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(device_key) = load_device_key(&desktop.home, &identity.host_id) else {
-        return Ok(false);
+        return Ok(None);
     };
     let proof_id = desktop_proof(&desktop.home, &identity.host_id)?;
     let origin = url.origin().ascii_serialization();
@@ -1463,7 +1481,7 @@ pub(super) async fn exchange_session(
         .send()
         .await?;
     if challenge_reply.status() != StatusCode::OK {
-        return Ok(false);
+        return Ok(None);
     }
     #[derive(Deserialize)]
     struct ChallengeReply {
@@ -1484,13 +1502,14 @@ pub(super) async fn exchange_session(
         .await?;
     if reply.status() == StatusCode::UNAUTHORIZED {
         delete_device_key(&desktop.home, &identity.host_id);
-        return Ok(false);
+        return Ok(None);
     }
     if reply.status() != StatusCode::NO_CONTENT {
-        return Ok(false);
+        return Ok(None);
     }
-    save_verified_cookie(webview, desktop, client, url, identity, &reply).await?;
-    Ok(true)
+    save_verified_cookie(webview, desktop, client, url, identity, &reply)
+        .await
+        .map(Some)
 }
 
 async fn web_session(
@@ -1500,37 +1519,15 @@ async fn web_session(
     url: &Url,
     identity: &Identity,
     password: Option<&str>,
-) -> Result<bool> {
+) -> Result<Option<String>> {
     use reqwest::{header, StatusCode};
 
-    let cookie_name = session_cookie_name(url);
-    let saved = session_cookie(
-        webview,
-        &desktop.window_label,
-        url.clone(),
-        cookie_name.clone(),
-    )
-    .await?;
-    let session = url.join("/_wingmate/session")?;
     let origin = url.origin().ascii_serialization();
-    let cookie_header = |token: &str| format!("{cookie_name}={token}");
-    if let Some(cookie) = saved {
-        let header_value = cookie_header(&cookie);
-        let reply = client
-            .get(session)
-            .header(header::COOKIE, &header_value)
-            .header("x-wingmate-host-id", &identity.host_id)
-            .send()
-            .await?;
-        if reply.status() == StatusCode::NO_CONTENT {
-            check_session_host(&reply, identity)?;
-            if identity.transport != "local" && !has_device_key(&desktop.home, &identity.host_id) {
-                let _ =
-                    ensure_device_key(client, url, &identity.host_id, &header_value, &desktop.home)
-                        .await;
-            }
-            return Ok(true);
+    if let Some(cookie) = verified_session(webview, desktop, client, url, identity, None).await? {
+        if identity.transport != "local" && !has_device_key(&desktop.home, &identity.host_id) {
+            let _ = ensure_device_key(client, url, &identity.host_id, &cookie, &desktop.home).await;
         }
+        return Ok(Some(cookie));
     }
     let mut pairing = false;
     let mut short_code = false;
@@ -1574,8 +1571,9 @@ async fn web_session(
     {
         store_device_key(&desktop.home, &identity.host_id, key);
     }
-    save_verified_cookie(webview, desktop, client, url, identity, &reply).await?;
-    Ok(true)
+    save_verified_cookie(webview, desktop, client, url, identity, &reply)
+        .await
+        .map(Some)
 }
 
 fn desktop_proof(home: &Path, host_id: &str) -> Result<uuid::Uuid> {
@@ -1654,8 +1652,13 @@ pub(super) async fn remember_host(
         .as_mut()
         .filter(|remote| remote.host_id == host_id)
     {
-        if let Some((cookie, receiver)) = remote.monitor.pending.take() {
-            routes::start(remote.view.clone(), host_id, cookie, receiver);
+        if let Some(receiver) = remote.monitor.pending.take() {
+            routes::start(
+                remote.view.clone(),
+                host_id,
+                remote.cookie_name.clone(),
+                receiver,
+            );
         }
     }
     Ok(())
@@ -1831,7 +1834,7 @@ pub(super) async fn connect_remote(
         {
             continue;
         }
-        if !session.map_err(|error| error.to_string())? {
+        if session.map_err(|error| error.to_string())?.is_none() {
             auth.get_or_insert(ConnectionReply {
                 origin,
                 host_id: identity.host_id,
@@ -2028,8 +2031,8 @@ pub(super) async fn open_workbench(
     let cookie = relay
         .as_ref()
         .map(|relay| relay.cookie_name.clone())
-        .unwrap_or_else(|| routes::cookie_name(&url_for_cookie));
-    let monitor = routes::Monitor::new(parent.is_focused().unwrap_or(true), cookie);
+        .unwrap_or_else(|| session_cookie_name(&url_for_cookie));
+    let monitor = routes::Monitor::new(parent.is_focused().unwrap_or(true));
     let previous = {
         let mut current = desktop.connection.lock().unwrap();
         if !source_valid
@@ -2045,7 +2048,8 @@ pub(super) async fn open_workbench(
             origin,
             transport,
             address,
-            _relay: relay,
+            relay,
+            cookie_name: cookie,
             oauth: None,
             host_id: host_id.clone(),
             monitor,

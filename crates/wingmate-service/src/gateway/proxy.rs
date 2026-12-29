@@ -1,5 +1,8 @@
 use super::{response, Access, Body, Session};
-use crate::engine::Snapshot;
+use crate::{
+    engine::Snapshot,
+    oauth::{completion, Callback, CALLBACK_PATH},
+};
 use anyhow::{Context, Result};
 use flate2::{write::GzEncoder, Compression};
 use http_body_util::{BodyExt, StreamBody};
@@ -11,12 +14,6 @@ use hyper_util::rt::TokioIo;
 use std::{io::Write, time::Duration};
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
-
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct Callback {
-    code: String,
-    state: String,
-}
 
 pub(super) struct Credentials {
     access: Access,
@@ -66,14 +63,14 @@ impl Credentials {
         authority: &str,
         callback: Callback,
     ) -> Response<Body> {
-        if callback.code.is_empty() || callback.state.is_empty() {
+        if !callback.valid() {
             return response(StatusCode::BAD_REQUEST, "授权回调无效");
         }
         let Some(url) = state
             .url
             .as_deref()
             .and_then(|url| reqwest::Url::parse(url).ok())
-            .and_then(|url| url.join("/oauth/callback").ok())
+            .and_then(|url| url.join(CALLBACK_PATH).ok())
         else {
             return response(StatusCode::SERVICE_UNAVAILABLE, "业务后台未就绪");
         };
@@ -90,18 +87,11 @@ impl Credentials {
         };
         match reply.status() {
             StatusCode::FOUND => {
-                let location = reply.headers().get(header::LOCATION).filter(|value| {
-                    value.to_str().is_ok_and(|s| {
-                        s.split('?').next() == Some("https://platform.deepseek.com/dsh/authorized")
-                    })
-                });
-                let Some(location) = location else {
+                let Some(location) = completion(reply.headers()) else {
                     return response(StatusCode::BAD_GATEWAY, "授权跳转地址无效");
                 };
                 let mut result = response(StatusCode::FOUND, "");
-                result
-                    .headers_mut()
-                    .insert(header::LOCATION, location.clone());
+                result.headers_mut().insert(header::LOCATION, location);
                 result
             }
             StatusCode::NO_CONTENT => response(StatusCode::NO_CONTENT, ""),

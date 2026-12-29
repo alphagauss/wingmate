@@ -3,9 +3,10 @@ use super::*;
 use http_body_util::Full;
 use hyper::{body::Bytes, header, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::convert::Infallible;
+use std::{convert::Infallible, num::NonZeroU16};
 use tokio::net::TcpListener;
 use wingmate_launcher::integration::protocol::{self, Authorization};
+use wingmate_launcher::oauth::{completion, Callback, Submission, CALLBACK_PATH};
 
 pub(super) struct Listener {
     cancel: CancellationToken,
@@ -19,16 +20,10 @@ impl Drop for Listener {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Callback {
-    code: String,
-    state: String,
-}
-
 fn parse(request: &Request<impl Sized>, port: u16) -> Option<Callback> {
     let headers = request.headers();
     if request.method() != Method::GET
-        || request.uri().path() != "/oauth/callback"
+        || request.uri().path() != CALLBACK_PATH
         || request.uri().authority().is_some()
         || headers.get(header::HOST)? != format!("127.0.0.1:{port}").as_str()
         || headers.contains_key(header::UPGRADE)
@@ -39,8 +34,7 @@ fn parse(request: &Request<impl Sized>, port: u16) -> Option<Callback> {
     {
         return None;
     }
-    let callback: Callback = serde_urlencoded::from_str(request.uri().query()?).ok()?;
-    (!callback.code.is_empty() && !callback.state.is_empty()).then_some(callback)
+    Callback::parse(request.uri().query())
 }
 
 fn reply(status: StatusCode, message: &'static str) -> Response<Full<Bytes>> {
@@ -56,7 +50,7 @@ fn reply(status: StatusCode, message: &'static str) -> Response<Full<Bytes>> {
 struct Target {
     client: reqwest::Client,
     origin: String,
-    host_id: String,
+    host_id: uuid::Uuid,
     instance: String,
     credential: (header::HeaderName, String),
     task: Option<uuid::Uuid>,
@@ -90,23 +84,20 @@ impl Target {
             .header(header::ORIGIN, &self.origin)
             .header(&self.credential.0, &self.credential.1)
             .timeout(Duration::from_secs(65))
-            .json(&serde_json::json!({
-                "host_id": self.host_id, "instance": self.instance,
-                "port": port, "callback": callback, "task": self.task
-            }))
+            .json(&Submission {
+                host_id: self.host_id,
+                instance: self.instance.clone(),
+                port: NonZeroU16::new(port).expect("bound port"),
+                callback,
+                task: self.task,
+            })
             .send()
             .await;
         if let Ok(result) = result {
             if result.status() == StatusCode::FOUND {
-                if let Some(location) = result.headers().get(header::LOCATION).filter(|value| {
-                    value.to_str().is_ok_and(|s| {
-                        s.split('?').next() == Some("https://platform.deepseek.com/dsh/authorized")
-                    })
-                }) {
+                if let Some(location) = completion(result.headers()) {
                     let mut response = reply(StatusCode::FOUND, "");
-                    response
-                        .headers_mut()
-                        .insert(header::LOCATION, location.clone());
+                    response.headers_mut().insert(header::LOCATION, location);
                     return response;
                 }
             }
@@ -119,9 +110,10 @@ impl Target {
 }
 
 impl Listener {
-    async fn start(target: Target) -> Result<Self> {
-        let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        Self::listen(socket, target)
+    fn bind() -> Result<TcpListener> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind((Ipv4Addr::LOCALHOST, 0).into())?;
+        Ok(socket.listen(8)?)
     }
 
     fn listen(socket: TcpListener, target: Target) -> Result<Self> {
@@ -194,11 +186,7 @@ pub(in crate::desktop) async fn oauth_origin(
         if cancel {
             remote.oauth = None;
         }
-        let name = remote
-            ._relay
-            .as_ref()
-            .map(|relay| relay.cookie_name.clone());
-        Some((remote.host_id.clone(), name))
+        Some((remote.host_id.clone(), remote.cookie_name.clone()))
     })
     .flatten()
     .ok_or("工作台已切换")?;
@@ -206,30 +194,32 @@ pub(in crate::desktop) async fn oauth_origin(
         return Ok(String::new());
     }
     let url = Url::parse(&origin).map_err(|_| "无效的网关地址")?;
-    let name = name.unwrap_or_else(|| routes::cookie_name(&url));
-    let listener = Listener::start(paired_target(&webview, url, host_id, name).await?).await?;
-    routes::with_current(&webview, |remote| {
-        if remote.oauth.as_ref().is_none_or(|current| {
-            current.cancel.is_cancelled() || current.instance != listener.instance
+    let cookie = cookie_header(&webview, webview.label(), &url, &name)
+        .await?
+        .ok_or("请重新连接主机")?;
+    let http = client(url.scheme() == "http")?;
+    let target = paired_target(&webview, http, origin, host_id, cookie).await?;
+    routes::with_current(&webview, |remote| -> Result<String, ErrorInfo> {
+        if let Some(listener) = remote.oauth.as_ref().filter(|listener| {
+            !listener.cancel.is_cancelled() && listener.instance == target.instance
         }) {
-            remote.oauth = Some(listener);
+            return Ok(format!("http://127.0.0.1:{}", listener.port));
         }
-        format!("http://127.0.0.1:{}", remote.oauth.as_ref().unwrap().port)
+        let listener = Listener::listen(Listener::bind()?, target)?;
+        let origin = format!("http://127.0.0.1:{}", listener.port);
+        remote.oauth = Some(listener);
+        Ok(origin)
     })
-    .ok_or_else(|| "工作台已切换".into())
+    .ok_or("工作台已切换")?
 }
 
 async fn paired_target(
     webview: &Webview,
-    url: Url,
+    http: reqwest::Client,
+    origin: String,
     host_id: String,
-    name: String,
+    cookie: String,
 ) -> Result<Target, ErrorInfo> {
-    let origin = url.origin().ascii_serialization();
-    let http = client(url.scheme() == "http")?;
-    let cookie = routes::cookie_for(webview, webview.label(), url, name)
-        .await
-        .ok_or("请重新连接主机")?;
     #[derive(Deserialize)]
     struct Status {
         instance: String,
@@ -255,7 +245,7 @@ async fn paired_target(
     Ok(Target {
         client: http,
         origin,
-        host_id,
+        host_id: host_id.parse().map_err(|_| "无效的主机标识")?,
         instance: status.instance,
         credential: (header::COOKIE, cookie),
         task: None,
@@ -316,21 +306,23 @@ async fn accept(view: &Webview, desktop: &Desktop, request: Authorization) -> Re
         .await
         .context("无法确认目标主机")?;
     anyhow::ensure!(identity.host_id == host_id, "主机身份已变化，请重新连接");
-    let paired = known.is_some()
-        && web_session(view, desktop, &http, &url, &identity, None)
+    let cookie = if known.is_some() {
+        web_session(view, desktop, &http, &url, &identity, None)
             .await
-            .map_err(|_| anyhow::anyhow!("无法验证配对状态"))?;
-    if !paired {
+            .map_err(|_| anyhow::anyhow!("无法验证配对状态"))?
+    } else {
+        None
+    };
+    let Some(cookie) = cookie else {
         return temporary(view, request, http).await;
-    }
-    let name = routes::cookie_name(&url);
-    let mut target = paired_target(view, url, host_id, name).await?;
-    target.task = Some(request.task);
-    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    };
     let connect = http
         .post(format!("{}/_wingmate/oauth/handoff", request.origin))
         .header(header::ORIGIN, &request.origin)
-        .header(header::COOKIE, &target.credential.1);
+        .header(header::COOKIE, &cookie);
+    let mut target = paired_target(view, http, request.origin, host_id, cookie).await?;
+    target.task = Some(request.task);
+    let socket = Listener::bind()?;
     let response = connect
         .json(&serde_json::json!({
             "action":"connect","task":request.task,"port":socket.local_addr()?.port(),"instance":target.instance
@@ -354,7 +346,7 @@ async fn temporary(view: &Webview, request: Authorization, http: reqwest::Client
         permit: uuid::Uuid,
         instance: String,
     }
-    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let socket = Listener::bind()?;
     let host_id = request.host.to_string();
     let claim = http
         .post(format!("{}/_wingmate/oauth/claim", request.origin))
@@ -377,7 +369,7 @@ async fn temporary(view: &Webview, request: Authorization, http: reqwest::Client
         Target {
             client: http,
             origin: request.origin.clone(),
-            host_id,
+            host_id: request.host,
             instance: claim.instance,
             credential: (header::AUTHORIZATION, format!("Bearer {}", claim.permit)),
             task: Some(request.task),
@@ -458,12 +450,12 @@ mod tests {
         let target = || Target {
             client: client(true).unwrap(),
             origin: origin.clone(),
-            host_id: "host".into(),
+            host_id: uuid::Uuid::nil(),
             instance: "instance".into(),
             credential: (header::COOKIE, "session=test".into()),
             task: None,
         };
-        let listener = Listener::start(target()).await.unwrap();
+        let listener = Listener::listen(Listener::bind().unwrap(), target()).unwrap();
         let port = listener.port;
         let server = tokio::spawn(async move {
             let (socket, _) = gateway.accept().await.unwrap();
@@ -475,7 +467,7 @@ mod tests {
                 let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                 assert_eq!(
                     body,
-                    serde_json::json!({"host_id":"host","instance":"instance","port":port,"callback":{"code":"a+b","state":"ok"},"task":null})
+                    serde_json::json!({"host_id":uuid::Uuid::nil(),"instance":"instance","port":port,"callback":{"code":"a+b","state":"ok"},"task":null})
                 );
                 Ok::<_, Infallible>(
                     Response::builder()
@@ -509,7 +501,7 @@ mod tests {
             .await
             .unwrap();
         assert!(http.get(url).send().await.is_err());
-        let other = Listener::start(target()).await.unwrap();
+        let other = Listener::listen(Listener::bind().unwrap(), target()).unwrap();
         let token = other.cancel.clone();
         drop(other);
         assert!(token.is_cancelled());

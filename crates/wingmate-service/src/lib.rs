@@ -6,6 +6,7 @@ pub mod errors;
 mod gateway;
 pub mod host;
 mod network;
+pub mod oauth;
 mod process;
 pub mod runtime;
 mod tunnel;

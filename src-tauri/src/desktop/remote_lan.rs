@@ -159,7 +159,10 @@ pub(super) async fn scan(
             next = probes.next() => match next {
                 Some((url, identity)) => {
                     if published.insert(identity.host_id.clone()) {
-                        let paired = super::has_active_session(webview, desktop, client, &url, &identity).await;
+                        let paired = matches!(
+                            super::verified_session(webview, desktop, client, &url, &identity, Some(Duration::from_millis(950))).await,
+                            Ok(Some(_))
+                        );
                         publish(url, identity, paired)?;
                     }
                 }

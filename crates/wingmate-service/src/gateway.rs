@@ -1818,12 +1818,10 @@ impl Gateway {
         }
         if self.access == Access::Local
             && request.method() == Method::GET
-            && path == "/oauth/callback"
+            && path == crate::oauth::CALLBACK_PATH
             && !headers.contains_key(header::UPGRADE)
         {
-            let Ok(callback) =
-                serde_urlencoded::from_str::<proxy::Callback>(query.unwrap_or_default())
-            else {
+            let Some(callback) = crate::oauth::Callback::parse(query) else {
                 return response(StatusCode::BAD_REQUEST, "授权回调无效");
             };
             let Ok(Some(state)) = self.snapshot().await else {
