@@ -45,8 +45,9 @@ const errorTextStyle = {
 
 function Preview({ content, resourceAddress, useTabInfo }) {
   const element = useRef(null);
+  const sessionRef = useRef(null);
   const { tab } = useTabInfo();
-  const [status, setStatus] = useState('loading');
+  const [status, setStatus] = useState('idle');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const filename = decodeURIComponent(
@@ -55,29 +56,74 @@ function Preview({ content, resourceAddress, useTabInfo }) {
   const bytes = content.kind === 'bytes' ? content.data : undefined;
 
   useEffect(() => {
-    if (!tab.visible || !bytes) return;
+    setError('');
+    setStatus('idle');
+    return () => {
+      const active = sessionRef.current;
+      sessionRef.current = null;
+      if (active) {
+        active.controller.abort();
+        active.handle?.dispose();
+      }
+    };
+  }, [bytes, filename, attempt]);
+
+  useEffect(() => {
+    if (!bytes) return;
+    const current = sessionRef.current;
+
+    if (!tab.visible) {
+      if (!current) return;
+      if (current.state === 'loading') {
+        sessionRef.current = null;
+        current.controller.abort();
+        setStatus('idle');
+      } else if (current.state === 'ready') {
+        current.handle?.setVisible(false);
+      }
+      return;
+    }
+
+    if (current) {
+      if (current.state === 'ready') {
+        current.handle?.setVisible(true);
+      }
+      return;
+    }
+
     const controller = new AbortController();
+    const session = {
+      state: 'loading',
+      controller,
+      handle: null,
+    };
+    sessionRef.current = session;
     setStatus('loading');
     setError('');
     const start = async () => {
       const { base } = window.__WINGMATE_FILE_VIEWER__;
-      await mountFrame(
+      const handle = await mountFrame(
         element.current,
         base,
         bytes,
         filename,
         controller.signal,
       );
-      if (!controller.signal.aborted) setStatus('ready');
+      if (controller.signal.aborted || sessionRef.current !== session) {
+        handle.dispose();
+        return;
+      }
+      session.state = 'ready';
+      session.handle = handle;
+      setStatus('ready');
     };
     start().catch((cause) => {
-      if (!controller.signal.aborted) {
-        setError(cause.message || String(cause));
-        setStatus('error');
-      }
+      if (controller.signal.aborted || sessionRef.current !== session) return;
+      session.state = 'error';
+      setError(cause.message || String(cause));
+      setStatus('error');
     });
-    return () => controller.abort();
-  }, [bytes, filename, tab.visible, attempt]);
+  }, [bytes, filename, attempt, tab.visible]);
 
   return h(
     'div',

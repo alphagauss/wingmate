@@ -10,7 +10,166 @@ const loaders = {
 };
 
 const OVERRIDE_STYLE_ATTR = 'data-wingmate-viewer-override';
-const VIEWER_OVERRIDE_CSS = `
+
+let viewer;
+let paperObserver = null;
+let overrideSheet = null;
+let visibilityFrame = null;
+let currentTheme = 'light';
+let currentTokens = null;
+
+function normalizeTheme(theme) {
+  return theme === 'dark' ? 'dark' : 'light';
+}
+
+function buildOverrideCss(theme, tokens) {
+  const isDark = theme === 'dark';
+  const paperShadow = isDark
+    ? '0 4px 16px rgba(0, 0, 0, 0.48), 0 14px 36px rgba(0, 0, 0, 0.36)'
+    : '0 1px 3px rgba(0, 0, 0, 0.06), 0 8px 24px rgba(0, 0, 0, 0.09)';
+  const paperOutline = isDark
+    ? '1px solid rgba(255, 255, 255, 0.08)'
+    : '1px solid rgba(0, 0, 0, 0.05)';
+  const accent = tokens?.accent || '#d97706';
+
+  const tokenCss = tokens
+    ? `
+:root,
+:host,
+:host([theme='dark']),
+:host([theme='light']),
+.file-viewer-web-shell,
+.file-viewer-web-shell[data-viewer-theme='dark'],
+.file-viewer-web-shell[data-viewer-theme='light'],
+.file-viewer-web-shell[data-viewer-theme='system'] {
+  color-scheme: ${theme};
+  --file-viewer-bg: ${tokens.background};
+  --file-viewer-content-bg: ${tokens.surface};
+  --file-viewer-render-surface-background: ${tokens.surface};
+  --file-viewer-text: ${tokens.foreground};
+  --file-viewer-muted: ${tokens.mutedForeground};
+  --file-viewer-border: ${tokens.border};
+  --file-viewer-toolbar-bg: ${tokens.toolbarBg};
+  --file-viewer-toolbar-border: ${tokens.border};
+  --file-viewer-toolbar-shadow: none;
+  --file-viewer-group-bg: ${tokens.groupBg};
+  --file-viewer-group-border: ${tokens.border};
+  --file-viewer-button-color: ${tokens.foreground};
+  --file-viewer-button-hover-bg: ${tokens.hoverBg};
+  --file-viewer-button-hover-color: ${tokens.foreground};
+  --file-viewer-button-disabled-color: ${tokens.mutedForeground};
+  --file-viewer-input-bg: ${tokens.inputBg};
+  --file-viewer-input-color: ${tokens.foreground};
+  --file-viewer-focus-ring: ${tokens.accent};
+  --file-viewer-font: ${tokens.fontSans};
+}
+
+html, body {
+  background: ${tokens.background};
+  color: ${tokens.foreground};
+  font-family: ${tokens.fontSans};
+}
+
+.file-viewer-web-shell,
+.file-viewer-web-content {
+  background: ${tokens.background} !important;
+  color: ${tokens.foreground} !important;
+}
+
+.file-viewer-web-toolbar {
+  background: ${tokens.toolbarBg} !important;
+  border-bottom: 1px solid ${tokens.border} !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+.file-viewer-web-toolbar-group {
+  background: ${tokens.groupBg} !important;
+  border-color: ${tokens.border} !important;
+  border-radius: 6px !important;
+}
+
+.file-viewer-web-search input {
+  background: ${tokens.inputBg} !important;
+  color: ${tokens.foreground} !important;
+}
+
+.file-viewer-web-search input::placeholder {
+  color: ${tokens.mutedForeground} !important;
+}
+
+.file-viewer-web-icon-button,
+.file-viewer-web-button {
+  color: ${tokens.foreground} !important;
+  border-radius: 5px !important;
+}
+
+.file-viewer-web-icon-button:hover:not(:disabled),
+.file-viewer-web-button:hover:not(:disabled) {
+  background: ${tokens.hoverBg} !important;
+  color: ${tokens.foreground} !important;
+}
+
+.file-viewer-web-source-status,
+.ppt-binary-loading,
+.pptx-loading,
+[data-viewer-theme='dark'] .pptx-loading,
+.pptx-slideshow-button,
+[data-viewer-theme='dark'] .pptx-slideshow-button,
+.pptx-error,
+[data-viewer-theme='dark'] .pptx-error,
+.ppt-binary-error,
+[data-viewer-theme='dark'] .ppt-binary-error {
+  background: ${tokens.toolbarBg} !important;
+  border-color: ${tokens.border} !important;
+  color: ${tokens.foreground} !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+
+.pptx-error p,
+[data-viewer-theme='dark'] .pptx-error p,
+.ppt-binary-error p,
+.ppt-binary-error small,
+[data-viewer-theme='dark'] .ppt-binary-error p,
+[data-viewer-theme='dark'] .ppt-binary-error small {
+  color: ${tokens.mutedForeground} !important;
+}
+
+.docx-fit-viewer,
+.docx-fit-viewer .docx-wrapper,
+.docx-wrapper,
+.msdoc-stage,
+.odf-viewer,
+.pptx-viewer-shell,
+.ppt-binary-shell,
+.epub-shell,
+.email-shell {
+  background: ${tokens.surface} !important;
+  color: ${tokens.foreground} !important;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: ${tokens.scrollbarThumb};
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: ${tokens.scrollbarThumbHover};
+}
+`
+    : '';
+
+  return `${tokenCss}
 mark.flyfish-search-match {
   background: #fde047 !important;
   color: #111111 !important;
@@ -21,7 +180,7 @@ mark.flyfish-search-match {
 mark.flyfish-search-match--active {
   background: #f59e0b !important;
   color: #111111 !important;
-  outline: 2px solid #d97706;
+  outline: 2px solid ${accent};
   outline-offset: 0;
 }
 
@@ -36,6 +195,9 @@ mark.flyfish-search-match--active {
 .docx-fit-viewer .docx-flow-frame > section.docx {
   background-color: var(--file-viewer-docx-page-background, #ffffff) !important;
   color-scheme: light !important;
+  box-shadow: ${paperShadow} !important;
+  outline: ${paperOutline} !important;
+  outline-offset: -1px !important;
 }
 
 .msdoc-page > .msdoc-root,
@@ -43,16 +205,16 @@ mark.flyfish-search-match--active {
   background: #ffffff !important;
   color: #1f1f1f !important;
   color-scheme: light !important;
+  box-shadow: ${paperShadow} !important;
+  outline: ${paperOutline} !important;
+  outline-offset: -1px !important;
 }
 
 .msdoc-page > .msdoc-root span[style*='color:#000000'] {
   color: #000000 !important;
 }
 `;
-
-let viewer;
-let paperObserver = null;
-let overrideSheet = null;
+}
 
 function collectShadowRoots(host) {
   const roots = [];
@@ -75,12 +237,23 @@ function collectShadowRoots(host) {
   return roots;
 }
 
-function upsertShadowOverride(shadow) {
+function upsertHeadStyle(css) {
+  if (!document.head) return;
+  let style = document.head.querySelector(`style[${OVERRIDE_STYLE_ATTR}]`);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute(OVERRIDE_STYLE_ATTR, 'true');
+    document.head.appendChild(style);
+  }
+  style.textContent = css;
+}
+
+function upsertShadowOverride(shadow, css) {
   if ('adoptedStyleSheets' in shadow && typeof CSSStyleSheet === 'function') {
     if (!overrideSheet) {
       overrideSheet = new CSSStyleSheet();
-      overrideSheet.replaceSync(VIEWER_OVERRIDE_CSS);
     }
+    overrideSheet.replaceSync(css);
     const others = shadow.adoptedStyleSheets.filter(
       (sheet) => sheet !== overrideSheet,
     );
@@ -95,7 +268,7 @@ function upsertShadowOverride(shadow) {
   } else if (shadow.lastChild !== style) {
     shadow.appendChild(style);
   }
-  style.textContent = VIEWER_OVERRIDE_CSS;
+  style.textContent = css;
 }
 
 function enforceWhitePaper(root) {
@@ -122,12 +295,38 @@ function enforceWhitePaper(root) {
   }
 }
 
-function syncViewerPresentation() {
+/**
+ * 原地切换深浅主题与宿主配色令牌，绝不调用 viewer.update()，杜绝重新解析/重载文档。
+ */
+function applyThemeInPlace(theme = currentTheme, tokens = currentTokens) {
+  currentTheme = normalizeTheme(theme);
+  if (tokens) currentTokens = tokens;
+
+  const isDark = currentTheme === 'dark';
+  document.documentElement.classList.toggle('dark', isDark);
+  document.documentElement.dataset.viewerTheme = currentTheme;
+  document.documentElement.style.colorScheme = currentTheme;
+
+  const css = buildOverrideCss(currentTheme, currentTokens);
+  upsertHeadStyle(css);
+
   const host = document.getElementById('viewer');
   if (!host) return;
+  host.setAttribute('theme', currentTheme);
+  host.classList.toggle('dark', isDark);
+
   const roots = collectShadowRoots(host);
   for (const shadow of roots) {
-    upsertShadowOverride(shadow);
+    upsertShadowOverride(shadow, css);
+    for (const el of shadow.querySelectorAll(
+      '.file-viewer-web-shell, [data-viewer-theme]',
+    )) {
+      el.dataset.viewerTheme = currentTheme;
+      el.classList.toggle('dark', isDark);
+    }
+    for (const el of shadow.querySelectorAll('[data-epub-theme]')) {
+      el.dataset.epubTheme = currentTheme;
+    }
     enforceWhitePaper(shadow);
   }
   enforceWhitePaper(host);
@@ -153,7 +352,40 @@ function observeWhitePaper() {
   }
 }
 
+function pauseMedia() {
+  const host = document.getElementById('viewer');
+  const roots = [document, ...collectShadowRoots(host)];
+  for (const root of roots) {
+    for (const media of root.querySelectorAll('audio, video')) {
+      if (typeof media.pause === 'function' && !media.paused) {
+        media.pause();
+      }
+    }
+  }
+}
+
+function handleVisibility(visible) {
+  if (visibilityFrame !== null) {
+    cancelAnimationFrame(visibilityFrame);
+    visibilityFrame = null;
+  }
+  if (!visible) {
+    pauseMedia();
+    return;
+  }
+  if (!viewer) return;
+  visibilityFrame = requestAnimationFrame(() => {
+    visibilityFrame = null;
+    if (!viewer) return;
+    window.dispatchEvent(new Event('resize'));
+  });
+}
+
 function disposeViewer() {
+  if (visibilityFrame !== null) {
+    cancelAnimationFrame(visibilityFrame);
+    visibilityFrame = null;
+  }
   paperObserver?.disconnect();
   paperObserver = null;
   viewer?.destroy();
@@ -164,17 +396,19 @@ function disposeViewer() {
 window.addEventListener('pagehide', disposeViewer, { once: true });
 async function handleMessage(event) {
   if (event.source !== parent || event.origin !== location.origin) return;
+  if (event.data?.type === 'wingmate-preview-visibility') {
+    handleVisibility(Boolean(event.data.visible));
+    return;
+  }
   if (event.data?.type === 'wingmate-preview-theme') {
-    if (viewer && event.data.theme) {
-      await viewer.update?.({ theme: event.data.theme });
-      syncViewerPresentation();
-      observeWhitePaper();
-    }
+    applyThemeInPlace(event.data.theme, event.data.tokens);
     return;
   }
   if (event.data?.type !== 'wingmate-preview-open') return;
-  const { filename, buffer, locale, theme } = event.data;
+  const { filename, buffer, locale, theme, tokens } = event.data;
   try {
+    const resolvedTheme = normalizeTheme(theme);
+    applyThemeInPlace(resolvedTheme, tokens);
     const extension = filename.split('.').at(-1).toLowerCase();
     const format = formats.find((format) =>
       format.extensions.includes(extension),
@@ -182,6 +416,7 @@ async function handleMessage(event) {
     if (!format) throw new Error(`Unsupported file: ${extension}`);
     const renderer = (await loaders[format.id]()).default;
     viewer = mountViewer(document.getElementById('viewer'));
+    applyThemeInPlace(currentTheme, currentTokens);
     await viewer.load({
       buffer,
       filename,
@@ -189,10 +424,10 @@ async function handleMessage(event) {
         rendererMode: 'replace',
         autoRenderers: false,
         renderers: [renderer],
-        theme,
+        theme: resolvedTheme,
         locale,
         styleIsolation: 'shadow',
-        toolbar: { print: false, exportHtml: false },
+        toolbar: { print: false, exportHtml: false, theme: false },
         docx: {
           darkMode: false,
           visualPagination: true,
@@ -216,7 +451,7 @@ async function handleMessage(event) {
     });
     const state = viewer.getState();
     if (state.error) throw state.error;
-    syncViewerPresentation();
+    applyThemeInPlace(currentTheme, currentTokens);
     observeWhitePaper();
     parent.postMessage({ type: 'wingmate-preview-loaded' }, location.origin);
   } catch (error) {

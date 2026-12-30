@@ -1,3 +1,5 @@
+import { readViewerThemeSnapshot } from './theme.js';
+
 let active = 0;
 const waiting = new Set();
 
@@ -34,7 +36,7 @@ export async function mountFrame(container, base, bytes, filename, signal) {
   const release = await acquire(signal);
   try {
     signal.throwIfAborted();
-    await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const frame = document.createElement('iframe');
       frame.title = `File Viewer — ${filename}`;
       frame.src = `${base}/frame.html`;
@@ -45,24 +47,82 @@ export async function mountFrame(container, base, bytes, filename, signal) {
         'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals',
       );
       let loaded = false;
-      let themeObserver = null;
+      let disposed = false;
+      let visible = true;
+      let stopThemeWatch = null;
+      let lastThemeKey = '';
       const syncTheme = () => {
-        if (!loaded || signal.aborted) return;
+        if (!loaded || disposed || !visible || signal.aborted) return;
+        const snapshot = readViewerThemeSnapshot();
+        if (snapshot.key === lastThemeKey) return;
+        lastThemeKey = snapshot.key;
         frame.contentWindow?.postMessage(
           {
             type: 'wingmate-preview-theme',
-            theme: document.documentElement.dataset.dsThemeSource || 'system',
+            theme: snapshot.theme,
+            tokens: snapshot.tokens,
           },
           location.origin,
         );
       };
+      const observeTheme = () => {
+        if (disposed || !loaded || !visible || stopThemeWatch) return;
+        const cleanups = [];
+        if (typeof MutationObserver === 'function') {
+          const observer = new MutationObserver(syncTheme);
+          if (document.documentElement) {
+            observer.observe(document.documentElement, {
+              attributes: true,
+              attributeFilter: ['data-ds-theme-source', 'style'],
+            });
+          }
+          if (document.body) {
+            observer.observe(document.body, {
+              attributes: true,
+              attributeFilter: ['data-ds-dark-theme', 'style'],
+            });
+          }
+          cleanups.push(() => observer.disconnect());
+        }
+        if (typeof window.matchMedia === 'function') {
+          const media = window.matchMedia('(prefers-color-scheme: dark)');
+          if (typeof media?.addEventListener === 'function') {
+            media.addEventListener('change', syncTheme);
+            cleanups.push(() => media.removeEventListener('change', syncTheme));
+          }
+        }
+        stopThemeWatch = () => {
+          stopThemeWatch = null;
+          for (const cleanup of cleanups) cleanup();
+        };
+      };
       const dispose = () => {
+        if (disposed) return;
+        disposed = true;
         clearTimeout(timer);
-        themeObserver?.disconnect();
-        themeObserver = null;
+        stopThemeWatch?.();
         window.removeEventListener('message', message);
         signal.removeEventListener('abort', abort);
         frame.remove();
+      };
+      const setVisible = (nextVisible) => {
+        const normalized = Boolean(nextVisible);
+        if (disposed || !loaded || visible === normalized) return;
+        visible = normalized;
+        if (!visible) {
+          stopThemeWatch?.();
+          frame.contentWindow?.postMessage(
+            { type: 'wingmate-preview-visibility', visible: false },
+            location.origin,
+          );
+          return;
+        }
+        observeTheme();
+        syncTheme();
+        frame.contentWindow?.postMessage(
+          { type: 'wingmate-preview-visibility', visible: true },
+          location.origin,
+        );
       };
       const abort = () => {
         dispose();
@@ -84,14 +144,9 @@ export async function mountFrame(container, base, bytes, filename, signal) {
           loaded = true;
           clearTimeout(timer);
           window.removeEventListener('message', message);
-          if (typeof MutationObserver === 'function') {
-            themeObserver = new MutationObserver(syncTheme);
-            themeObserver.observe(document.documentElement, {
-              attributes: true,
-              attributeFilter: ['data-ds-theme-source'],
-            });
-          }
-          resolve();
+          observeTheme();
+          syncTheme();
+          resolve({ setVisible, dispose });
         }
       };
       const timer = setTimeout(
@@ -103,16 +158,19 @@ export async function mountFrame(container, base, bytes, filename, signal) {
       frame.addEventListener(
         'load',
         () => {
-          if (signal.aborted) return;
+          if (disposed || signal.aborted) return;
           // Transfer our copy, never detach DSH's retained buffer.
           const buffer = bytes.slice().buffer;
+          const snapshot = readViewerThemeSnapshot();
+          lastThemeKey = snapshot.key;
           frame.contentWindow.postMessage(
             {
               type: 'wingmate-preview-open',
               filename,
               buffer,
               locale: document.documentElement.lang || 'zh-CN',
-              theme: document.documentElement.dataset.dsThemeSource || 'system',
+              theme: snapshot.theme,
+              tokens: snapshot.tokens,
             },
             location.origin,
             [buffer],
