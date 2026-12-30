@@ -1960,6 +1960,7 @@ pub(super) async fn open_workbench(
             }}"#,
         ))
         .on_navigation(move |target| target.origin() == origin_guard)
+        .on_download(super::download::handle_webview_download)
         .on_new_window(move |url, features| {
             super::popup::open(&popup_app, Some(popup_label.clone()), url, features)
         });

@@ -72,10 +72,15 @@ const pptxRequire = createRequire(
   presentationRequire.resolve('@file-viewer/renderer-pptx'),
 );
 const pptxDist = dirname(pptxRequire.resolve('@file-viewer/pptx'));
+const pptRequire = createRequire(
+  presentationRequire.resolve('@file-viewer/renderer-ppt'),
+);
+const pptDist = dirname(pptRequire.resolve('@file-viewer/ppt'));
 for (const [source, destination] of [
   [join(docxDist, 'docx-preview.worker.js'), 'docx.worker.js'],
   [join(docxDist, 'jszip.min.js'), 'jszip.min.js'],
   [join(pptxDist, 'worker/pptx.worker.js'), 'pptx.worker.js'],
+  [join(pptDist, 'pptjs.worker.js'), 'pptjs.worker.js'],
 ])
   await copyFile(source, join(root, 'dist/viewer', destination));
 await writeFile(

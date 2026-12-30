@@ -10,7 +10,7 @@ File Viewer 的 JS、Worker 和声明文件全部由插件构建产物提供，�
 
 ## 构建与资源
 
-`pnpm --filter dsh-wingmate-file-viewer build` 编译薄客户端入口和独立浏览器模块，按格式生成延迟加载代码，并复制 DOCX、PPTX 所需的离线 Worker。`npm pack` 只携带宿主入口、编译产物和配置补丁，运行时没有 workspace 链接或另行安装的插件依赖。
+`pnpm --filter dsh-wingmate-file-viewer build` 编译薄客户端入口和独立浏览器模块，按格式生成延迟加载代码，并复制 DOCX、PPTX 与旧版 PPT 所需的离线 Worker。`npm pack` 只携带宿主入口、编译产物和配置补丁，运行时没有 workspace 链接或另行安装的插件依赖。
 
 DSH 原有插件资源路由只支持图片。宿主入口通过现有 `webServer` 注册带内容指纹的专用资源路由，仅响应构建清单中的文件，支持 GET、HEAD 和 ETag。它提供程序静态资源，文档读取仍走 DSH 原有接口。普通浏览器与 Tauri WebView 共用此路径。
 
@@ -20,7 +20,7 @@ DSH 原有插件资源路由只支持图片。宿主入口通过现有 `webServe
 
 全页面最多同时启动两个解析任务，排队期间复用 DSH 的字节。获得解析名额后复制一次字节并转移给 iframe，避免分离 DSH 留存的 ArrayBuffer。解析超过 60 秒结束当前预览并显示错误。文件大小沿用 DSH `workspaceFiles` 的读取上限，原始文件字节的标签缓存仍由 DSH 管理。本插件不保留全局文档缓存，PPT 禁用持久帧缓存，PPTX 使用上游的按需幻灯片渲染，DOCX 使用 Worker 和分批渲染。
 
-iframe 的用途是管理渲染生命周期。它与应用同源，不作为不可信代码执行环境。页面 CSP 阻止联网资源，只允许随包文件及渲染生成的 Blob/Data 资源；外部文档内容的净化沿用渲染器。主题在打开预览时跟随页面，渲染器内部也可切换明暗。
+iframe 的用途是管理渲染生命周期。它与应用同源，不作为不可信代码执行环境。页面 CSP 阻止联网资源，只允许随包文件及渲染生成的 Blob/Data 资源；外部文档内容的净化沿用渲染器。工具栏与外壳主题随应用深浅切换；Word（DOCX/DOC）与 ODT 文档纸张始终保持白底与原始字色，避免暗色反色影响正文与图表辨识，DOCX 启用可视化分页。
 
 ## 与上游的适配
 

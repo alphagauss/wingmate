@@ -33,12 +33,12 @@
     }
   },
   "devDependencies": {
-    "@file-viewer/web": "3.3.3",
-    "@file-viewer/renderer-word": "3.3.3",
-    "@file-viewer/renderer-presentation": "3.3.3",
-    "@file-viewer/renderer-epub": "3.3.3",
-    "@file-viewer/renderer-email": "3.3.3",
-    "@file-viewer/renderer-media": "3.3.3",
+    "@file-viewer/web": "3.4.5",
+    "@file-viewer/renderer-word": "3.4.5",
+    "@file-viewer/renderer-presentation": "3.4.5",
+    "@file-viewer/renderer-epub": "3.4.5",
+    "@file-viewer/renderer-email": "3.4.5",
+    "@file-viewer/renderer-media": "3.4.5",
     "vite": "7.3.1"
   }
 }

@@ -22,11 +22,23 @@ test('静态路由只提供构建清单内容，支持 HEAD 和内容指纹缓�
     await readFile(new URL('./dist/assets.json', import.meta.url), 'utf8'),
   );
   // Full resource integrity is checked against the released EXE by test:smoke.
-  for (const path of ['frame.html', 'viewer.js', 'docx.worker.js']) {
+  for (const path of [
+    'frame.html',
+    'viewer.js',
+    'docx.worker.js',
+    'pptx.worker.js',
+    'pptjs.worker.js',
+  ]) {
     const asset = manifest.files[path];
+    assert.ok(asset, `missing expected viewer asset: ${path}`);
     const request = new Request(`http://localhost${route.path}/${path}`);
     const response = await route.resource(request);
     assert.equal(response.status, 200);
+    if (path === 'frame.html') {
+      const csp = response.headers.get('content-security-policy') || '';
+      assert.ok(csp.includes("style-src 'self' 'unsafe-inline' blob:"));
+      assert.ok(csp.includes("form-action 'self'"));
+    }
     assert.equal(
       response.headers.get('cache-control'),
       'private, max-age=31536000, immutable',
@@ -74,12 +86,15 @@ test('解析并发有界，取消排队和运行中的预览，消息只能完�
   const posted = [];
   class Frame extends EventTarget {
     style = {};
+    attributes = new Map();
     contentWindow = {
       postMessage(message, origin, transfer) {
         posted.push(structuredClone(message, { transfer }));
       },
     };
-    setAttribute() {}
+    setAttribute(name, value) {
+      this.attributes.set(name, value);
+    }
     remove() {
       frames.delete(this);
     }
@@ -134,6 +149,23 @@ test('解析并发有界，取消排队和运行中的预览，消息只能完�
     assert.deepEqual([...new Uint8Array(posted[0].buffer)], [1, 2, 3]);
     done({});
     const [one, two] = [...frames];
+    const sandboxTokens = (one.attributes.get('sandbox') || '').split(/\s+/);
+    for (const required of [
+      'allow-scripts',
+      'allow-same-origin',
+      'allow-forms',
+      'allow-downloads',
+      'allow-modals',
+    ]) {
+      assert.ok(
+        sandboxTokens.includes(required),
+        `preview iframe sandbox missing ${required}`,
+      );
+    }
+    assert.ok(
+      !sandboxTokens.some((token) => token.startsWith('allow-top-navigation')),
+      'preview iframe must never allow top navigation',
+    );
     done(one.contentWindow);
     await first;
     document.documentElement.dataset.dsThemeSource = 'light';

@@ -39,9 +39,10 @@ export async function mountFrame(container, base, bytes, filename, signal) {
       frame.title = `File Viewer — ${filename}`;
       frame.src = `${base}/frame.html`;
       frame.style.cssText = 'width:100%;height:100%;border:0;display:block';
+      // 搜索工具栏通过 form submit 触发检索，需开放 allow-forms；保持禁止顶层导航。
       frame.setAttribute(
         'sandbox',
-        'allow-scripts allow-same-origin allow-downloads allow-modals',
+        'allow-scripts allow-same-origin allow-forms allow-downloads allow-modals',
       );
       let loaded = false;
       let themeObserver = null;

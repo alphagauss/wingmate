@@ -6,3 +6,16 @@ overrides:
   '@agentclientprotocol/codex-acp@2.6.0>@openai/codex': '-'
 allowBuilds:
   esbuild: true
+minimumReleaseAgeExclude:
+  - '@file-viewer/core@3.4.5'
+  - '@file-viewer/doc@3.4.5'
+  - '@file-viewer/docx@0.3.50'
+  - '@file-viewer/pptx@3.4.5'
+  - '@file-viewer/renderer-email@3.4.5'
+  - '@file-viewer/renderer-epub@3.4.5'
+  - '@file-viewer/renderer-media@3.4.5'
+  - '@file-viewer/renderer-ppt@3.4.5'
+  - '@file-viewer/renderer-pptx@3.4.5'
+  - '@file-viewer/renderer-presentation@3.4.5'
+  - '@file-viewer/renderer-word@3.4.5'
+  - '@file-viewer/web@3.4.5'

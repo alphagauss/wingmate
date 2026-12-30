@@ -33,7 +33,7 @@ export async function apply(ctx) {
         };
         if (path === 'frame.html')
           headers['Content-Security-Policy'] =
-            "default-src 'none'; script-src 'self' blob:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob: data:; media-src 'self' data: blob:; frame-src 'self' blob:; frame-ancestors 'self'";
+            "default-src 'none'; script-src 'self' blob:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob: data:; media-src 'self' data: blob:; frame-src 'self' blob:; form-action 'self'; frame-ancestors 'self'";
         if (request.headers.get('if-none-match') === headers.ETag)
           return new Response(null, { status: 304, headers });
         if (request.method === 'HEAD') return new Response(null, { headers });

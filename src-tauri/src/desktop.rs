@@ -1,6 +1,7 @@
 //! 桌面窗口、首页与连接观察；经发行入口连接独立管理服务。
 mod bridge;
 mod connection_panel;
+mod download;
 mod popup;
 mod remote;
 mod remote_install;
@@ -747,6 +748,7 @@ pub fn run(home: PathBuf) -> Result<()> {
     let exit_state = desktop.clone();
     tauri::Builder::default()
         .manage(desktop.clone())
+        .manage(download::WebviewDownloadState::default())
         .invoke_handler(desktop_commands!(build_invoke_handler))
         .setup(move |app| {
             #[cfg(all(target_os = "macos", feature = "custom-protocol"))]
@@ -795,6 +797,7 @@ pub fn run(home: PathBuf) -> Result<()> {
                     .initialization_script(format!(
                         "if (window === window.top && location.href === {home_url}) window.__WINGMATE_LOCAL_HOME__ = true;"
                     ))
+                    .on_download(download::handle_webview_download)
                     .on_new_window(move |url, features| popup::open(&popup_app, None, url, features))
                     .on_page_load(move |window, event| {
                         match event.event() {
@@ -945,6 +948,11 @@ pub fn run(home: PathBuf) -> Result<()> {
                     // 允许窗口关闭，等启停和清理完成后再退出桌面进程。
                     if exit_state.connection.lock().unwrap().defer_exit() {
                         api.prevent_exit();
+                    }
+                }
+                tauri::RunEvent::Exit => {
+                    if let Some(state) = app.try_state::<download::WebviewDownloadState>() {
+                        state.cleanup_pending();
                     }
                 }
                 #[cfg(target_os = "macos")]
